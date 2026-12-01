@@ -1,7 +1,7 @@
-# TigerOS Security: Phase 35
+# StoatOS Security: Phase 35
 
-**Purpose:** the first real third-party security tool in TigerOS, the YARA audit that
-preceded it, and what the TigerOS Security collection is (and is not) today.
+**Purpose:** the first real third-party security tool in StoatOS, the YARA audit that
+preceded it, and what the StoatOS Security collection is (and is not) today.
 **Assumes:** [PACKAGE_TRUST.md](PACKAGE_TRUST.md) for how packages are signed and
 [APPS.md](APPS.md) for the installed-application lifecycle.
 **Superseded in part by Phase 36:** the YARA audit below was implemented as a real
@@ -20,9 +20,9 @@ Measured facts:
 | Size | 66 C translation units, **64,039 lines** in `libyara/` |
 | Build system | autoconf/automake (`configure.ac`, `Makefile.am`); the release tarball includes generated lexer/parser C |
 | C library surface | `setjmp`/`longjmp` (29/14 uses), `strlcpy`/`strlcat` (36/15), `sigaction` (14), `mmap`/`munmap`, pthreads, stdio, dirent |
-| TigerOS C runtime | all of the above exist: `userland/libc/src/setjmp.S`, `strlcpy`/`strlcat` in `string.c`/`misc.c`, `signal.c`, `mman.c`, `pthread.c` |
+| StoatOS C runtime | all of the above exist: `userland/libc/src/setjmp.S`, `strlcpy`/`strlcat` in `string.c`/`misc.c`, `signal.c`, `mman.c`, `pthread.c` |
 
-**Conclusion:** YARA is not blocked by one missing TigerOS runtime dependency; the libc
+**Conclusion:** YARA is not blocked by one missing StoatOS runtime dependency; the libc
 surface it needs is present. It was **not ported in this phase**: importing a 64,000-line
 autotools project, replacing its build system, and validating its compiler, module and
 scanning paths is a dedicated porting effort, and a partial import would not be the genuine
@@ -39,9 +39,9 @@ engine. No `yara` command exists, and this phase makes no YARA claim.
   of pi and the serial correlation coefficient of a file. It is used in malware triage and
   forensics to spot packed, compressed or encrypted content (high entropy) and to test
   random number generators. It is **not** a pattern matcher.
-* `cargo xtask ent` compiles the four upstream translation units with the TigerOS C
-  toolchain, links a static TigerOS ELF (41 KiB), packages `bin/ent` plus the upstream
-  documentation and provenance as a signed `.tapp` (59 KiB), installs it from the package,
+* `cargo xtask ent` compiles the four upstream translation units with the StoatOS C
+  toolchain, links a static StoatOS ELF (41 KiB), packages `bin/ent` plus the upstream
+  documentation and provenance as a signed `.sapp` (59 KiB), installs it from the package,
   runs the installed copy in Ring 3, powers off, boots again, runs it without reinstalling,
   and uninstalls it.
 * The tool requests no capabilities. It reads the file named on its command line; it has no
@@ -57,16 +57,16 @@ cargo xtask ent --build-only             # just build and package
 Inside the guest, after installing:
 
 ```text
-run /home/tiger/Applications/ent/bin/ent /usr/share/security/sample.bin
+run /home/stoat/Applications/ent/bin/ent /usr/share/security/sample.bin
 ```
 
-## 3. The TigerOS Security collection
+## 3. The StoatOS Security collection
 
 The collection is a **package profile**, not a second operating system. The same kernel and
 the same core image serve Desktop and Security; an edition is the set of packages installed
 on top. Today that set contains exactly one genuinely working tool (ENT). There is no
 preinstalled-tool mechanism yet: a tool is installed from a signed package into
-`/home/tiger/Applications/<id>/` and therefore persists across reboots like any application.
+`/home/stoat/Applications/<id>/` and therefore persists across reboots like any application.
 
 The collection is described by [`packages/security-collection.toml`](../packages/security-collection.toml),
 a versioned profile that names, per package, the id, version, category, upstream project, licence,
@@ -84,14 +84,14 @@ really run; `preinstalled` is `false` because provisioned images do not exist ye
 | ENT install → run → reboot → run → uninstall | **WORKING**: `cargo xtask ent --tcg --mem 512` passes 13/13 (`build/tr35-ent3.log`) |
 | ENT is genuine upstream code | Yes: unmodified Fourmilab sources, hashes above; the guest output is the tool's own |
 | YARA port | NOT DONE (audit above) |
-| Security Tools window in TigerGlass | NOT DONE |
+| Security Tools window in StoatGlass | NOT DONE |
 | Preinstalled Security edition image | NOT DONE |
 | Privilege model for raw sockets / capture / disk | NOT DONE (TIG-SEC-002 remains open) |
-| TigerOS Security = separate kernel or OS | NO: never planned, never implemented |
+| StoatOS Security = separate kernel or OS | NO: never planned, never implemented |
 
 ## 5. Boot budget
 
-Adding ECDSA P-256 verification to TigerPKG grew the saved kernel but not the product
+Adding ECDSA P-256 verification to StoatPKG grew the saved kernel but not the product
 initramfs limit: `cargo xtask bootlimit --tcg` still passes **7/7** at 128 MiB with a
 3270 KiB boot ELF, a 2685 KiB product initramfs and a 2768 KiB budget image
 (`build/tr35-bootlimit.log`). No budget constant was changed.

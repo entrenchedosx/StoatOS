@@ -1,7 +1,7 @@
 //! `cargo xtask devflow`: the in-OS development acceptance gate.
 //!
 //! Builds a dedicated validation image containing the TinyCC port and the
-//! TigerOS SDK, boots it twice on a persistent data disk, and reads the
+//! StoatOS SDK, boots it twice on a persistent data disk, and reads the
 //! guest's own `devflow:` verdicts from the serial log. The first boot creates
 //! a C source under `/home`, compiles and runs it; the host then stops the VM
 //! without a shutdown, and the second boot edits, recompiles and re-runs.
@@ -155,7 +155,7 @@ pub fn run(opts: &Options) -> Result<()> {
         None,
         &[devtest],
         &["c-devtest".to_string()],
-        Some("tigeros-devflow.img"),
+        Some("stoatos-devflow.img"),
         &resources,
     )?;
 
@@ -168,7 +168,7 @@ pub fn run(opts: &Options) -> Result<()> {
     crate::image::ensure_data_image_mib(&data, opts.data_mib)?;
     let mut report = Report { rows: Vec::new() };
 
-    println!("boot 1: compile and run C inside TigerOS ({} MiB)...", opts.memory_mib);
+    println!("boot 1: compile and run C inside StoatOS ({} MiB)...", opts.memory_mib);
     let serial1 = evidence.join("boot1-serial.log");
     let mut child = boot(&image, &data, &serial1, opts)?;
     let mut qmp = qemu::Qmp::from_child(&mut child)?;
@@ -213,7 +213,7 @@ pub fn run(opts: &Options) -> Result<()> {
 
     let failures = report.failures();
     let verdict = format!(
-        "TigerOS in-OS C development run: {}\nchecks={} failures={}\nmemory={} MiB (large-payload fixture; not the 128 MiB product boot)\nboot1={}\nboot2={}\n",
+        "StoatOS in-OS C development run: {}\nchecks={} failures={}\nmemory={} MiB (large-payload fixture; not the 128 MiB product boot)\nboot1={}\nboot2={}\n",
         if failures == 0 { "PASS" } else { "FAIL" },
         report.rows.len(),
         failures,

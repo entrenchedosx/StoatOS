@@ -1,7 +1,7 @@
 #ifndef _INTTYPES_H
 #define _INTTYPES_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 __BEGIN_DECLS
 
 #include <stdint.h>

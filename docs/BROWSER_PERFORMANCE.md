@@ -1,6 +1,6 @@
-# Tiger Browser performance (Phase 46)
+# Stoat Browser performance (Phase 46)
 
-Phase 46 measured Tiger Browser end to end and removed the largest avoidable
+Phase 46 measured Stoat Browser end to end and removed the largest avoidable
 costs in the loader, the network path, the cascade and the paint loop. This page
 keeps the method, the raw evidence and the limits of the measurements. It does
 not claim to be a comparison with Firefox, Chromium or Gecko.
@@ -113,7 +113,7 @@ The first final build failed the 128 MiB limit: a padded 2768 KiB module
 memory`, while the 2704 KiB product image (payload 6007 KiB) booted. The product
 kernel no longer compiles the legacy in-kernel browser at all; it is behind the
 `legacy-desktop` feature because the product always launches the Ring 3
-`tiger-browser`. `MODULE_BUDGET_KIB` was re-measured down from 2768 to 2704 KiB
+`stoat-browser`. `MODULE_BUDGET_KIB` was re-measured down from 2768 to 2704 KiB
 and `cargo xtask bootlimit --tcg` passed **7/7**. There is zero headroom left:
 any initramfs growth must be paid for by shrinking the kernel or an application.
 
@@ -143,13 +143,13 @@ any initramfs growth must be paid for by shrinking the kernel or an application.
 
 ```sh
 # Deterministic parallel/reuse/cache checks plus live samples
-TIGER_BROWSER_PERF=1 cargo xtask browser --tcg --mem 1024
+STOAT_BROWSER_PERF=1 cargo xtask browser --tcg --mem 1024
 
 # Full browser acceptance (88 checks, two boots)
 cargo xtask browser --tcg --mem 1024
 
 # Host engine and HTTP tests (93 tests, including gzip and cache policy)
-cargo test -p tiger-client-apps --lib --offline
+cargo test -p stoat-client-apps --lib --offline
 
 # Raw evidence from this phase
 build/turbo-visible.log
@@ -159,7 +159,7 @@ build/final-bootlimit5.log
 build/validation/debug-tcg-1024m-browser-disk128m-run*/serial.log
 ```
 
-The perf mode is opt-in (`TIGER_BROWSER_PERF=1`); the normal acceptance run
+The perf mode is opt-in (`STOAT_BROWSER_PERF=1`); the normal acceptance run
 keeps its original fixtures and checks.
 
 ## Phase 49: modern CSS cost and boot headroom (26 November 2026)

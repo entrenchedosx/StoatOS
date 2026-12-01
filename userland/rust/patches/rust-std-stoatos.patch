@@ -1,0 +1,213 @@
+--- a/std/src/os/mod.rs
++++ b/std/src/os/mod.rs
+@@ -52,6 +52,8 @@
+         pub mod darwin;
+         #[cfg(target_os = "linux")]
+         pub mod linux;
++        #[cfg(target_os = "stoatos")]
++        pub mod stoatos;
+     }
+     target_family = "wasm" => {
+         #[cfg(any(target_env = "p1", target_env = "p2", target_env = "p3"))]
+--- a/std/src/os/unix/mod.rs
++++ b/std/src/os/unix/mod.rs
+@@ -68,6 +68,8 @@
+     pub use crate::os::l4re::*;
+     #[cfg(target_os = "linux")]
+     pub use crate::os::linux::*;
++    #[cfg(target_os = "stoatos")]
++    pub use crate::os::stoatos::*;
+     #[cfg(target_os = "netbsd")]
+     pub use crate::os::netbsd::*;
+     #[cfg(any(target_os = "nto", target_os = "qnx"))]
+--- a/std/src/os/stoatos/mod.rs
++++ b/std/src/os/stoatos/mod.rs
+@@ -0,0 +1,6 @@
++//! StoatOS-specific extensions to primitives in the standard library.
++
++#![unstable(feature = "stoatos_os", issue = "none")]
++
++pub mod fs;
++pub mod raw;
+--- a/std/src/os/stoatos/raw.rs
++++ b/std/src/os/stoatos/raw.rs
+@@ -0,0 +1,9 @@
++//! StoatOS raw type definitions.
++//!
++//! These are aliases to the StoatOS ABI definitions in `libc`; no Linux
++//! `stat64` layout is involved.
++
++#![unstable(feature = "stoatos_os", issue = "none")]
++#![allow(deprecated)]
++
++pub use libc::{blkcnt_t, blksize_t, dev_t, ino_t, mode_t, nlink_t, off_t, pthread_t, stat, time_t};
+--- a/std/src/os/stoatos/fs.rs
++++ b/std/src/os/stoatos/fs.rs
+@@ -0,0 +1,54 @@
++//! StoatOS-specific extensions to `std::fs`.
++
++#![unstable(feature = "stoatos_os", issue = "none")]
++#![allow(deprecated)]
++
++use crate::fs::Metadata;
++#[allow(deprecated)]
++use crate::os::stoatos::raw;
++use crate::sys::AsInner;
++
++/// StoatOS metadata extensions.  StoatOS stores access, modification and
++/// change times as `timespec` fields (`st_atim`, `st_mtim`, `st_ctim`), unlike
++/// Linux's split `st_*time`/`st_*time_nsec` fields.
++pub trait MetadataExt {
++    fn as_raw_stat(&self) -> &raw::stat;
++    fn st_dev(&self) -> u64;
++    fn st_ino(&self) -> u64;
++    fn st_mode(&self) -> u32;
++    fn st_nlink(&self) -> u64;
++    fn st_uid(&self) -> u32;
++    fn st_gid(&self) -> u32;
++    fn st_rdev(&self) -> u64;
++    fn st_size(&self) -> u64;
++    fn st_atime(&self) -> i64;
++    fn st_atime_nsec(&self) -> i64;
++    fn st_mtime(&self) -> i64;
++    fn st_mtime_nsec(&self) -> i64;
++    fn st_ctime(&self) -> i64;
++    fn st_ctime_nsec(&self) -> i64;
++    fn st_blksize(&self) -> u64;
++    fn st_blocks(&self) -> u64;
++}
++
++impl MetadataExt for Metadata {
++    fn as_raw_stat(&self) -> &raw::stat {
++        unsafe { &*(self.as_inner().as_inner() as *const libc::stat as *const raw::stat) }
++    }
++    fn st_dev(&self) -> u64 { self.as_inner().as_inner().st_dev as u64 }
++    fn st_ino(&self) -> u64 { self.as_inner().as_inner().st_ino as u64 }
++    fn st_mode(&self) -> u32 { self.as_inner().as_inner().st_mode as u32 }
++    fn st_nlink(&self) -> u64 { self.as_inner().as_inner().st_nlink as u64 }
++    fn st_uid(&self) -> u32 { self.as_inner().as_inner().st_uid as u32 }
++    fn st_gid(&self) -> u32 { self.as_inner().as_inner().st_gid as u32 }
++    fn st_rdev(&self) -> u64 { self.as_inner().as_inner().st_rdev as u64 }
++    fn st_size(&self) -> u64 { self.as_inner().as_inner().st_size as u64 }
++    fn st_atime(&self) -> i64 { self.as_inner().as_inner().st_atim.tv_sec as i64 }
++    fn st_atime_nsec(&self) -> i64 { self.as_inner().as_inner().st_atim.tv_nsec as i64 }
++    fn st_mtime(&self) -> i64 { self.as_inner().as_inner().st_mtim.tv_sec as i64 }
++    fn st_mtime_nsec(&self) -> i64 { self.as_inner().as_inner().st_mtim.tv_nsec as i64 }
++    fn st_ctime(&self) -> i64 { self.as_inner().as_inner().st_ctim.tv_sec as i64 }
++    fn st_ctime_nsec(&self) -> i64 { self.as_inner().as_inner().st_ctim.tv_nsec as i64 }
++    fn st_blksize(&self) -> u64 { self.as_inner().as_inner().st_blksize as u64 }
++    fn st_blocks(&self) -> u64 { self.as_inner().as_inner().st_blocks as u64 }
++}
+--- a/std/src/sys/args/unix.rs
++++ b/std/src/sys/args/unix.rs
+@@ -63,6 +63,7 @@
+ 
+ #[cfg(any(
+     target_os = "linux",
++    target_os = "stoatos",
+     target_os = "android",
+     target_os = "freebsd",
+     target_os = "dragonfly",
+--- a/std/src/sys/fs/unix.rs
++++ b/std/src/sys/fs/unix.rs
+@@ -557,13 +557,29 @@
+     }
+ }
+ 
++#[cfg(target_os = "stoatos")]
++impl FileAttr {
++    pub fn modified(&self) -> io::Result<SystemTime> {
++        SystemTime::new(self.stat.st_mtim.tv_sec as i64, self.stat.st_mtim.tv_nsec as i64)
++    }
++
++    pub fn accessed(&self) -> io::Result<SystemTime> {
++        SystemTime::new(self.stat.st_atim.tv_sec as i64, self.stat.st_atim.tv_nsec as i64)
++    }
++
++    pub fn created(&self) -> io::Result<SystemTime> {
++        SystemTime::new(self.stat.st_ctim.tv_sec as i64, self.stat.st_ctim.tv_nsec as i64)
++    }
++}
++
+ #[cfg(not(any(
+     target_os = "netbsd",
+     target_os = "nto",
+     target_os = "qnx",
+     target_os = "aix",
+     target_os = "wasi",
+-    target_os = "l4re"
++    target_os = "l4re",
++    target_os = "stoatos"
+ )))]
+ impl FileAttr {
+     #[cfg(not(any(
+--- a/std/src/sys/paths/unix.rs
++++ b/std/src/sys/paths/unix.rs
+@@ -264,6 +264,28 @@
+     }
+ }
+ 
++#[cfg(target_os = "stoatos")]
++pub fn current_exe() -> io::Result<PathBuf> {
++    // StoatOS has no procfs and no symlinks.  argv[0] is the only kernel-provided
++    // executable name; resolve a relative name through PATH best-effort.
++    let arg0 = crate::env::args_os().next().ok_or_else(|| {
++        io::Error::new(io::ErrorKind::Uncategorized, "no argv[0] available")
++    })?;
++    let path = PathBuf::from(arg0);
++    if path.is_absolute() {
++        return Ok(path);
++    }
++    if let Some(search) = crate::env::var_os("PATH") {
++        for directory in split_paths(&search) {
++            let candidate = directory.join(&path);
++            if candidate.is_file() {
++                return Ok(candidate);
++            }
++        }
++    }
++    Ok(path)
++}
++
+ #[cfg(any(
+     target_os = "linux",
+     target_os = "cygwin",
+--- a/std/src/sys/random/mod.rs
++++ b/std/src/sys/random/mod.rs
+@@ -44,8 +44,8 @@
+         mod hermit;
+         pub use hermit::fill_bytes;
+     }
+-    any(target_os = "horizon", target_os = "cygwin") => {
+-        // FIXME(horizon): add arc4random_buf to shim-3ds
++    any(target_os = "horizon", target_os = "cygwin", target_os = "stoatos") => {
++        // StoatOS exposes getrandom(2) and a real kernel ChaCha20 DRBG.
+         mod getrandom;
+         pub use getrandom::fill_bytes;
+     }
+--- a/std/src/sys/thread/unix.rs
++++ b/std/src/sys/thread/unix.rs
+@@ -424,6 +424,13 @@
+     }
+ }
+ 
++#[cfg(target_os = "stoatos")]
++pub fn set_name(name: &CStr) {
++    unsafe {
++        let _ = libc::pthread_setname_np(libc::pthread_self(), name.as_ptr());
++    }
++}
++
+ #[cfg(any(
+     target_os = "linux",
+     target_os = "freebsd",
+--- a/std/build.rs
++++ b/std/build.rs
+@@ -17,6 +17,7 @@
+ 
+     println!("cargo:rustc-check-cfg=cfg(restricted_std)");
+     if target_os == "linux"
++        || target_os == "stoatos"
+         || target_os == "android"
+         || target_os == "netbsd"
+         || target_os == "dragonfly"

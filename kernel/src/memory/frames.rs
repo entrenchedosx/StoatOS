@@ -1,12 +1,12 @@
 //! Physical frame allocator.
 //!
-//! A bitmap (see [`tiger_util::bitmap::FrameBitmap`]) tracks every 4 KiB frame
+//! A bitmap (see [`stoat_util::bitmap::FrameBitmap`]) tracks every 4 KiB frame
 //! up to the highest usable address. Only memory the bootloader marked *usable*
 //! is ever handed out; the kernel image, modules, ACPI tables, framebuffer and
 //! bootloader structures are never touched. The first MiB is withheld as well
 //! (legacy structures, real-mode trampolines, DMA-friendly low memory).
 
-use tiger_util::bitmap::{FrameBitmap, FreeError};
+use stoat_util::bitmap::{FrameBitmap, FreeError};
 use x86_64::PhysAddr;
 use x86_64::structures::paging::{FrameAllocator, PhysFrame, Size4KiB};
 

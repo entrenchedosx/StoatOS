@@ -1,17 +1,17 @@
 /* Declarations shared between the C library's own source files. */
-#ifndef TIGER_LIBC_INTERNAL_H
-#define TIGER_LIBC_INTERNAL_H
+#ifndef STOAT_LIBC_INTERNAL_H
+#define STOAT_LIBC_INTERNAL_H
 
 #include <errno.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
-#include <tiger/syscall.h>
+#include <stoat/syscall.h>
 
 /* Converts a raw kernel result (negative errno on failure) to the C
  * convention: -1 with errno set, or the non-negative value. */
-static inline long __tiger_result(long raw)
+static inline long __stoat_result(long raw)
 {
     if (raw < 0) {
         errno = (int)-raw;
@@ -24,7 +24,7 @@ struct flock;
 int __record_lock(int fd, int command, struct flock *lock);
 void __stdio_flush_all(void);
 void __run_atexit(void);
-_Noreturn void __tiger_exit(int status);
+_Noreturn void __stoat_exit(int status);
 
 /* printf and scanf engines (format.c) */
 typedef void (*__put_fn)(void *context, const char *text, size_t length);

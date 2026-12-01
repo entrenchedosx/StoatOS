@@ -1,13 +1,13 @@
-//! `cargo xtask security-edition`: prove the installable TigerOS Security edition.
+//! `cargo xtask security-edition`: prove the installable StoatOS Security edition.
 //!
 //! 1. Build the live installer, the Desktop installed image and the Security
 //!    installed image (same kernel, same desktop, different provisioned package
 //!    set and `/etc/edition`).
 //! 2. Boot the live medium against a brand-new, zero-filled SATA target, open
-//!    Install TigerOS through the launcher, choose the Security edition, install,
+//!    Install StoatOS through the launcher, choose the Security edition, install,
 //!    and confirm the written disk is byte-identical to the Security image.
 //! 3. Boot that disk alone (no installer medium). Its first boot installs the
-//!    signed ENT and YARA packages through TigerPKG, then both tools run on
+//!    signed ENT and YARA packages through StoatPKG, then both tools run on
 //!    controlled files.
 //! 4. Reboot: the tools are still installed and still run. Uninstall one and
 //!    reboot again: it is not resurrected by provisioning.
@@ -24,8 +24,8 @@ use crate::scenario02::focus;
 use crate::smoke::{Guest, Report};
 use crate::util::{self, Result};
 
-const YARA: &str = "/home/tiger/Applications/yara";
-const ENT: &str = "/home/tiger/Applications/ent/bin/ent";
+const YARA: &str = "/home/stoat/Applications/yara";
+const ENT: &str = "/home/stoat/Applications/ent/bin/ent";
 
 pub fn command(opts: &crate::Options) -> Result<()> {
     let _lock = util::ValidationLock::acquire()?;
@@ -121,7 +121,7 @@ fn live_install(installer: &Path, data: &Path, target: &Path, shots: &Path, memo
         }
         // The edition page is the second card; Right selects Security.
         qmp.send_key(&["right"], 30)?;
-        guest.wait_after(mark, "installer: edition selected TigerOS Security", Duration::from_secs(20))?;
+        guest.wait_after(mark, "installer: edition selected StoatOS Security", Duration::from_secs(20))?;
         report.check("the installer selected the Security edition", true, "");
         qmp.screendump(&shots.join("installer-security-edition.png"), "png")?;
         qmp.send_key(&["ret"], 30)?;
@@ -198,8 +198,8 @@ fn security_session(guest: &mut Guest, shots: &Path, report: &mut Report, phase:
         let log = d.guest.log();
         d.report.check(
             "the provisioning marker was written",
-            log.contains("provision: first-boot marker written to /home/tiger/.security-provisioned")
-                && !log.contains("could not write /home/tiger/.security-provisioned"),
+            log.contains("provision: first-boot marker written to /home/stoat/.security-provisioned")
+                && !log.contains("could not write /home/stoat/.security-provisioned"),
             "",
         );
         // Open the Security Tools window through the real launcher and let it
@@ -228,16 +228,16 @@ fn security_session(guest: &mut Guest, shots: &Path, report: &mut Report, phase:
             terminal,
             &format!("run {YARA}/bin/yara {YARA}/share/example.yar {YARA}/share/example.bin"),
             "the preinstalled YARA compiles rules and matches the fixture",
-            "tiger_demo",
+            "stoat_demo",
         )?;
-        type_command(&mut d, terminal, "uninstall yara", "a preinstalled tool can be removed with TigerPKG", "uninstalled yara")?;
+        type_command(&mut d, terminal, "uninstall yara", "a preinstalled tool can be removed with StoatPKG", "uninstalled yara")?;
         type_command(&mut d, terminal, "apps", "the uninstall is reflected in the registry", "apps: 1 installed, 0 incomplete")?;
     } else if phase == 1 {
         type_command(&mut d, terminal, "apps", "the remaining tool is still installed after a reboot", "apps: 1 installed, 0 incomplete")?;
         type_command(
             &mut d,
             terminal,
-            &format!("run {ENT} /bin/tiger-status.elf"),
+            &format!("run {ENT} /bin/stoat-status.elf"),
             "the installed ENT still runs after a reboot",
             "Entropy = ",
         )?;
@@ -292,7 +292,7 @@ fn desktop_control(guest: &mut Guest, shots: &Path, report: &mut Report) -> Resu
 }
 
 fn finish(report: &Report, evidence: &Path) -> Result<()> {
-    let mut text = format!("TigerOS Security edition acceptance: {} checks, {} failed\n", report.rows.len(), report.failures());
+    let mut text = format!("StoatOS Security edition acceptance: {} checks, {} failed\n", report.rows.len(), report.failures());
     for (name, ok, detail) in &report.rows {
         text.push_str(&format!("[{}] {name} {detail}\n", if *ok { "PASS" } else { "FAIL" }));
     }

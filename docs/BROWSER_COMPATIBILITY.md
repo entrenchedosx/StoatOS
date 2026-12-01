@@ -1,9 +1,9 @@
-# Tiger Browser compatibility matrix
+# Stoat Browser compatibility matrix
 
 Last updated: 28 November 2026 (Phase 59). This matrix records what was actually
-observed in a TigerOS guest, not what the engine is expected to support. The
+observed in a StoatOS guest, not what the engine is expected to support. The
 status vocabulary is defined in [README.md](README.md#status-vocabulary).
-Everything here is Tiger Browser's own engine; it is **not Firefox, Gecko,
+Everything here is Stoat Browser's own engine; it is **not Firefox, Gecko,
 Chromium or WebKit**, and no host browser or screenshot forwarding is involved.
 
 ## Sites exercised inside the guest
@@ -12,7 +12,7 @@ Chromium or WebKit**, and no host browser or screenshot forwarding is involved.
 | --- | --- | --- | --- | --- |
 | `kerncode.art` | HTTP | Full page gate: load, external stylesheet, external script handed to the on-disk SpiderMonkey helper, final `pending=0` settle, screenshot, pointer hover | 2,174 nodes, **733 initial items / 21 links / height 8,939**, **425 settled items at height 10,137 px**. `clamp(2.5rem, 6vw, 4rem)` resolves to **58.08 px** at the 968 px page width; the H1 box is `(32,207,800,64)` and paints gradient glyph pixels (run 64 sampled 1,584 / 3,819 / 1,402 near the three stops, 6,805 total). A real pointer hover on a nav link starts transitions and logs `transitions settled`. The inline GitHub mark in the *Star on GitHub* button and the download glyph paint. The external script now completes startup with `js ready` and no uncaught error: `navLinks.querySelectorAll` returns live nodes, `IntersectionObserver` observes the reveal targets, and the typing interval's successive `textContent +=` writes reached lengths `[0,1,2,3]` with 20 live DOM changes and **177 subtitle accent pixels after 0** | **PARTIAL**: the styled page, live script, typing mutation and hover transitions run; the full 50-character typing line is not completed within the 150 s sample because TCG repaints this animated 10,000-pixel page only every tens of seconds. Web fonts are still missing |
 | `kerncode.art` | HTTPS | Certificate validation, no bypass | Refused with `the site's certificate is not valid for this address` (the GitHub Pages certificate does not cover the name); no request is sent | **REFUSED CORRECTLY**: a security result, not a render |
-| `en.wikipedia.org/wiki/Web_browser` | HTTPS | Last recorded in the Phase 46 perf run (`TIGER_BROWSER_PERF=1`); **not re-run in Phase 52** | Median 4.98 s from navigation typing to first render against the supplied 7.44 s baseline. The article renders without JavaScript | **LAST RECORDED, NOT RE-RUN** |
+| `en.wikipedia.org/wiki/Web_browser` | HTTPS | Last recorded in the Phase 46 perf run (`STOAT_BROWSER_PERF=1`); **not re-run in Phase 52** | Median 4.98 s from navigation typing to first render against the supplied 7.44 s baseline. The article renders without JavaScript | **LAST RECORDED, NOT RE-RUN** |
 | `github.com` | HTTPS | Last recorded in the Phase 46 perf run; **not re-run in Phase 52** | Median 5.06 s to first render against the supplied 20.72 s baseline. Static chrome renders; scripted interactions do not exist | **LAST RECORDED, NOT RE-RUN** |
 | `youtube.com` | HTTPS | Probed on 24 November 2026 | DNS resolved to `142.251.150.4`, but no HTTP response arrived; the browser showed its own "The server took too long to answer" error after 30 s. It never reached HTML parsing, JavaScript or media | **NOT SUPPORTED**: no media pipeline, and the script runtime still has no canvas/WebGL or media codecs (ES modules, `fetch`, XHR, storage and rAF now work) |
 | `chatgpt.com` | HTTPS | Not run | ES modules, `fetch`/XHR and storage now work, but there is no WebSocket, IndexedDB or service worker, so the app cannot bootstrap | **NOT TESTED, NOT SUPPORTED** |
@@ -75,8 +75,8 @@ The whole run is **245 checks, 0 failed, exit 0** over two boots. Raw evidence:
 ## Reproduce
 
 ```
-cargo test -p tiger-client-apps --lib --offline
-cargo test -p tiger-gfx --lib --offline
+cargo test -p stoat-client-apps --lib --offline
+cargo test -p stoat-gfx --lib --offline
 cargo xtask browser --tcg --mem 1024
 cargo xtask bootlimit --tcg
 ```

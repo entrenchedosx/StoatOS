@@ -1,21 +1,21 @@
-# Dynamic linking (TigerOS 3.0 phase 2)
+# Dynamic linking (StoatOS 3.0 phase 2)
 
 Status: **GUEST-VERIFIED** for the capabilities listed under "What is verified". The design differs from a classic
 `PT_INTERP` interpreter; read "What this is not" before relying on it.
 
 ## Design
 
-TigerOS has no `ld.so` image. The ELF64 dynamic linker is part of the C library (`userland/libc/src/dlfcn.c`) and runs
+StoatOS has no `ld.so` image. The ELF64 dynamic linker is part of the C library (`userland/libc/src/dlfcn.c`) and runs
 inside the process:
 
 1. The kernel loads a dynamically linked **executable** exactly as it loads a static one (ET_EXEC at `0x400000`). The
-   only kernel change is that `crates/tiger-elf` now accepts a `PT_DYNAMIC` segment, which is plain data inside a writable
+   only kernel change is that `crates/stoat-elf` now accepts a `PT_DYNAMIC` segment, which is plain data inside a writable
    LOAD segment. `PT_INTERP` is still refused: the kernel never launches an interpreter.
-2. `__tiger_start` calls `__tiger_dl_init_main` before any constructor. It reads the executable's own `_DYNAMIC`, loads
+2. `__stoat_start` calls `__stoat_dl_init_main` before any constructor. It reads the executable's own `_DYNAMIC`, loads
    every `DT_NEEDED` library recursively, relocates the executable (`GLOB_DAT`, `JUMP_SLOT`, `COPY`), then runs library
    constructors dependencies-first.
 3. `dlopen`/`dlsym`/`dlclose`/`dlerror` use the same loader afterwards.
-4. `exit()` runs library destructors after the executable's own (`__tiger_dl_fini`).
+4. `exit()` runs library destructors after the executable's own (`__stoat_dl_fini`).
 
 Shared objects are mapped read-write, relocated, then each segment is switched to its final protection with
 `mprotect`; `PT_GNU_RELRO` becomes read-only. No mapping is ever writable and executable.
@@ -25,8 +25,8 @@ Shared objects are mapped read-write, relocated, then each segment is switched t
 `cargo xtask cbuild` builds:
 
 * `userland/dynlibs/<name>.c` → `build/c/lib/lib<name>.so` (`-fPIC`, `-ftls-model=global-dynamic`, `lld -shared
-  --hash-style=sysv -z separate-code -z max-page-size=4096`). `// tiger-needs: libother.so` records a dependency.
-* `userland/dynprograms/<name>.c` → dynamic executable `c-<name>`. `// tiger-link: libdemo.so ...` lists the libraries it is
+  --hash-style=sysv -z separate-code -z max-page-size=4096`). `// stoat-needs: libother.so` records a dependency.
+* `userland/dynprograms/<name>.c` → dynamic executable `c-<name>`. `// stoat-link: libdemo.so ...` lists the libraries it is
   linked against. The whole C library is linked (`--whole-archive`) and exported through `.dynsym` (`--export-dynamic`) so a
   shared object resolves its libc references against the executable; there is no separate `libc.so`.
 * `libc.so`, `libm.so`, `libdl.so`, `libpthread.so`, `librt.so`, `libgcc_s.so`, `libc++.so` are *builtin names*: a
@@ -80,7 +80,7 @@ linked against `libdemo.so` and `libdemo2.so` (which itself needs `libdemo.so`):
 
 ## What this is not (NOT IMPLEMENTED / PARTIAL)
 
-* **No general Linux `ld.so` compatibility.** `/lib/ld-tigeros.so` exists and is a real interpreter, but it accepts the
+* **No general Linux `ld.so` compatibility.** `/lib/ld-stoatos.so` exists and is a real interpreter, but it accepts the
   subset described below (SysV hash, no symbol versioning, no IFUNC, no `DT_REL`/`DT_RELR`, PT_TLS-free libraries).
 * `RTLD_LOCAL` is treated like `RTLD_GLOBAL`; every loaded object joins one global scope (executable first, then load
   order). Symbol interposition therefore follows load order. Binding is always immediate; `RTLD_LAZY` is accepted and
@@ -117,7 +117,7 @@ real launcher would.
 
 ### The interpreter
 
-`/lib/ld-tigeros.so` is a static `ET_EXEC` linked at `0x40000000` (`userland/interp/ldstart.S`,
+`/lib/ld-stoatos.so` is a static `ET_EXEC` linked at `0x40000000` (`userland/interp/ldstart.S`,
 `userland/interp/interp.c`). It is built from the whole C library compiled with `-D__thread=`,
 so it keeps no thread-local state and cannot compete with the executable's single static TLS
 block for `%fs`. `--gc-sections` keeps the image small; only the loader engine and what it calls
@@ -125,7 +125,7 @@ is present.
 
 Policy and handoff:
 
-* `tiger_elf::parse` accepts `PT_INTERP` only when the string is exactly `/lib/ld-tigeros.so`
+* `stoat_elf::parse` accepts `PT_INTERP` only when the string is exactly `/lib/ld-stoatos.so`
   (plain absolute components, bounded length). The kernel reads that fixed path from the
   read-only system tree itself; an executable cannot name another interpreter, a relative path,
   `/tmp`, or anything under `/home`. `/lib` is not writable by user processes.
@@ -134,16 +134,16 @@ Policy and handoff:
   caller's image, descriptors and memory untouched.
 * Auxiliary vector: `AT_PHDR`/`AT_PHENT`/`AT_PHNUM` (omitted when no segment maps the header
   table), `AT_BASE` = 0 (the interpreter is not position independent), `AT_ENTRY` (the
-  executable's entry), `AT_EXECFN`, and two private tags: `AT_TIGER_PRELINKED` (the executable
-  must not load `DT_NEEDED` again) and `AT_TIGER_LINKER` (a slot the interpreter fills with its
+  executable's entry), `AT_EXECFN`, and two private tags: `AT_STOAT_PRELINKED` (the executable
+  must not load `DT_NEEDED` again) and `AT_STOAT_LINKER` (a slot the interpreter fills with its
   finalization routine before jumping to `AT_ENTRY`).
-* The interpreter calls `__tiger_dl_link_main`: loads the executable's `DT_NEEDED` closure,
+* The interpreter calls `__stoat_dl_link_main`: loads the executable's `DT_NEEDED` closure,
   binds the executable first in symbol scope (libraries resolve libc against the executable),
   relocates, runs library constructors dependencies-first, then restores the original stack and
-  jumps to `AT_ENTRY`. On failure it writes `ld-tigeros: <reason>` to fd 2 and exits 127; the
+  jumps to `AT_ENTRY`. On failure it writes `ld-stoatos: <reason>` to fd 2 and exits 127; the
   executable never runs. Exit status 127 is therefore distinguishable from the program's own.
 * The executable's `exit()` runs its own `fini_array`, then calls the interpreter through
-  `AT_TIGER_LINKER`, which runs library destructors newest-first. The interpreter image stays
+  `AT_STOAT_LINKER`, which runs library destructors newest-first. The interpreter image stays
   mapped for the life of the process, so this call is valid after the handoff.
 * `dlopen` is refused in a prelinked process (link the library with `DT_NEEDED` instead), and
   `PT_TLS` in a `DT_NEEDED` library is refused: the process has exactly one static TLS block,

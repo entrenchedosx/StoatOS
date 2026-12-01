@@ -1,8 +1,8 @@
-/* Upstream SQLite 3.46.1 (amalgamation) executed as a TigerOS guest process:
+/* Upstream SQLite 3.46.1 (amalgamation) executed as a StoatOS guest process:
  * schema creation, a committed transaction, a rollback, reopening the same
  * database file, integrity_check, and a second connection contending for the
  * write lock. */
-// tiger-stack: 512
+// stoat-stack: 512
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>

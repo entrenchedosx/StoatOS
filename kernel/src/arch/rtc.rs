@@ -1,6 +1,6 @@
 //! CMOS real-time clock: wall-clock date and time (UTC as set by the firmware).
 
-use tiger_util::datetime::DateTime;
+use stoat_util::datetime::DateTime;
 use x86_64::instructions::port::Port;
 
 use crate::sync::SpinLock;

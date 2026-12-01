@@ -1,6 +1,6 @@
 //! Kernel synchronisation primitives.
 //!
-//! TigerOS currently runs on a single processor, but the primitives are written
+//! StoatOS currently runs on a single processor, but the primitives are written
 //! so they stay correct once more cores are brought online: locks are real
 //! atomics-based spin locks, and acquiring one also masks interrupts so an
 //! interrupt handler can never deadlock against the code it interrupted.

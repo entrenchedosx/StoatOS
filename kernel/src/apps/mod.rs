@@ -7,7 +7,7 @@
 
 pub mod about;
 /// The in-kernel browser exists only for the `legacy-desktop` fallback. The
-/// product desktop always launches the Ring 3 `tiger-browser`, so compiling
+/// product desktop always launches the Ring 3 `stoat-browser`, so compiling
 /// this engine into the product kernel wasted boot-ELF space and pushed the
 /// 128 MiB Limine payload over its budget.
 #[cfg(feature = "legacy-desktop")]
@@ -33,9 +33,9 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use tiger_gfx::canvas::Canvas;
-use tiger_gfx::geom::{Point, Rect, Size};
-use tiger_input::{KeyEvent, PointerEvent};
+use stoat_gfx::canvas::Canvas;
+use stoat_gfx::geom::{Point, Rect, Size};
+use stoat_input::{KeyEvent, PointerEvent};
 
 use crate::desktop::settings::Settings;
 use crate::ui::cursor::CursorKind;
@@ -68,7 +68,7 @@ pub enum AppKind {
     /// The unprivileged everyday spreadsheet editor. It is a launcher entry
     /// and the association target for `.csv` files.
     Sheet,
-    /// The PDF reader, hosted by the unprivileged `tiger-image` executable. It
+    /// The PDF reader, hosted by the unprivileged `stoat-image` executable. It
     /// is a launcher entry and the association target for `.pdf` files.
     PdfViewer,
     /// The installed security collection. Kernel-hosted like the OS installer
@@ -160,12 +160,12 @@ impl AppKind {
             Self::Code => "Code",
             Self::External => "Application",
             Self::ImageViewer => "Image Viewer",
-            Self::Sheet => "TigerSheet",
+            Self::Sheet => "StoatSheet",
             Self::PdfViewer => "PDF Reader",
             #[cfg(feature = "security-edition")]
             Self::SecurityTools => "Security Tools",
             #[cfg(feature = "installer-target")]
-            Self::OsInstaller => "Install TigerOS",
+            Self::OsInstaller => "Install StoatOS",
         }
     }
 
@@ -180,31 +180,31 @@ impl AppKind {
     /// Name of the Ring 3 executable in `/bin` that implements the application.
     pub fn executable(self) -> &'static str {
         match self {
-            Self::Terminal => "tiger-terminal",
-            Self::Files => "tiger-files",
-            Self::Notes => "tiger-notes",
-            Self::Settings => "tiger-settings",
-            Self::About => "tiger-about",
-            Self::Status => "tiger-processes",
-            Self::Browser => "tiger-browser",
-            Self::Installer => "tiger-installer",
-            Self::Calculator => "tiger-calculator",
-            Self::Help => "tiger-help",
-            Self::Code => "tiger-code",
+            Self::Terminal => "stoat-terminal",
+            Self::Files => "stoat-files",
+            Self::Notes => "stoat-notes",
+            Self::Settings => "stoat-settings",
+            Self::About => "stoat-about",
+            Self::Status => "stoat-processes",
+            Self::Browser => "stoat-browser",
+            Self::Installer => "stoat-installer",
+            Self::Calculator => "stoat-calculator",
+            Self::Help => "stoat-help",
+            Self::Code => "stoat-code",
             // Never spawned: a Ring 3 client owns its own GUID window.
             Self::External => "",
-            Self::ImageViewer => "tiger-image",
-            // TigerSheet shares the Notes executable to keep one copy of the
+            Self::ImageViewer => "stoat-image",
+            // StoatSheet shares the Notes executable to keep one copy of the
             // Ring 3 application runtime in the boot image; the `sheet:`
             // launch argument selects its window and editor.
-            Self::Sheet => "tiger-notes",
-            Self::PdfViewer => "tiger-image",
+            Self::Sheet => "stoat-notes",
+            Self::PdfViewer => "stoat-image",
             // Never spawned: the window is hosted by the kernel.
             #[cfg(feature = "security-edition")]
-            Self::SecurityTools => "tiger-security-tools",
+            Self::SecurityTools => "stoat-security-tools",
             // Never spawned: `wm::open` keeps the OS installer in the kernel.
             #[cfg(feature = "installer-target")]
-            Self::OsInstaller => "tiger-os-installer",
+            Self::OsInstaller => "stoat-os-installer",
         }
     }
 
@@ -229,7 +229,7 @@ impl AppKind {
             #[cfg(feature = "security-edition")]
             Self::SecurityTools => "Analysis tools for files",
             #[cfg(feature = "installer-target")]
-            Self::OsInstaller => "Run the TigerOS installer",
+            Self::OsInstaller => "Run the StoatOS installer",
         }
     }
 
@@ -328,7 +328,7 @@ impl AppKind {
                 {
                     // `Wm::open` launches the Ring 3 executable instead of
                     // calling this fallback in a product build.
-                    unreachable!("the product launches tiger-browser in Ring 3")
+                    unreachable!("the product launches stoat-browser in Ring 3")
                 }
             }
             Self::Installer => Box::new(installer::Installer::new(arg)),
@@ -336,8 +336,8 @@ impl AppKind {
             Self::Help => Box::new(help::Help::new(arg)),
             Self::Code => Box::new(code_host::CodeHost::new()),
             Self::External => Box::new(external::ExternalHost::new()),
-            Self::ImageViewer => unreachable!("the product launches tiger-image in Ring 3"),
-            Self::Sheet => unreachable!("the product launches TigerSheet in Ring 3"),
+            Self::ImageViewer => unreachable!("the product launches stoat-image in Ring 3"),
+            Self::Sheet => unreachable!("the product launches StoatSheet in Ring 3"),
             Self::PdfViewer => unreachable!("the product launches the PDF reader in Ring 3"),
             #[cfg(feature = "security-edition")]
             Self::SecurityTools => Box::new(security_tools::SecurityTools::new()),
@@ -354,10 +354,10 @@ impl AppKind {
     /// also handled explicitly so their values remain stable.
     pub fn from_client_kind(kind: u32) -> Option<Self> {
         match kind {
-            tiger_protocol::app_kind::EXTERNAL => Some(Self::External),
-            tiger_protocol::app_kind::IMAGE_VIEWER => Some(Self::ImageViewer),
-            tiger_protocol::app_kind::SHEET => Some(Self::Sheet),
-            tiger_protocol::app_kind::PDF_VIEWER => Some(Self::PdfViewer),
+            stoat_protocol::app_kind::EXTERNAL => Some(Self::External),
+            stoat_protocol::app_kind::IMAGE_VIEWER => Some(Self::ImageViewer),
+            stoat_protocol::app_kind::SHEET => Some(Self::Sheet),
+            stoat_protocol::app_kind::PDF_VIEWER => Some(Self::PdfViewer),
             _ => Self::ALL.get(kind as usize).copied(),
         }
     }

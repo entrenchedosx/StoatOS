@@ -1,10 +1,10 @@
 #ifndef _DLFCN_H
 #define _DLFCN_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 __BEGIN_DECLS
 
-/* TigerOS has an in-process ELF64 dynamic linker (docs/DYNAMIC_LINKING.md).
+/* StoatOS has an in-process ELF64 dynamic linker (docs/DYNAMIC_LINKING.md).
  * dlopen only works in executables linked for dynamic loading (cargo xtask
  * cbuild links those with --export-dynamic). Libraries are searched in /lib
  * and /usr/lib only; binding is always immediate (RTLD_NOW). dlsym does not

@@ -1,4 +1,4 @@
-//! `cargo xtask rust-native`: boot the native `target_os=tigeros` Rust std
+//! `cargo xtask rust-native`: boot the native `target_os=stoatos` Rust std
 //! acceptance program and report the guest's own results.
 //!
 //! The compiler and std build are driven separately because they use a private
@@ -30,9 +30,9 @@ const STD_FILES: &[&str] = &[
     "std/src/os/unix/mod.rs",
     // These files are created by the patch. The loop removes them before a
     // reapply; the real rust-src has no source for them.
-    "std/src/os/tigeros/mod.rs",
-    "std/src/os/tigeros/raw.rs",
-    "std/src/os/tigeros/fs.rs",
+    "std/src/os/stoatos/mod.rs",
+    "std/src/os/stoatos/raw.rs",
+    "std/src/os/stoatos/fs.rs",
     "std/src/sys/args/unix.rs",
     "std/src/sys/fs/unix.rs",
     "std/src/sys/paths/unix.rs",
@@ -142,7 +142,7 @@ pub(crate) fn prepare_native_sources() -> Result<(PathBuf, PathBuf, bool)> {
         copy_tree(&real_sysroot, &private_sysroot)?;
     }
     let real_library = real_sysroot.join("lib/rustlib/src/rust/library");
-    let std_patch = root.join("userland/rust/patches/rust-std-tigeros.patch");
+    let std_patch = root.join("userland/rust/patches/rust-std-stoatos.patch");
     let mut sources_changed = false;
     if !apply_reverse_checks(&library, &std_patch) {
         for file in STD_FILES {
@@ -159,8 +159,8 @@ pub(crate) fn prepare_native_sources() -> Result<(PathBuf, PathBuf, bool)> {
         sources_changed = true;
     }
 
-    let libc = stage.join("libc-tigeros");
-    let libc_patch = root.join("userland/rust/patches/libc-tigeros.patch");
+    let libc = stage.join("libc-stoatos");
+    let libc_patch = root.join("userland/rust/patches/libc-stoatos.patch");
     if !apply_reverse_checks(&libc, &libc_patch) {
         let source = find_libc_source()?;
         if libc.exists() {
@@ -253,7 +253,7 @@ fn build_native_elf() -> Result<PathBuf> {
         }
     }
 
-    let target = root.join("userland/rust/x86_64-unknown-tigeros-native.json");
+    let target = root.join("userland/rust/x86_64-unknown-stoatos-native.json");
     let mut clean = Command::new("cargo");
     clean
         .args(["clean", "--manifest-path"])
@@ -270,8 +270,8 @@ fn build_native_elf() -> Result<PathBuf> {
     command
         .current_dir(root.join("userland/rust/rt-rust-native"))
         .env("RUSTC", &wrapper)
-        .env("TIGER_REAL_RUSTC", &real_rustc)
-        .env("TIGER_SYSROOT", &private_sysroot)
+        .env("STOAT_REAL_RUSTC", &real_rustc)
+        .env("STOAT_SYSROOT", &private_sysroot)
         .env("RUSTC_BOOTSTRAP", "1")
         .env("RUSTFLAGS", rustflags)
         .args(["build", "--release", "-Z", "build-std=std,panic_abort", "-Zjson-target-spec"])
@@ -282,7 +282,7 @@ fn build_native_elf() -> Result<PathBuf> {
     if !output.status.success() {
         return err(format!("native Rust std build failed:\n{}", String::from_utf8_lossy(&output.stderr)));
     }
-    let elf = target_dir.join("x86_64-unknown-tigeros-native/release/rt-rust-native");
+    let elf = target_dir.join("x86_64-unknown-stoatos-native/release/rt-rust-native");
     if !elf.is_file() {
         return err(format!("native Rust build did not produce {}", elf.display()));
     }
@@ -333,7 +333,7 @@ fn wait_for_boot(child: &mut std::process::Child, serial: &Path, marker: &str, t
 }
 
 fn elf_path() -> PathBuf {
-    util::build_dir().join("phase3b/target/x86_64-unknown-tigeros-native/release/rt-rust-native")
+    util::build_dir().join("phase3b/target/x86_64-unknown-stoatos-native/release/rt-rust-native")
 }
 
 pub fn run(opts: &Options) -> Result<()> {
@@ -341,7 +341,7 @@ pub fn run(opts: &Options) -> Result<()> {
     // booted at 1 GiB. The 128 MiB product module budget is measured by
     // `bootlimit`; without this declaration the gate refuses its own image.
     crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
-    let elf = if std::env::var_os("TIGEROS_RUST_NATIVE_SKIP_BUILD").is_some() { elf_path() } else { build_native_elf()? };
+    let elf = if std::env::var_os("STOATOS_RUST_NATIVE_SKIP_BUILD").is_some() { elf_path() } else { build_native_elf()? };
     if !elf.is_file() {
         return err(format!("native Rust ELF missing: {}; run the Phase 3B native std build first", elf.display()));
     }
@@ -351,7 +351,7 @@ pub fn run(opts: &Options) -> Result<()> {
     }
     let magic = &bytes[..16];
     if magic[7] != 0 {
-        return err("native Rust artifact does not use the TigerOS System V OS/ABI byte");
+        return err("native Rust artifact does not use the StoatOS System V OS/ABI byte");
     }
 
     let evidence = util::build_dir().join("rust-native");
@@ -372,7 +372,7 @@ pub fn run(opts: &Options) -> Result<()> {
         None,
         &[(APP.to_string(), elf.clone())],
         &[APP.to_string()],
-        Some("tigeros-rust-native.img"),
+        Some("stoatos-rust-native.img"),
         &[("/etc/rt-net-port".to_string(), port.to_string().into_bytes())],
     )?;
 
@@ -396,7 +396,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let first_log = std::fs::read(&first_serial).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     if outcome.is_ok() {
         for marker in [
-            "rt: target_os=tigeros=true",
+            "rt: target_os=stoatos=true",
             "rt: PASS rust-environment",
             "rt: PASS rust-runtime-randomness",
             "rt: PASS rust-monotonic-clock",
@@ -470,7 +470,7 @@ pub fn run(opts: &Options) -> Result<()> {
 
     let passed = outcome.is_ok();
     let report = format!(
-        "TigerOS native Rust std: {}\nelf={}\nboot1={}\nboot2={}\ntcp_port={}\n",
+        "StoatOS native Rust std: {}\nelf={}\nboot1={}\nboot2={}\ntcp_port={}\n",
         if passed { "PASS" } else { "FAIL" },
         elf.display(),
         first_serial.display(),

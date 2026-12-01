@@ -245,7 +245,7 @@ int mbsinit(const mbstate_t *ps)
 }
 
 /* UTF-8 decoding with the partial-sequence state required by mbrtowc and the
- * restartable conversion functions. TigerOS supports exactly one encoding:
+ * restartable conversion functions. StoatOS supports exactly one encoding:
  * Unicode UTF-8 with a Unicode-wide wchar_t. `__state` packs the pending
  * continuation count (two bits), the total sequence length minus one (two
  * bits) and the partially accumulated scalar (the remaining bits). Zero is the
@@ -347,7 +347,7 @@ size_t mbrtowc(wchar_t *pwc, const char *s, size_t n, mbstate_t *ps)
     return mb_decode(state, s, n, pwc);
 }
 
-/* Encode one wide character as UTF-8. TigerOS uses a Unicode-wide wchar_t,
+/* Encode one wide character as UTF-8. StoatOS uses a Unicode-wide wchar_t,
  * so surrogate code points are invalid rather than something to combine. */
 static size_t encode_utf8(wchar_t wc, char encoded[4])
 {

@@ -1,17 +1,17 @@
-// Native Mozilla NSS 3.28.6 cryptography in TigerOS.
+// Native Mozilla NSS 3.28.6 cryptography in StoatOS.
 //
 // Every call below goes to NSS's own implementations: SHA-256/384/512 from
 // lib/freebl/sha512.c, HMAC from hmacct.c, AES from rijndael.c, and the NSS
-// DRBG from drbg.c fed by RNG_SystemRNG (the TigerOS getrandom branch).
+// DRBG from drbg.c fed by RNG_SystemRNG (the StoatOS getrandom branch).
 // Expected values are NIST FIPS 180-4, RFC 4231 and NIST SP 800-38A vectors.
 //
-// tiger-stack: 512
+// stoat-stack: 512
 #include <stdio.h>
 #include <string.h>
 #include <sys/random.h>
 #include <time.h>
-#include <tiger/syscall.h>
-#include <tiger/tiger.h>
+#include <stoat/syscall.h>
+#include <stoat/stoat.h>
 #include <unistd.h>
 
 #include "blapi.h"
@@ -277,7 +277,7 @@ static void test_aes(void)
 
 // RSA PKCS#1 v1.5 verification through NSS's own RSA/mpi implementation. The
 // key is a fixed local test key; the signature covers the DER DigestInfo for
-// SHA-256("TigerOS NSS RSA vector") and was produced once with OpenSSL.
+// SHA-256("StoatOS NSS RSA vector") and was produced once with OpenSSL.
 static void test_rsa(void)
 {
     static const char *modulus_hex =
@@ -355,7 +355,7 @@ static void test_platform(void)
     memset(&report, 0, sizeof report);
     // RANDOM_INFO requires the exact 64-byte record length; a mismatched
     // length is EINVAL rather than a partially filled report.
-    long status = tiger_syscall(TIGER_SYS_RANDOM_INFO, (long)&report, sizeof report, 0, 0);
+    long status = stoat_syscall(STOAT_SYS_RANDOM_INFO, (long)&report, sizeof report, 0, 0);
     char detail[160];
     snprintf(detail, sizeof detail, "ready=%llu strength=%s quality_bits=%llu rdrand_words=%llu",
              report.ready, report.strong ? "strong" : "weak", report.quality_bits, report.rdrand_words);
@@ -394,7 +394,7 @@ static void test_random(void)
 
 int main(void)
 {
-    printf("nsstest: NSS %s freebl in TigerOS userspace\n",
+    printf("nsstest: NSS %s freebl in StoatOS userspace\n",
            "3.28.6");
     test_hashes();
     test_hmac();

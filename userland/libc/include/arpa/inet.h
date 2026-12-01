@@ -1,7 +1,7 @@
 #ifndef _ARPA_INET_H
 #define _ARPA_INET_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 __BEGIN_DECLS
 
 #include <netinet/in.h>

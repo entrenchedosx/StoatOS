@@ -1,10 +1,10 @@
 #ifndef _SYS_RESOURCE_H
 #define _SYS_RESOURCE_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 __BEGIN_DECLS
 
-/* TigerOS has fixed, per-process resource limits rather than an adjustable
+/* StoatOS has fixed, per-process resource limits rather than an adjustable
  * rlimit policy. getrlimit() reports the limits the kernel and C library
  * actually enforce; setrlimit() does not exist because nothing can change
  * them at run time. */

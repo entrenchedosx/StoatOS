@@ -4,11 +4,11 @@
 
 use alloc::vec::Vec;
 
-use tiger_gfx::canvas::Canvas;
-use tiger_gfx::color::Color;
-use tiger_gfx::font::Align;
-use tiger_gfx::geom::Rect;
-use tiger_util::textsel;
+use stoat_gfx::canvas::Canvas;
+use stoat_gfx::color::Color;
+use stoat_gfx::font::Align;
+use stoat_gfx::geom::Rect;
+use stoat_util::textsel;
 
 use crate::ui::icons;
 use crate::ui::theme::{Fonts, Theme, metrics, palette};
@@ -46,15 +46,15 @@ pub fn paint(c: &mut Canvas, screen: Rect, view: &View, theme: &Theme) {
     }
     let panel = extent(screen, count);
     c.fill_rounded_rect(panel.translate(0, 3), 14, Color::BLACK.with_alpha(90));
-    c.fill_rounded_rect(panel, 14, palette::SURFACE_RAISED.with_alpha(240));
-    c.stroke_rounded_rect(panel, 14, 1, palette::BORDER_STRONG);
+    c.fill_rounded_rect(panel, 14, palette::surface_raised().with_alpha(240));
+    c.stroke_rounded_rect(panel, 14, 1, palette::border_strong());
     let cap = capacity(screen);
     let start = textsel::window_start(count, view.selected, cap);
     for (slot, window) in view.windows.iter().enumerate().skip(start).take(cap) {
         let x = panel.x + PAD + (slot - start) as i32 * (CARD_W + GAP);
         let card = Rect::new(x, panel.y + PAD, CARD_W, CARD_H);
         let selected = slot == view.selected;
-        c.fill_rounded_rect(card, 10, if selected { palette::SURFACE_PRESSED } else { palette::SURFACE.with_alpha(170) });
+        c.fill_rounded_rect(card, 10, if selected { palette::surface_pressed() } else { palette::surface().with_alpha(170) });
         if selected {
             c.stroke_rounded_rect(card, 10, 2, theme.accent);
         }
@@ -62,7 +62,7 @@ pub fn paint(c: &mut Canvas, screen: Rect, view: &View, theme: &Theme) {
         icons::draw_app_icon(c, window.kind.icon(), icon, theme);
         let minimized = window.is_minimized();
         let label = textsel::ellipsize(&window.title, 17);
-        let color = if minimized { palette::TEXT_FAINT } else { palette::TEXT };
+        let color = if minimized { palette::text_faint() } else { palette::text() };
         c.draw_text_in(Fonts::SMALL, Rect::new(card.x + 6, card.bottom() - 38, CARD_W - 12, 18), Align::Center, &label, color);
         if minimized {
             c.draw_text_in(
@@ -70,7 +70,7 @@ pub fn paint(c: &mut Canvas, screen: Rect, view: &View, theme: &Theme) {
                 Rect::new(card.x + 6, card.bottom() - 20, CARD_W - 12, 16),
                 Align::Center,
                 "minimized",
-                palette::TEXT_FAINT,
+                palette::text_faint(),
             );
         }
     }

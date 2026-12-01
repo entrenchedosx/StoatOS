@@ -1,7 +1,7 @@
 #ifndef _LIMITS_H
 #define _LIMITS_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 __BEGIN_DECLS
 
 #define CHAR_BIT 8

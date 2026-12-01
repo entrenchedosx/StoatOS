@@ -8,12 +8,12 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use tiger_gfx::canvas::Canvas;
-use tiger_gfx::font::Align;
-use tiger_gfx::geom::{Point, Rect, Size};
-use tiger_input::{Button, Key, KeyEvent, PointerEvent, PointerKind};
-use tiger_util::field::Field;
-use tiger_util::textsel;
+use stoat_gfx::canvas::Canvas;
+use stoat_gfx::font::Align;
+use stoat_gfx::geom::{Point, Rect, Size};
+use stoat_input::{Button, Key, KeyEvent, PointerEvent, PointerKind};
+use stoat_util::field::Field;
+use stoat_util::textsel;
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
 use crate::ui::theme::{Fonts, palette};
@@ -27,11 +27,11 @@ const PAD: i32 = 12;
 pub const TOPICS: &[(&str, &str)] = &[
     (
         "Getting started",
-        "TigerOS starts at the desktop. The launcher lists your apps; type to search it.\n\
-- Press the Super key (or click the TigerOS button in the dock) to open the launcher.\n\
+        "StoatOS starts at the desktop. The launcher lists your apps; type to search it.\n\
+- Press the Super key (or click the StoatOS button in the dock) to open the launcher.\n\
 - Enter starts the highlighted application. Esc closes the launcher.\n\
 - Open Files to see your files, Terminal for the command line, Notes to write.\n\
-- Your files live in /home/tiger. They stay after a restart when the machine has a data disk.\n\
+- Your files live in /home/stoat. They stay after a restart when the machine has a data disk.\n\
 Use the search box on the left to find a topic. Every shortcut listed in this help works.",
     ),
     (
@@ -60,7 +60,7 @@ Dock: the launcher button is on the left, then pinned applications, then one but
 - Ctrl+C, Ctrl+X, Ctrl+V: copy, cut and paste. Ctrl+D duplicates. F2 renames. Delete asks to confirm, then deletes.\n\
 - Ctrl+N makes a new folder, Ctrl+Shift+N a new text file. F5 refreshes.\n\
 - Drag files onto a folder to move them; hold Ctrl to copy. Esc cancels a drag.\n\
-- Opening a file that ends in .tapp starts the installer.\n\
+- Opening a file that ends in .sapp starts the installer.\n\
 Files never overwrites an existing file without asking.",
     ),
     (
@@ -73,7 +73,7 @@ Files never overwrites an existing file without asking.",
 - Ctrl+Shift+C copies the selection. Ctrl+Shift+V pastes into the command line (line breaks become spaces, so nothing runs until you press Enter). Ctrl+Shift+A selects everything.\n\
 - Ctrl+Shift+F opens Find: type to search the output, Enter for the next match, Shift+Enter for the previous, Esc to close. A running program keeps running.\n\
 - PageUp and PageDown scroll back through the output.\n\
-Commands for applications: open files, open notes path, open settings; apps lists installed applications; install file.tapp, uninstall id and launch id manage them.",
+Commands for applications: open files, open notes path, open settings; apps lists installed applications; install file.sapp, uninstall id and launch id manage them.",
     ),
     (
         "Notes",
@@ -89,8 +89,8 @@ Notes does not colour code; it is for text.",
     ),
     (
         "Code",
-        "Code is an editor for C programs. It builds and runs them with the developer tools (TigerDev), an app you install from Apps.
-- Ctrl+N starts a new file. Ctrl+Shift+S saves it under a name you type; after that Ctrl+S saves your changes. Keep each program in its own folder under /home/tiger, for example /home/tiger/hello/main.c. That folder is the project.
+        "Code is an editor for C programs. It builds and runs them with the developer tools (StoatDev), an app you install from Apps.
+- Ctrl+N starts a new file. Ctrl+Shift+S saves it under a name you type; after that Ctrl+S saves your changes. Keep each program in its own folder under /home/stoat, for example /home/stoat/hello/main.c. That folder is the project.
 - Ctrl+B builds the project. Errors appear in the output panel with their line numbers. Ctrl+R runs the program that was just built and shows what it prints.
 - Ctrl+O opens a file. Ctrl+F finds, Ctrl+H replaces and Ctrl+G goes to a line. Ctrl+Z undoes and Ctrl+Y redoes.
 - Ctrl+W closes the current tab and asks first if it has unsaved changes.
@@ -98,7 +98,7 @@ If the developer tools are not installed, building tells you so and nothing is c
     ),
     (
         "Settings",
-        "Settings changes how TigerOS looks and behaves. Every change takes effect immediately and is saved automatically when the computer has a data disk.
+        "Settings changes how StoatOS looks and behaves. Every change takes effect immediately and is saved automatically when the computer has a data disk.
 - Accent color, wallpaper and transparency change the look of the desktop. Off makes windows solid.
 - Reduce animations turns off window movement effects.
 - Show icons on the desktop and the 24-hour time format change the desktop and the clock.
@@ -107,28 +107,28 @@ Without a mouse: Tab moves between controls, Space or Enter changes the selected
     ),
     (
         "Installing applications",
-        "Applications come as .tapp packages. The ones that are ready to use are in github.com/entrenchedosx/tiger-packages.\n\
-- To get one: on your computer, in the TigerOS folder, run cargo xtask get --list to see the packages, then cargo xtask run --package NAME (for example yara) to start TigerOS with it ready.\n\
-- In TigerOS, open Apps. Under Ready to install, click Install next to the app. Apps shows its name, publisher, who signed it and its size, then asks Install or Cancel.\n\
-- Or in the Terminal: install help lists every package this system can install, with its version and whether it is ready or installed. install NAME installs one by name (for example install tigercode), search TEXT finds packages by name or category, info NAME describes one and list --installed shows what you have. A name whose package is not on this system says so instead of failing silently. A .tapp file can be installed by path too, and Files installs one when you double-click it. Add --update to replace a newer version with an older one.\n\
+        "Applications come as .sapp packages. The ones that are ready to use are in github.com/entrenchedosx/StoatPackages.\n\
+- To get one: on your computer, in the StoatOS folder, run cargo xtask get --list to see the packages, then cargo xtask run --package NAME (for example yara) to start StoatOS with it ready.\n\
+- In StoatOS, open Apps. Under Ready to install, click Install next to the app. Apps shows its name, publisher, who signed it and its size, then asks Install or Cancel.\n\
+- Or in the Terminal: install help lists every package this system can install, with its version and whether it is ready or installed. install NAME installs one by name (for example install stoatcode), search TEXT finds packages by name or category, info NAME describes one and list --installed shows what you have. A name whose package is not on this system says so instead of failing silently. A .sapp file can be installed by path too, and Files installs one when you double-click it. Add --update to replace a newer version with an older one.\n\
 - Installed applications appear in the launcher (with their own icon if the package has one). Pin one to the dock with Ctrl+P in the launcher. Programs that run from the command line, such as ent and yara, are run by name in the Terminal.\n\
-- To remove an application: open Apps (launcher or: open apps), click Uninstall, then Confirm. Its saved data in /home/tiger/AppData/<id> is kept unless you tick the box to delete it too.\n\
-Packages are signed. Apps only installs a package whose signature comes from a publisher TigerOS trusts, and it shows who signed it before you install. Installed apps get no special privileges, but they can read and write your files under /home, so install only apps you trust.\n\
+- To remove an application: open Apps (launcher or: open apps), click Uninstall, then Confirm. Its saved data in /home/stoat/AppData/<id> is kept unless you tick the box to delete it too.\n\
+Packages are signed. Apps only installs a package whose signature comes from a publisher StoatOS trusts, and it shows who signed it before you install. Installed apps get no special privileges, but they can read and write your files under /home, so install only apps you trust.\n\
 An install that fails or is interrupted leaves nothing half-installed; an update keeps the old version until the new one is complete.",
     ),
     (
         "Writing native applications",
-        "You build applications on another computer with the TigerOS checkout (the SDK) and Rust.\n\
-- cargo xtask new-app --name hello-tiger --path ../hello-tiger creates a project.\n\
-- cargo xtask app-build --path ../hello-tiger compiles it for TigerOS.\n\
-- cargo xtask app-run --path ../hello-tiger --tcg starts a virtual machine, installs the app and launches it.\n\
-The project is an ordinary Cargo package. src/lib.rs holds logic you can test on your computer with cargo test; src/main.rs opens a window with tiger_ui, draws with tiger_gfx and uses system calls through tiger_rt.\n\
-An installed application can draw in its own window, receive keyboard and mouse input, use the network and read and write files under /home and /tmp. It cannot start other programs, change settings or power off the machine. Rust applications are built on another computer. C programs can be written, built and run on TigerOS itself with Code, once the developer tools are installed.",
+        "You build applications on another computer with the StoatOS checkout (the SDK) and Rust.\n\
+- cargo xtask new-app --name hello-stoat --path ../hello-stoat creates a project.\n\
+- cargo xtask app-build --path ../hello-stoat compiles it for StoatOS.\n\
+- cargo xtask app-run --path ../hello-stoat --tcg starts a virtual machine, installs the app and launches it.\n\
+The project is an ordinary Cargo package. src/lib.rs holds logic you can test on your computer with cargo test; src/main.rs opens a window with stoat_ui, draws with stoat_gfx and uses system calls through stoat_rt.\n\
+An installed application can draw in its own window, receive keyboard and mouse input, use the network and read and write files under /home and /tmp. It cannot start other programs, change settings or power off the machine. Rust applications are built on another computer. C programs can be written, built and run on StoatOS itself with Code, once the developer tools are installed.",
     ),
     (
-        "Building .tapp packages",
-        "cargo xtask app-package --path <project> writes dist/<id>-<version>.tapp.\n\
-- tapp.manifest holds the id (keep it stable), name, version (raise it for each release), description and publisher.\n\
+        "Building .sapp packages",
+        "cargo xtask app-package --path <project> writes dist/<id>-<version>.sapp.\n\
+- sapp.manifest holds the id (keep it stable), name, version (raise it for each release), description and publisher.\n\
 - Files under assets/ are packaged under share/ and are read-only.\n\
 - icon.tico at the project root is the optional icon. It is a tiny format: the bytes TICO, version 1, flags 0, width and height (16 to 64 pixels each), then width x height x 4 bytes of RGBA. The SDK template makes a starter icon. A package with a damaged icon is refused; a package with none is fine and shows a generic icon.\n\
 - A package may be up to 24 MiB with at most 128 files.\n\
@@ -328,11 +328,11 @@ impl App for Help {
     fn paint(&mut self, canvas: &mut Canvas, ctx: &PaintCtx) {
         self.size = canvas.size();
         let theme = ctx.theme;
-        canvas.clear(palette::SURFACE);
+        canvas.clear(palette::surface());
         // Sidebar: search and topic list.
         let sidebar = Rect::new(0, 0, SIDEBAR_W, self.size.h);
-        canvas.fill_rect(sidebar, palette::SURFACE.darken(18));
-        canvas.vline(SIDEBAR_W - 1, 0, self.size.h, palette::BORDER);
+        canvas.fill_rect(sidebar, palette::surface().darken(18));
+        canvas.vline(SIDEBAR_W - 1, 0, self.size.h, palette::border());
         let search = self.search_rect();
         if let Some((lo, hi)) = self.query.selection() {
             let x0 = search.x + 10 + Fonts::BODY.text_width(&self.query.text[..lo]);
@@ -343,10 +343,10 @@ impl App for Help {
         for (row, &topic) in self.matches.iter().enumerate() {
             let rect = self.row_rect(row);
             if row == self.selected {
-                canvas.fill_rounded_rect(rect, 6, palette::SURFACE_HOVER);
+                canvas.fill_rounded_rect(rect, 6, palette::surface_hover());
                 canvas.fill_rounded_rect(Rect::new(rect.x, rect.y + 6, 3, rect.h - 12), 1, theme.accent);
             }
-            let color = if row == self.selected { palette::TEXT } else { palette::TEXT_DIM };
+            let color = if row == self.selected { palette::text() } else { palette::text_dim() };
             canvas.draw_text_in(Fonts::BODY, Rect::new(rect.x + 12, rect.y, rect.w - 16, rect.h), Align::Left, TOPICS[topic].0, color);
         }
         if self.matches.is_empty() {
@@ -355,16 +355,16 @@ impl App for Help {
                 Rect::new(PAD, 62, SIDEBAR_W - 2 * PAD, 24),
                 Align::Left,
                 "No topic matches",
-                palette::TEXT_DIM,
+                palette::text_dim(),
             );
         }
         // Body.
         let body = self.body_rect();
         let Some(&topic) = self.matches.get(self.selected) else {
-            canvas.draw_text_in(Fonts::BODY, body, Align::Left, "Nothing matches your search. Press Esc to clear it.", palette::TEXT_DIM);
+            canvas.draw_text_in(Fonts::BODY, body, Align::Left, "Nothing matches your search. Press Esc to clear it.", palette::text_dim());
             return;
         };
-        canvas.draw_text(Fonts::HEADING, Point::new(body.x, body.y), TOPICS[topic].0, palette::TEXT);
+        canvas.draw_text(Fonts::HEADING, Point::new(body.x, body.y), TOPICS[topic].0, palette::text());
         let face = Fonts::MONO;
         let line_h = face.line_height + 4;
         let rows = self.visible_rows();
@@ -378,9 +378,9 @@ impl App for Help {
                 view.draw_text_grid(face, body.x, baseline, "-", theme.accent);
             }
             let x = body.x + if *bullet { 2 * face.cell_width() } else { 0 };
-            view.draw_text_grid(face, x, baseline, text, palette::TEXT);
+            view.draw_text_grid(face, x, baseline, text, palette::text());
         }
-        if let Some((start, len)) = tiger_util::scroll::thumb(body.h - 44, lines.len() as i32, rows as i32, self.scroll as i32) {
+        if let Some((start, len)) = stoat_util::scroll::thumb(body.h - 44, lines.len() as i32, rows as i32, self.scroll as i32) {
             let track = Rect::new(self.size.w - 12, body.y + 44, 6, body.h - 44);
             widgets::scrollbar(canvas, track, Rect::new(track.x, track.y + start, track.w, len), false, theme);
         }

@@ -1,5 +1,5 @@
 /* The C locale object and the *_l entry points used by a localized libc++.
- * TigerOS has one locale; every handle denotes the same C locale and every
+ * StoatOS has one locale; every handle denotes the same C locale and every
  * locale-sensitive operation delegates to the C-locale C function. */
 #include "internal.h"
 #include <ctype.h>
@@ -14,11 +14,11 @@
 #include <time.h>
 #include <wchar.h>
 
-struct __tiger_locale {
+struct __stoat_locale {
     int reserved;
 };
 
-static struct __tiger_locale c_locale;
+static struct __stoat_locale c_locale;
 static __thread locale_t thread_locale = &c_locale;
 
 static struct lconv c_lconv = {

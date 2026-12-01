@@ -1,4 +1,4 @@
-/* POSIX signal acceptance test, run inside TigerOS.
+/* POSIX signal acceptance test, run inside StoatOS.
  *
  * Verified: handler installation and return, a blocked signal staying pending
  * until it is unblocked, self-signalling, SIG_IGN, refusing SIGKILL, a SIGSEGV
@@ -8,7 +8,7 @@
  * `sigtest unhandled` raises SIGTERM with no handler; the runner checks the
  * process dies with status 143 and that the kernel keeps running.
  */
-// tiger-stack: 96
+// stoat-stack: 96
 #include <errno.h>
 #include <pthread.h>
 #include <signal.h>
@@ -16,7 +16,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
-#include <tiger/tiger.h>
+#include <stoat/stoat.h>
 #include <unistd.h>
 #include "check.h"
 
@@ -376,7 +376,7 @@ static void check_child_exit_signal(void)
     handled = 0;
     char *arguments[] = {(char *)"/bin/c-exitcode.elf", (char *)"7", NULL};
     char *environment[] = {NULL};
-    pid_t child = tiger_spawnv("/bin/c-exitcode.elf", arguments, environment, NULL, NULL, 0);
+    pid_t child = stoat_spawnv("/bin/c-exitcode.elf", arguments, environment, NULL, NULL, 0);
     CHECK(child > 0);
     for (int attempt = 0; attempt < 400 && handled != SIGCHLD; attempt++) {
         usleep(5000);

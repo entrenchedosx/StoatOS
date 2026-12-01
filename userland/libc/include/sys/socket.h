@@ -1,7 +1,7 @@
 #ifndef _SYS_SOCKET_H
 #define _SYS_SOCKET_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 __BEGIN_DECLS
 
 #include <stddef.h>
@@ -29,7 +29,7 @@ struct sockaddr {
 #define PF_INET6 AF_INET6
 
 /* Defined for source compatibility and for portable address-formatting code.
- * TigerOS has no IPv6 stack: socket(AF_INET6, ...) is refused by the kernel with
+ * StoatOS has no IPv6 stack: socket(AF_INET6, ...) is refused by the kernel with
  * EAFNOSUPPORT and no IPv6 address can be resolved or connected. */
 #define AF_INET6 10
 #define SOCK_STREAM 1

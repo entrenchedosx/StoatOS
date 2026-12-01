@@ -12,7 +12,7 @@
  *   crash-in-thread   a worker dereferences null: the kernel contains the
  *                     fault, ends the process and reports 128 + vector 14
  */
-// tiger-stack: 64
+// stoat-stack: 64
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -250,7 +250,7 @@ fn received_descriptors_are_checked_against_the_receivers_policy() {
     // `recvmsg`; it must be checked against the receiver's current sandbox
     // policy before `bind` can install it.
     let recvmsg = function_body(SOCKETS, "fn recvmsg(").expect("recvmsg() was not found");
-    let install = recvmsg.find("tiger_fd::bind(").expect("recvmsg() no longer installs descriptors");
+    let install = recvmsg.find("stoat_fd::bind(").expect("recvmsg() no longer installs descriptors");
     let policy =
         recvmsg.find("current_sandbox").expect("recvmsg() installs received descriptors without consulting the receiver's sandbox policy");
     assert!(policy < install, "recvmsg() installs a received descriptor before applying the receiver's policy");

@@ -1,7 +1,7 @@
 #ifndef _STDLIB_H
 #define _STDLIB_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 #include <locale.h>
 __BEGIN_DECLS
 

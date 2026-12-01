@@ -1,4 +1,4 @@
-# TigerOS userspace ABI 1.21
+# StoatOS userspace ABI 1.21
 
 ABI **major version 1** is unchanged: syscall 0 still returns `1`, and every call
 and number of version 1.0 (0-56) keeps its arguments, results and behaviour.
@@ -16,20 +16,20 @@ ptrace or GDB compatibility.
 [ABI 1.18](#abi-118-timer-descriptors) below.
 **Minor version 17** adds call 123, `MREMAP`, with feature bit 26
 (`MEMORY_REMAP`); see [ABI 1.17](#abi-117-mremap) below.
-**Minor version 9** (TigerOS 1.1) adds call 102, `SOCKETPAIR`, AF_UNIX stream
+**Minor version 9** (StoatOS 1.1) adds call 102, `SOCKETPAIR`, AF_UNIX stream
 sockets and feature bit 17 (`UNIX_SOCKETS`); see
 [ABI 1.9](#abi-19-unix-domain-sockets).
-**Minor version 8** (TigerOS 1.1) adds call 101, `FORK`, with copy-on-write
+**Minor version 8** (StoatOS 1.1) adds call 101, `FORK`, with copy-on-write
 private memory and feature bit 16 (`PROCESS_FORK`); see [ABI 1.8](#abi-18-fork).
-**Minor version 7** (TigerOS 1.1) adds calls 99-100, `MSYNC` and `FSYNC`, a
+**Minor version 7** (StoatOS 1.1) adds calls 99-100, `MSYNC` and `FSYNC`, a
 bounded unified file page cache, coherent `MAP_SHARED` regular-file mappings
 and feature bit 15 (`FILE_CACHE`); see
 [ABI 1.7](#abi-17-page-cache-and-shared-file-mappings).
-**Minor version 6** (TigerOS 1.0) adds calls 93-98 for POSIX signals and
+**Minor version 6** (StoatOS 1.0) adds calls 93-98 for POSIX signals and
 shared memory, feature bits 13 (`SIGNALS`) and 14 (`SHARED_MEMORY`), and raises
 the descriptor, pipe, process and thread limits; see
 [ABI 1.6](#abi-16-signals-and-shared-memory) below.
-**Minor version 5** (TigerOS 1.0) replaces the fixed 2 GiB user window with a
+**Minor version 5** (StoatOS 1.0) replaces the fixed 2 GiB user window with a
 128 TiB lower-half layout, lazy anonymous mappings, a real VMA table and
 file-backed private mappings. It adds call 92 (`MMAP`) and feature bits 11
 (`DEMAND_PAGING`) and 12 (`FILE_MAPPING`); see [ABI 1.5](#abi-15-demand-paging-and-file-mappings).
@@ -37,21 +37,21 @@ file-backed private mappings. It adds call 92 (`MMAP`) and feature bits 11
 bit 10 (`MEMORY_MAPPING`); see [ABI 1.4](#abi-14-memory-mapping) below.
 **Minor version 3** (the 0.8 desktop-usability work) adds call 89, `NOTIFY`, and
 feature bit 9 (`NOTIFICATIONS`); see [ABI 1.3](#abi-13-notify) below.
-**Minor version 2** (TigerOS 0.8) adds calls 73-88 for IPv4 sockets, DNS and
+**Minor version 2** (StoatOS 0.8) adds calls 73-88 for IPv4 sockets, DNS and
 interface reporting, and sets feature bit 8 (`NETWORKING`). See
 [docs/NETWORKING.md](NETWORKING.md) for the socket address forms, timeout and
 blocking semantics, and the four-argument `sendto`/`recvfrom` convention.
-**Minor version 1** (TigerOS 0.7) adds calls 57-72, the System V initial process
+**Minor version 1** (StoatOS 0.7) adds calls 57-72, the System V initial process
 stack, `PT_GNU_STACK` sizing and the `fs:0` thread pointer, so that ordinary C
 programs can run. A program learns what the kernel offers with `ABI_INFO` (57).
 The sections below up to [ABI 1.1 additions](#abi-11-additions) describe ABI 1.0
 and are still accurate.
 
-## ABI 1.0 (TigerOS 0.4 game extension)
+## ABI 1.0 (StoatOS 0.4 game extension)
 
-TigerOS native programs are separate, statically linked x86-64 ELF64 `ET_EXEC`
+StoatOS native programs are separate, statically linked x86-64 ELF64 `ET_EXEC`
 files. They execute in Ring 3 with a private lower-half address space. The
-`tiger-rt` crate supplies the Rust entry macro, panic handler, safe wrappers,
+`stoat-rt` crate supplies the Rust entry macro, panic handler, safe wrappers,
 threads, futexes and TLS-aware startup; applications do not link kernel code or
 receive kernel pointers. ABI version 1 is unchanged: 0.4 added calls 46-51;
 the 0.4 game extension adds the compatible clock and memory-query extensions
@@ -132,7 +132,7 @@ page-table walks. Supervisor mappings are never acceptable user buffers.
 | 51 | FUTEX_WAKE | 4-byte-aligned address, count (`0` = all) | number of threads woken |
 | 52 | MONOTONIC_US | none | nondecreasing elapsed microseconds; calibrated TSC, or PIT resolution when unavailable |
 | 53 | MEMORY_INFO | writable output pointer, exact size 32, two reserved zero arguments | `0`; writes the calling process's committed-memory snapshot |
-| 54 | DRAG_BEGIN | window handle, `TIGER-FILES/1` payload pointer/length, copy flag (0 move, 1 copy) | `0`; the kernel validates and owns a copy of the payload |
+| 54 | DRAG_BEGIN | window handle, `STOAT-FILES/1` payload pointer/length, copy flag (0 move, 1 copy) | `0`; the kernel validates and owns a copy of the payload |
 | 55 | DRAG_GET | window handle, writable buffer, capacity | payload bytes; only the window selected as the destination |
 | 56 | DRAG_CANCEL | window handle | `0`; cancels a drag owned by that window |
 | 57 | ABI_INFO | writable pointer, exact size 64 | `0`; eight `u64`: major, minor, feature bits, max descriptors, max path, max argument bytes, max arguments, pipe capacity |
@@ -169,7 +169,7 @@ readiness and routing limitations are listed in STATUS.md.
 
 Authority is a per-process capability set, fixed by whoever created the
 process and never changeable by the process itself. A program cannot obtain a
-capability by choosing an executable name or a window kind. `tiger_protocol::caps`
+capability by choosing an executable name or a window kind. `stoat_protocol::caps`
 defines four capabilities, and the desktop grants them only to the applications it
 launches:
 
@@ -201,7 +201,7 @@ program that spawns immediately after reaping should retry briefly.
 
 READ_FILE requires capacity for the entire file and returns `-22` if the output
 is too small. The kernel validates writable output pages before copying.
-Relative paths resolve from `/home/tiger`. WAIT accepts the caller's own
+Relative paths resolve from `/home/stoat`. WAIT accepts the caller's own
 children, and reports `-2` for an unrelated or absent PID. Normal EXIT status is
 the low eight bits; supervisor page faults produce status 142, and externally
 killed processes produce status 137. FREE requires an exact allocation base
@@ -209,7 +209,7 @@ and page count; partial frees and repeated frees return `-22`.
 
 File buffers and stdout are limited to 64 KiB per call; paths are at most 255
 bytes. Standard input is a 256-byte, nonblocking per-process queue fed through
-the desktop/terminal. It has no tty line discipline. `tiger-status` consumes
+the desktop/terminal. It has no tty line discipline. `stoat-status` consumes
 queued text and publishes it through GUI_TEXT. The terminal's `send PID TEXT`
 command provides a convenient way to exercise this route.
 
@@ -286,7 +286,7 @@ and sleeps only if it still equals the expected value. `FUTEX_WAKE` wakes waiter
 on that word in the same process; `count == 0` wakes all. A process may have at
 most 64 futex waiters. A wake-up and a value mismatch are both reported through the
 documented return values; a timeout returns `-110`. A signal can wake a futex wait
-(ABI 1.6); otherwise these waits are not interruptible. `tiger-rt::sync::Mutex` and `Condvar` are built on these
+(ABI 1.6); otherwise these waits are not interruptible. `stoat-rt::sync::Mutex` and `Condvar` are built on these
 calls; the kernel does not provide POSIX semaphores or pthreads.
 
 ### Frame clock and memory diagnostics
@@ -297,7 +297,7 @@ nondecreasing clamp; a missing calibrated TSC falls back to the PIT counter with
 coarser resolution. It is not UTC or a guarantee of microsecond sleep accuracy.
 The existing TIME call retains its PIT/coalesced-tick selection, so the two calls
 can differ before TIME's TSC latch activates: measure an interval with one clock.
-`tiger_rt::time_us` and `tiger_rt::time::Instant` use this extension; the wrapper
+`stoat_rt::time_us` and `stoat_rt::time::Instant` use this extension; the wrapper
 falls back to TIME on an older kernel. `time::sleep` rounds nonzero fractional
 milliseconds up to the scheduler resolution and caps one call at 24 hours.
 
@@ -327,12 +327,12 @@ not a Rust standard-library port.
 
 ## ABI 1.1 additions
 
-All ABI 1.1 errors are the negated Linux `errno` numbers; `tiger_protocol::abi::errno`
+All ABI 1.1 errors are the negated Linux `errno` numbers; `stoat_protocol::abi::errno`
 lists them and `userland/libc/include/errno.h` uses the same values. Open flags
 (`O_CREAT 0100`, `O_EXCL 0200`, `O_TRUNC 01000`, `O_APPEND 02000`, `O_NONBLOCK 04000`,
 `O_DIRECTORY 0200000`, `O_CLOEXEC 02000000`) and the `lseek` origins are the Linux x86-64
 values as well. A host test compares the call numbers here with the C header
-(`userland/libc/include/tiger/syscall.h`).
+(`userland/libc/include/stoat/syscall.h`).
 
 ### Descriptors
 
@@ -353,7 +353,7 @@ affects the holder. There are no hard or symbolic links.
 could change a file (a write mode, `O_CREAT`, `O_TRUNC`) is held to the `/home` + `/tmp` write policy
 and fails with `-13` elsewhere, with `..` resolved first. A directory opens read-only and is read with
 `READDIR`; `.` and `..` are not listed and `LSEEK(fd, 0, SEEK_SET)` rewinds it. Relative paths resolve
-from the process's working directory, which starts as `/home/tiger`.
+from the process's working directory, which starts as `/home/stoat`.
 
 `READ` and `WRITE` on files run on the filesystem worker like `READ_AT` does, so the caller sleeps
 while every other task keeps running, and a second operation on the same open file waits for the first.
@@ -396,7 +396,7 @@ adds `fork`. `execve` arrived in ABI 1.10 and `WAIT4` with any-child support (`w
 The kernel builds the System V x86-64 stack for every process. At entry `rsp` is 16-byte aligned and
 points at `argc`; above it are the `argv` pointers and a null, the `envp` pointers and a null, and the
 auxiliary vector (`AT_PAGESZ` = 4096, then `AT_NULL`); the strings are at the top of the stack. `rsp` at
-entry is therefore no longer `STACK_TOP - 8`; programs built with `tiger_rt::entry!` realign the stack
+entry is therefore no longer `STACK_TOP - 8`; programs built with `stoat_rt::entry!` realign the stack
 themselves and are unaffected. The main stack is 64 KiB unless the ELF's `PT_GNU_STACK` `p_memsz` asks for
 16-512 KiB (`ld.lld -z stack-size=`); an executable stack is still refused. `fs:0` holds the thread pointer
 (the System V TLS self-pointer), so the address of a thread-local variable can be taken.
@@ -423,8 +423,8 @@ not a delivery guarantee: the kernel accepts at most 6 per 10 seconds for the wh
 system and silently drops the rest (the call still returns 0), and the desktop folds
 identical consecutive notices into one card. No capability is required, because a
 notice can only show text; the budget stops a misbehaving program from covering the
-screen. Native Rust programs call `tiger_rt::notify(title, message)`; C headers define
-`TIGER_SYS_NOTIFY`. Since ABI 1.6, `ABI_INFO` reports minor version 6 and feature mask `0x7fff`
+screen. Native Rust programs call `stoat_rt::notify(title, message)`; C headers define
+`STOAT_SYS_NOTIFY`. Since ABI 1.6, `ABI_INFO` reports minor version 6 and feature mask `0x7fff`
 (1.5 reported 5 and `0x1fff`, 1.4 reported 4 and `0x7ff`, 1.3 reported 3 and `0x3ff`).
 
 ## ABI 1.4: memory mapping
@@ -449,7 +449,7 @@ allocation or several; `MUNMAP` of the middle splits the allocation and returns 
   table (anonymous, file-backed and shared mappings); the program image, stacks, TLS and shared window surfaces
   remain non-removable.
 
-C headers define `TIGER_SYS_MPROTECT` and `TIGER_SYS_MUNMAP`; Rust constants are `abi::syscall::MPROTECT` and
+C headers define `STOAT_SYS_MPROTECT` and `STOAT_SYS_MUNMAP`; Rust constants are `abi::syscall::MPROTECT` and
 `MUNMAP`; feature bit 10 is `abi::features::MEMORY_MAPPING`. Guest checks: `mmaptest`, the `crash` modes `guard`,
 `readonly`, `nx`, `unmapped`, and `badptr` (an unassigned call number, 200, returns `ENOSYS`).
 
@@ -692,7 +692,7 @@ and shutdown EOF).
 
 ### `EXECVE` (103)
 
-`EXECVE` takes `rdi` = a pointer to the same 80-byte `tiger_spawn_spec` block
+`EXECVE` takes `rdi` = a pointer to the same 80-byte `stoat_spawn_spec` block
 `SPAWNV` uses, and `rsi` = its size. The descriptor map must be empty
 (`map = 0`, `map_count = 0`) and `flags` must be 0; a request that carries a map
 is refused with `EINVAL` rather than silently ignored, because `exec` keeps the
@@ -705,7 +705,7 @@ null) is accepted for `EXECVE`: the initial stack is laid out with `argc = 0` an
 `argv[0] = NULL`, as Linux allows. `SPAWNV` still requires at least one argument.
 The libc wrappers bound the vectors at 256 arguments, 128 environment entries and
 32 KiB in total before allocating; `execvp`/`execvpe` search `PATH` (default
-`/bin:/home/tiger/bin`) for a name without `/`, while `execv`/`execve` use the path
+`/bin:/home/stoat/bin`) for a name without `/`, while `execv`/`execve` use the path
 as written. There is no shebang interpreter and no `fexecve`.
 
 On success the call does not return: the process image is replaced and execution
@@ -719,7 +719,7 @@ shares, the mapping table, static TLS and the thread pointer are replaced, so th
 new image starts with no inherited address space; shared-memory and shared-file
 mappings of the old image are released.
 
-TigerOS files carry no mode bits: executable access is decided by ELF validation,
+StoatOS files carry no mode bits: executable access is decided by ELF validation,
 not by an `x` bit, and there is no `setuid`/`setgid` or capability gain on exec. A
 process that already holds launcher capabilities keeps them across exec, exactly
 as POSIX keeps credentials; an installed application starts with none. This is a
@@ -859,7 +859,7 @@ most 32 program headers. Three executable forms are supported:
   segments at `bias + p_vaddr` and applies the validated `R_X86_64_RELATIVE`
   entries itself. Only image-base randomization, not full ASLR;
 * dynamic PIE: `ET_DYN` (or `ET_EXEC`) whose `PT_INTERP` is exactly
-  `/lib/ld-tigeros.so`. The kernel loads that fixed, read-only system image as
+  `/lib/ld-stoatos.so`. The kernel loads that fixed, read-only system image as
   well, passes `AT_BASE = 0` and a private prelinked tag, and transfers control
   to the interpreter. The interpreter resolves `DT_NEEDED`, relocates both
   images and enters `AT_ENTRY`; see
@@ -923,28 +923,28 @@ A minimal application is:
 ```rust
 #![no_std]
 #![no_main]
-tiger_rt::entry!(main);
+stoat_rt::entry!(main);
 fn main() -> ! {
-    tiger_rt::print("Hello from Ring 3\n");
-    tiger_rt::exit(0)
+    stoat_rt::print("Hello from Ring 3\n");
+    stoat_rt::exit(0)
 }
 ```
 
 The entry macro establishes SysV stack alignment before calling Rust. Panics
-print a diagnostic and exit with code 101. `tiger_rt::Pages` owns an allocation
+print a diagnostic and exit with code 101. `stoat_rt::Pages` owns an allocation
 and releases it on drop; it offers checked Rust slices over mapped user pages.
 This is a small native runtime, not the Rust standard library. There is no Rust
 `std`, pthread, signal, `mmap`, socket or dynamic-loader layer. C programs use the separate
 C library of [C_PROGRAMS.md](C_PROGRAMS.md), whose limits are listed in
-[POSIX_COMPATIBILITY.md](POSIX_COMPATIBILITY.md). `tiger-rt`
+[POSIX_COMPATIBILITY.md](POSIX_COMPATIBILITY.md). `stoat-rt`
 provides only its documented wrappers, `thread`, `futex`, `sync`, `time`,
-`process`, `fs` and the bounded arena allocator. The optional `tiger-game` crate
+`process`, `fs` and the bounded arena allocator. The optional `stoat-game` crate
 adds game-facing services on top of those calls: shared-buffer windows with
 full/damage presentation, decoded input edges, fixed-step frame timing, and bounded
 asset/save transfers. It adds no separate graphics ABI. Pointer lock, raw relative
 motion, fullscreen, audio and GPU access remain absent. `platform-demo` contains
 native probes for the clock and memory extensions. None of these Rust interfaces is
-`std` or POSIX compatibility; `tiger_rt::posix` wraps the ABI 1.1 calls.
+`std` or POSIX compatibility; `stoat_rt::posix` wraps the ABI 1.1 calls.
 
 ## Included programs and evidence
 
@@ -954,7 +954,7 @@ native probes for the clock and memory extensions. None of these Rust interfaces
 | `/bin/worker-b.elf` | Independently compiled peer of worker A in its own address space |
 | `/bin/syscall-test.elf` | ABI, pointers, allocation/free, filesystem, sleep and child spawn/wait assertions |
 | `/bin/fault-test.elf` | Deliberate Ring 3 access to supervisor-only kernel memory |
-| `/bin/tiger-status.elf` | Continuously publishes desktop text through graphical IPC until terminated |
+| `/bin/stoat-status.elf` | Continuously publishes desktop text through graphical IPC until terminated |
 | `/bin/fault-null.elf` | Null-page read must produce contained PF14/status 142 |
 | `/bin/fault-write.elf` | Write to RX text must produce contained PF14/status 142 |
 | `/bin/fault-nx.elf` | Execute a private RW+NX heap page; must produce PF14/status 142 |
@@ -969,10 +969,10 @@ native probes for the clock and memory extensions. None of these Rust interfaces
 | `/bin/gui-flood.elf` | A client that stops reading events while input keeps arriving: bounded queue, overflow event, newest events kept |
 | `/bin/exhaust-test.elf` | Memory window, process table and surface budget driven to their limits, then recovery with no leaked frames |
 | `/bin/platform-demo.elf` | Two four-thread waves: TLS isolation, timer preemption, mutex/condvar, atomic, timed futex, join and stack/TLS slot reuse, plus a `/home` round trip; game-extension probes additionally exercise four queued mutex waiters, microsecond clock samples, empty-arena reclamation/reuse, 4-MiB page allocations and hostile memory-query pointers |
-| `/bin/tiger-terminal.elf`, `tiger-files`, `tiger-notes`, `tiger-settings`, `tiger-about`, `tiger-processes`, `tiger-browser`, `tiger-installer`, `tiger-calculator`, `tiger-help`, `tiger-code`, `tiger-image` | The product desktop applications, started by the launcher with their capabilities. TigerSheet and PDF Reader share the Notes and Image executables through launch modes. |
+| `/bin/stoat-terminal.elf`, `stoat-files`, `stoat-notes`, `stoat-settings`, `stoat-about`, `stoat-processes`, `stoat-browser`, `stoat-installer`, `stoat-calculator`, `stoat-help`, `stoat-code`, `stoat-image` | The product desktop applications, started by the launcher with their capabilities. StoatSheet and PDF Reader share the Notes and Image executables through launch modes. |
 
-`cargo xtask tigermc` additionally installs `/bin/tigermc.elf` and a selected
-`/share/tigermc` asset pack. The normal image has neither. The component runs as
+`cargo xtask stoatmc` additionally installs `/bin/stoatmc.elf` and a selected
+`/share/stoatmc` asset pack. The normal image has neither. The component runs as
 an unprivileged Ring 3 process and exits with status 0 after saving its viewer
 state; see [NATIVE_APPS.md](NATIVE_APPS.md).
 
@@ -1005,7 +1005,7 @@ STATUS.md and the test logs.
 means the generator has not been seeded yet (it refuses rather than return predictable bytes). Feature bit 21 is
 `SECURE_RANDOM`. The C library's `getrandom()` in `<sys/random.h>` splits larger requests.
 
-The generator is ChaCha20 with fast key erasure (`tiger_util::random`, checked against the RFC 8439 vector). It is
+The generator is ChaCha20 with fast key erasure (`stoat_util::random`, checked against the RFC 8439 vector). It is
 seeded at boot from `RDRAND` (when the CPU has it), timing jitter of the time-stamp counter and the clocks, and each
 request mixes in fresh `RDRAND`/TSC material. `/sys/random` reports which sources were used. **QEMU's default CPU model
 has no `RDRAND`, so a default QEMU guest is seeded by timing jitter only, which is weaker; boot with `-cpu max` for a
@@ -1059,7 +1059,7 @@ A restricted process is not a userspace flag. The kernel checks the policy on ev
 
 `/sys/sandbox` lists every live process with its class, root, committed frames, frame limit, live threads and thread
 limit, so a test can verify confinement against kernel state rather than trusting the application. Feature bit 23 is
-`SANDBOX`. The C helper is `tiger_spawn_sandbox()` in `<tiger/tiger.h>`. Guest checks: `ff-sandbox`.
+`SANDBOX`. The C helper is `stoat_spawn_sandbox()` in `<stoat/stoat.h>`. Guest checks: `ff-sandbox`.
 
 **This is a foundation, not Fission.** It does not implement a syscall allowlist, per-handle rights reduction, a
 broker service, mount/namespace isolation, or content-process JIT policy. Those remain phase-7 requirements; see
@@ -1140,7 +1140,7 @@ release on close and on process exit, blocking `F_SETLKW`, `flock` description o
 ### Dynamically linked executables (no new call)
 
 The kernel's ELF loader accepts a `PT_DYNAMIC` program header in an ET_EXEC image (it is data inside a writable LOAD
-segment). Phase 25 added executable `ET_DYN` and the real `PT_INTERP` path through `/lib/ld-tigeros.so`; the in-process
+segment). Phase 25 added executable `ET_DYN` and the real `PT_INTERP` path through `/lib/ld-stoatos.so`; the in-process
 dynamic linker remains for `dlopen` (docs/DYNAMIC_LINKING.md).
 
 ### `SIGALTSTACK` (117)
@@ -1193,7 +1193,7 @@ both. A non-zero volume clears mute, because turning the gain up while muted
 otherwise looks like a dead control. The result packs the state so one call can
 report both values.
 
-The `tiger-protocol` host test compares every call number in this table, the C
+The `stoat-protocol` host test compares every call number in this table, the C
 header and the Rust constants, and `ABI_INFO` now reports minor version 16.
 
 ## ABI 1.17: `mremap`
@@ -1319,7 +1319,7 @@ parent used `TRACE_SPAWN`, and every later call is checked against the tracer
 PID recorded on that child. A debugger that exits causes its traced children to
 be killed, so debug authority never outlives the process that was granted it.
 The implementation is in `kernel/src/process/debug.rs`; the C bindings are
-`<tiger/debug.h>` and `tiger_trace_spawn()`.
+`<stoat/debug.h>` and `stoat_trace_spawn()`.
 
 | Call | Number | Arguments | Result |
 | --- | ---: | --- | --- |

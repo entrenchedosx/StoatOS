@@ -12,13 +12,13 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use tiger_gfx::canvas::Canvas;
-use tiger_gfx::color::Color;
-use tiger_gfx::font::Align;
-use tiger_gfx::geom::{Point, Rect};
-use tiger_input::{Button, Key, PointerEvent, PointerKind};
-use tiger_util::human;
-use tiger_util::kv::labelled;
+use stoat_gfx::canvas::Canvas;
+use stoat_gfx::color::Color;
+use stoat_gfx::font::Align;
+use stoat_gfx::geom::{Point, Rect};
+use stoat_input::{Button, Key, PointerEvent, PointerKind};
+use stoat_util::human;
+use stoat_util::kv::labelled;
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
 use crate::sysinfo;
@@ -34,7 +34,7 @@ pub struct About {
     /// Showing the technical page instead of the summary.
     details: bool,
     hover_button: bool,
-    size: tiger_gfx::geom::Size,
+    size: stoat_gfx::geom::Size,
 }
 
 impl Default for About {
@@ -54,7 +54,7 @@ impl About {
         ctx.invalidate();
     }
 
-    fn button_rect(size: tiger_gfx::geom::Size) -> Rect {
+    fn button_rect(size: stoat_gfx::geom::Size) -> Rect {
         Rect::new(28, size.h - FOOTER_H + 10, 170, 30)
     }
 
@@ -64,12 +64,15 @@ impl About {
         let memory = sysinfo::meminfo_text();
         let display = sysinfo::display_text();
         let uptime = sysinfo::uptime_text();
+        let release = sysinfo::os_release();
         alloc::vec![
             ("Processor", String::from(labelled(&cpu, "Model name").unwrap_or("Unknown"))),
             ("Memory", memory_summary(&memory)),
             ("Display", display_summary(&display)),
             ("Storage", storage_summary()),
             ("Running for", uptime_summary(&uptime)),
+            ("License", String::from(release_value(&release, "LICENSE").unwrap_or("Unknown"))),
+            ("Repository", String::from(release_value(&release, "HOME_URL").unwrap_or("Unavailable"))),
         ]
     }
 
@@ -82,6 +85,7 @@ impl About {
         let memory = sysinfo::meminfo_text();
         alloc::vec![
             ("Build", format!("{revision} · {} profile", release_value(&release, "BUILD_PROFILE").unwrap_or("unknown"))),
+            ("Userspace ABI", String::from(release_value(&release, "ABI_VERSION").unwrap_or("Unknown"))),
             ("Toolchain", String::from(toolchain)),
             ("Architecture", format!("x86-64 · {}", release_value(&release, "BUILD_TARGET").unwrap_or("unknown target"))),
             (
@@ -117,7 +121,7 @@ fn release_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     text.lines().find_map(|line| Some(line.strip_prefix(key)?.strip_prefix('=')?.trim_matches('"')))
 }
 
-/// Splits `TigerOS 3.1.0 (abc1234 (clean)) x86_64, built with rustc ...` into
+/// Splits `StoatOS 3.1.0 (abc1234 (clean)) x86_64, built with rustc ...` into
 /// the revision text and the toolchain description.
 fn build_parts(line: &str) -> (&str, &str) {
     let toolchain = line.split_once("built with ").map_or("unknown", |(_, tool)| tool.trim());
@@ -202,17 +206,17 @@ impl App for About {
         let size = canvas.size();
         self.size = size;
         let area = Rect::new(0, 0, size.w, size.h);
-        canvas.clear(palette::SURFACE);
+        canvas.clear(palette::surface());
 
         // Header band.
         let header = Rect::new(0, 0, area.w, HEADER_H);
-        canvas.fill_rect_paint(header, tiger_gfx::canvas::Paint::Vertical(palette::SURFACE_RAISED, palette::SURFACE));
+        canvas.fill_rect_paint(header, stoat_gfx::canvas::Paint::Vertical(palette::surface_raised(), palette::surface()));
         let logo = Rect::new(28, 24, 80, 80);
         canvas.fill_rounded_rect(logo.translate(0, 4).outset(2), 24, Color::BLACK.with_alpha(70));
         icons::draw_logo(canvas, logo, ctx.theme);
-        canvas.draw_text(Fonts::DISPLAY, Point::new(128, 20), "TigerOS", palette::TEXT);
-        canvas.draw_text(Fonts::LARGE, Point::new(130, 72), &format!("Version {}", sysinfo::Build::VERSION), palette::TEXT_DIM);
-        canvas.hline(0, header.bottom(), area.w, palette::BORDER);
+        canvas.draw_text(Fonts::DISPLAY, Point::new(128, 20), "StoatOS", palette::text());
+        canvas.draw_text(Fonts::LARGE, Point::new(130, 72), &format!("Version {}", sysinfo::Build::VERSION), palette::text_dim());
+        canvas.hline(0, header.bottom(), area.w, palette::border());
 
         // Information table.
         let mut y = header.bottom() + 14;
@@ -222,15 +226,15 @@ impl App for About {
             if y + 24 > area.h - FOOTER_H {
                 break;
             }
-            canvas.draw_text_in(Fonts::BODY, Rect::new(28, y, label_w, 24), Align::Left, label, palette::TEXT_DIM);
+            canvas.draw_text_in(Fonts::BODY, Rect::new(28, y, label_w, 24), Align::Left, label, palette::text_dim());
             let value_area = Rect::new(28 + label_w, y, area.w - 28 - label_w - 24, 24);
             let fitted = Fonts::BODY.ellipsize(&value, value_area.w);
-            canvas.draw_text_in(Fonts::BODY, value_area, Align::Left, &fitted, palette::TEXT);
+            canvas.draw_text_in(Fonts::BODY, value_area, Align::Left, &fitted, palette::text());
             y += ROW_H;
         }
 
         // Footer: switch between the summary and the technical page.
-        canvas.hline(0, area.h - FOOTER_H, area.w, palette::BORDER);
+        canvas.hline(0, area.h - FOOTER_H, area.w, palette::border());
         let label = if self.details { "Back to summary" } else { "Technical details" };
         widgets::button(canvas, Self::button_rect(size), label, ButtonKind::Normal, Interaction::new(self.hover_button, false), ctx.theme);
     }
@@ -242,14 +246,14 @@ mod tests {
 
     #[test]
     fn build_line_is_split_into_revision_and_toolchain() {
-        let line = "TigerOS 3.1.0 (abc1234 (clean)) x86_64, built with rustc 1.99.0 (deadbeef 2026-01-01)";
+        let line = "StoatOS 3.1.0 (abc1234 (clean)) x86_64, built with rustc 1.99.0 (deadbeef 2026-01-01)";
         assert_eq!(build_parts(line), ("abc1234 (clean)", "rustc 1.99.0 (deadbeef 2026-01-01)"));
         assert_eq!(build_parts("nonsense"), ("unknown", "unknown"));
     }
 
     #[test]
     fn release_values_are_unquoted_and_match_whole_keys() {
-        let text = "NAME=\"TigerOS\"\nBUILD_ID=\"abc (clean)\"\nBUILD_PROFILE=\"debug\"\n";
+        let text = "NAME=\"StoatOS\"\nBUILD_ID=\"abc (clean)\"\nBUILD_PROFILE=\"debug\"\n";
         assert_eq!(release_value(text, "BUILD_PROFILE"), Some("debug"));
         assert_eq!(release_value(text, "BUILD_ID"), Some("abc (clean)"));
         assert_eq!(release_value(text, "BUILD"), None);

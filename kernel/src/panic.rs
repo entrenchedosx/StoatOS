@@ -3,7 +3,7 @@
 use core::fmt::Write;
 use core::panic::PanicInfo;
 
-use tiger_util::fixedstr::FixedString;
+use stoat_util::fixedstr::FixedString;
 
 #[panic_handler]
 fn panic(info: &PanicInfo<'_>) -> ! {

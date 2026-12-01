@@ -8,19 +8,19 @@
  * Append: both threads append records through one O_APPEND descriptor; every
  * record must arrive whole and exactly once.
  */
-// tiger-stack: 128
+// stoat-stack: 128
 #include "check.h"
 #include <fcntl.h>
 #include <stdint.h>
 #include <sys/stat.h>
-#include <tiger/syscall.h>
+#include <stoat/syscall.h>
 #include <unistd.h>
 
 #define BLOCK 512
 #define BLOCKS 400
 #define RECORD 64
 #define RECORDS_PER_THREAD 150
-#define DIR_PATH "/home/tiger/ctest"
+#define DIR_PATH "/home/stoat/ctest"
 
 static int shared_fd;
 static unsigned char seen[BLOCKS];
@@ -30,7 +30,7 @@ static volatile int finished[2];
 static void thread_done(int id)
 {
     finished[id] = 1;
-    tiger_syscall(TIGER_SYS_THREAD_EXIT_47, 0, 0, 0, 0);
+    stoat_syscall(STOAT_SYS_THREAD_EXIT_47, 0, 0, 0, 0);
     for (;;) {
     }
 }
@@ -78,11 +78,11 @@ static void appender(long id)
 static void run_two(void (*entry)(long))
 {
     finished[0] = finished[1] = 0;
-    long a = tiger_syscall(TIGER_SYS_THREAD_CREATE_46, (long)entry, 0, 0, 0);
-    long b = tiger_syscall(TIGER_SYS_THREAD_CREATE_46, (long)entry, 1, 0, 0);
+    long a = stoat_syscall(STOAT_SYS_THREAD_CREATE_46, (long)entry, 0, 0, 0);
+    long b = stoat_syscall(STOAT_SYS_THREAD_CREATE_46, (long)entry, 1, 0, 0);
     CHECK(a > 0 && b > 0);
-    CHECK(tiger_syscall(TIGER_SYS_THREAD_JOIN_48, a, 0, 0, 0) == 0);
-    CHECK(tiger_syscall(TIGER_SYS_THREAD_JOIN_48, b, 0, 0, 0) == 0);
+    CHECK(stoat_syscall(STOAT_SYS_THREAD_JOIN_48, a, 0, 0, 0) == 0);
+    CHECK(stoat_syscall(STOAT_SYS_THREAD_JOIN_48, b, 0, 0, 0) == 0);
     CHECK(finished[0] && finished[1]);
 }
 

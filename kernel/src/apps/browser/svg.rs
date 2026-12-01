@@ -15,9 +15,9 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use tiger_gfx::canvas::Canvas;
-use tiger_gfx::color::Color;
-use tiger_gfx::geom::Rect;
+use stoat_gfx::canvas::Canvas;
+use stoat_gfx::color::Color;
+use stoat_gfx::geom::Rect;
 
 use super::css;
 use super::html::{Document, NodeKind};
@@ -962,7 +962,7 @@ fn stroke_contours(contours: &[Vec<(f32, f32)>], width: f32, round_caps: bool) -
 mod tests {
     use super::*;
     use alloc::format;
-    use tiger_gfx::canvas::Surface;
+    use stoat_gfx::canvas::Surface;
 
     fn styles(doc: &super::super::html::Document) -> Vec<css::Style> {
         vec![css::Style::root(); doc.nodes.len()]

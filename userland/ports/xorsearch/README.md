@@ -1,4 +1,4 @@
-# XORSearch (TigerOS port)
+# XORSearch (StoatOS port)
 
 **Upstream:** [XORSearch 1.11.4](https://blog.didierstevens.com/programs/xorsearch/) by Didier Stevens,
 public domain.
@@ -29,7 +29,7 @@ The archive itself is pinned by SHA-256
 ## Build adaptation
 
 The source includes `<unistd.h>` only under the platform switches its own
-Makefile sets, so the TigerOS build force-includes that header (`-include
+Makefile sets, so the StoatOS build force-includes that header (`-include
 unistd.h`) and defines `VERSION`. No source line is changed. `cargo xtask
 secsuite` builds and signs the package.
 

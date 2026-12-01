@@ -3,7 +3,7 @@
 #![no_main]
 
 use core::mem::size_of;
-use tiger_rt::{
+use stoat_rt::{
     self as rt, number as n,
     protocol::{ARGB8888, CreateSpec, Event, PresentSpec},
 };

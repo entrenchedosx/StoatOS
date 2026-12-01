@@ -1,4 +1,4 @@
-//! `cargo xtask yara`: the genuine upstream YARA engine as a TigerOS package.
+//! `cargo xtask yara`: the genuine upstream YARA engine as a StoatOS package.
 //!
 //! The sources in `userland/ports/yara` are unmodified YARA 4.5.4 (BSD-3-Clause):
 //! `libyara` (rule compiler, lexer/parser, string and hex atoms, Aho-Corasick,
@@ -13,7 +13,7 @@
 //!   not available on this target, so no ptrace surface exists.
 //!
 //! Everything else is upstream code. The command builds the engine, signs it as
-//! a `.tapp`, and proves in a guest that the installed tool compiles rules and
+//! a `.sapp`, and proves in a guest that the installed tool compiles rules and
 //! scans a file before and after a reboot.
 
 use std::path::{Path, PathBuf};
@@ -32,7 +32,7 @@ const PACKAGES: &str = "/usr/share/packages";
 const RULES: &str = "/usr/share/security/demo.yar";
 const BAD_RULES: &str = "/usr/share/security/bad.yar";
 const SAMPLE: &str = "/usr/share/security/sample.bin";
-const INSTALLED: &str = "/home/tiger/Applications/yara/bin/yara";
+const INSTALLED: &str = "/home/stoat/Applications/yara/bin/yara";
 
 fn source_dir() -> PathBuf {
     util::repo_root().join("userland/ports/yara")
@@ -50,7 +50,7 @@ fn c_sources(directory: &Path) -> Result<Vec<PathBuf>> {
 }
 
 fn abi() -> (u32, u32) {
-    (tiger_protocol::abi::ABI_MAJOR, tiger_protocol::abi::ABI_MINOR)
+    (stoat_protocol::abi::ABI_MAJOR, stoat_protocol::abi::ABI_MINOR)
 }
 
 /// Upstream's build-time choices for this target, expressed as preprocessor
@@ -110,8 +110,8 @@ pub fn build_elf() -> Result<PathBuf> {
 /// The controlled, non-malicious fixture the guest scans, plus the rule sets.
 pub fn sample_bytes() -> Vec<u8> {
     let mut bytes = Vec::with_capacity(128);
-    bytes.extend_from_slice(b"TigerOS-YARA-TEST\0");
-    bytes.extend_from_slice(b"..\x00\xff..TigerOS-HEX..\x7f..");
+    bytes.extend_from_slice(b"StoatOS-YARA-TEST\0");
+    bytes.extend_from_slice(b"..\x00\xff..StoatOS-HEX..\x7f..");
     bytes.extend_from_slice(b"documented non-malicious fixture for the YARA port");
     while bytes.len() < 128 {
         bytes.push(0x2e);
@@ -122,41 +122,41 @@ pub fn sample_bytes() -> Vec<u8> {
 
 fn demo_rules() -> String {
     String::from(
-        "// Controlled, non-malicious fixture for the TigerOS YARA port.\n\
-         rule tiger_demo : tigeros demo\n\
+        "// Controlled, non-malicious fixture for the StoatOS YARA port.\n\
+         rule stoat_demo : stoatos demo\n\
          {\n\
              meta:\n\
-                 author = \"TigerOS validation\"\n\
+                 author = \"StoatOS validation\"\n\
                  description = \"text and hex patterns plus a filesize condition\"\n\
              strings:\n\
-                 $text = \"TigerOS-YARA-TEST\" ascii\n\
+                 $text = \"StoatOS-YARA-TEST\" ascii\n\
                  $hex = { 54 69 67 65 72 4F 53 2D 48 45 58 }\n\
              condition:\n\
                  $text and $hex and filesize == 128 and uint16(0) == 0x6954\n\
          }\n\
          \n\
-         rule tiger_wildcard : tigeros demo\n\
+         rule stoat_wildcard : stoatos demo\n\
          {\n\
              strings:\n\
                  $pattern = { 54 69 ?? 65 [2-4] 4F 53 }\n\
-                 $nocase = \"tigeros-yara-test\" nocase\n\
+                 $nocase = \"stoatos-yara-test\" nocase\n\
              condition:\n\
                                   any of ($pattern, $nocase)
 \n\
          }\n\
          \n\
-         rule tiger_regex : tigeros demo
+         rule stoat_regex : stoatos demo
 \n\
          {\n\
              strings:\n\
-                 $regex = /TigerOS-[A-Z]+/
+                 $regex = /StoatOS-[A-Z]+/
 \n\
              condition:\n\
                  $regex
 \n\
          }\n\
          \n\
-         rule tiger_absent : tigeros demo
+         rule stoat_absent : stoatos demo
 \n\
          {\n\
              strings:\n\
@@ -165,7 +165,7 @@ fn demo_rules() -> String {
                  $never\n\
          }\n\
          \n\
-         rule tiger_string_count : tigeros demo
+         rule stoat_string_count : stoatos demo
 \n\
          {\n\
              strings:\n\
@@ -183,14 +183,14 @@ fn bad_rules() -> String {
 pub fn package(key: Option<&Path>) -> Result<PathBuf> {
     let elf = build_elf()?;
     let source = source_dir();
-    let manifest = tiger_pkg::Manifest {
+    let manifest = stoat_pkg::Manifest {
         id: ID.to_string(),
         name: "YARA - pattern matching".to_string(),
-        version: tiger_pkg::Version::parse(VERSION).ok_or("invalid package version")?,
+        version: stoat_pkg::Version::parse(VERSION).ok_or("invalid package version")?,
         description:
             "Compile YARA rules and scan files: text, hex and regex strings, rule conditions, accurate matches (upstream YARA 4.5.4)"
                 .to_string(),
-        publisher: "VirusTotal, ported to TigerOS".to_string(),
+        publisher: "VirusTotal, ported to StoatOS".to_string(),
         exec: "bin/yara".to_string(),
         min_abi: abi(),
         capabilities: Vec::new(),
@@ -205,21 +205,21 @@ pub fn package(key: Option<&Path>) -> Result<PathBuf> {
         ("share/example.yar".to_string(), demo_rules().into_bytes()),
         ("share/example.bin".to_string(), sample_bytes()),
     ];
-    let unsigned = tiger_pkg::build(&manifest, &files).map_err(|error| format!("cannot build the YARA package: {error}"))?;
+    let unsigned = stoat_pkg::build(&manifest, &files).map_err(|error| format!("cannot build the YARA package: {error}"))?;
     let signed = match key {
         Some(path) => crate::trust::sign_with(&unsigned, &crate::trust::load_key(path)?)?,
         None => crate::trust::sign(&unsigned)?,
     };
-    let parsed = tiger_pkg::parse(&signed, abi()).map_err(|error| format!("the YARA package fails validation: {error}"))?;
+    let parsed = stoat_pkg::parse(&signed, abi()).map_err(|error| format!("the YARA package fails validation: {error}"))?;
     let out = util::build_dir().join("security");
     std::fs::create_dir_all(&out)?;
-    let path = out.join(format!("{ID}-{VERSION}.tapp"));
+    let path = out.join(format!("{ID}-{VERSION}.sapp"));
     std::fs::write(&path, &signed)?;
     println!(
         "security tool: {NAME} {VERSION} - ELF {} KiB, package {} KiB, id {ID}, exec bin/yara, no privileges, sha256 {}",
         std::fs::metadata(&elf)?.len() / 1024,
         signed.len() / 1024,
-        &tiger_pkg::hex(&parsed.digest)[..16]
+        &stoat_pkg::hex(&parsed.digest)[..16]
     );
     println!("package: {}", path.display());
     Ok(path)
@@ -251,7 +251,7 @@ fn run(package: PathBuf, release: bool, tcg: bool, memory_mib: u32) -> Result<()
         (SAMPLE.to_string(), sample_bytes()),
         crate::trust::resource(),
     ];
-    let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("tigeros-yara.img"), &resources)?;
+    let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("stoatos-yara.img"), &resources)?;
     let evidence = util::build_dir().join("validation").join("yara");
     let _ = std::fs::remove_dir_all(&evidence);
     std::fs::create_dir_all(evidence.join("screenshots"))?;
@@ -299,20 +299,20 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
     type_command(
         &mut d,
         terminal,
-        &format!("install {PACKAGES}/yara-4.5.4.tapp"),
+        &format!("install {PACKAGES}/yara-4.5.4.sapp"),
         "the YARA package installs from a trusted signature",
-        "signed by TigerOS Test Publisher",
+        "signed by StoatOS Test Publisher",
     )?;
     type_command(
         &mut d,
         terminal,
         &format!("run {INSTALLED} {RULES} {SAMPLE}"),
         "the installed upstream engine compiles rules and reports a match",
-        "tiger_demo",
+        "stoat_demo",
     )?;
     let log = d.guest.log();
-    d.report.check("the text+hex+filesize rule matched the fixture", log.contains("tiger_demo ") || log.contains("tiger_demo /"), "");
-    d.report.check("the non-matching rule did not fire", !log.contains("tiger_absent ") && !log.contains("tiger_absent /"), "");
+    d.report.check("the text+hex+filesize rule matched the fixture", log.contains("stoat_demo ") || log.contains("stoat_demo /"), "");
+    d.report.check("the non-matching rule did not fire", !log.contains("stoat_absent ") && !log.contains("stoat_absent /"), "");
     type_command(&mut d, terminal, &format!("run {INSTALLED} -s {RULES} {SAMPLE}"), "matched strings are printed with offsets", "0x0:")?;
     type_command(
         &mut d,
@@ -349,7 +349,7 @@ fn second_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<(
         terminal,
         &format!("run {INSTALLED} {RULES} {SAMPLE}"),
         "the installed engine scans again without reinstalling",
-        "tiger_demo",
+        "stoat_demo",
     )?;
     type_command(&mut d, terminal, "uninstall yara", "the engine uninstalls cleanly", "uninstalled yara")?;
     type_command(&mut d, terminal, "apps", "the registry is empty again", "apps: 0 installed, 0 incomplete")?;

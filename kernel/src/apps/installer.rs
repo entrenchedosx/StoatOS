@@ -1,12 +1,12 @@
-//! Tiger Apps: reviews and installs `.tapp` packages and manages the installed
+//! Stoat Apps: reviews and installs `.sapp` packages and manages the installed
 //! applications.
 //!
-//! Opened with a package path (from Tiger Files, the Terminal or the launcher)
+//! Opened with a package path (from Stoat Files, the Terminal or the launcher)
 //! it shows what the package claims to be and asks before touching anything.
 //! Opened without one it lists the installed applications with an Uninstall
 //! button each, and below them the packages that are ready to install: the
-//! valid, trusted `.tapp` files in `/usr/share/packages` (where
-//! `cargo xtask run --package <name>` puts them) with an Install button each. All the work is done by `tiger_pkg`, the same code the Terminal
+//! valid, trusted `.sapp` files in `/usr/share/packages` (where
+//! `cargo xtask run --package <name>` puts them) with an Install button each. All the work is done by `stoat_pkg`, the same code the Terminal
 //! commands use; this file is only the interface.
 
 use alloc::boxed::Box;
@@ -14,11 +14,11 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use tiger_gfx::canvas::Canvas;
-use tiger_gfx::font::Align;
-use tiger_gfx::geom::{Point, Rect};
-use tiger_input::{Button, Key, PointerKind};
-use tiger_pkg::{InstallError, Installed, Replace};
+use stoat_gfx::canvas::Canvas;
+use stoat_gfx::font::Align;
+use stoat_gfx::geom::{Point, Rect};
+use stoat_input::{Button, Key, PointerKind};
+use stoat_pkg::{InstallError, Installed, Replace};
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
 use crate::ui::theme::{Fonts, palette};
@@ -86,7 +86,7 @@ pub struct Installer {
     confirm: Option<usize>,
     purge: bool,
     /// Last painted client size; pointer events are window-local and need it.
-    size: tiger_gfx::geom::Size,
+    size: stoat_gfx::geom::Size,
     nonce: u64,
     notice: Option<(String, String)>,
 }
@@ -98,7 +98,7 @@ impl Default for Installer {
 }
 
 fn abi() -> (u32, u32) {
-    (tiger_protocol::abi::ABI_MAJOR, tiger_protocol::abi::ABI_MINOR)
+    (stoat_protocol::abi::ABI_MAJOR, stoat_protocol::abi::ABI_MINOR)
 }
 
 impl Installer {
@@ -125,7 +125,7 @@ impl Installer {
     }
 
     fn refresh(&mut self) {
-        let (apps, broken) = crate::fs::with(|fs| tiger_pkg::list(fs));
+        let (apps, broken) = crate::fs::with(|fs| stoat_pkg::list(fs));
         self.apps = apps;
         self.broken = broken;
         self.confirm = None;
@@ -142,7 +142,7 @@ impl Installer {
     /// offered; opening it in Files still explains why.
     fn find_ready() -> Vec<Ready> {
         let Ok(mut entries) = crate::fs::with(|fs| fs.read_dir(PACKAGE_DIR)) else { return Vec::new() };
-        entries.retain(|entry| entry.name.ends_with(".tapp"));
+        entries.retain(|entry| stoat_util::assoc::is_package_name(&entry.name));
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         let mut ready = Vec::new();
         for entry in entries.into_iter().take(MAX_READY * 2) {
@@ -175,14 +175,14 @@ impl Installer {
             Ok(meta) => meta.size,
             Err(error) => return Review::Invalid(format!("{path} cannot be read: {error}")),
         };
-        if size > tiger_pkg::MAX_PACKAGE_BYTES as u64 {
+        if size > stoat_pkg::MAX_PACKAGE_BYTES as u64 {
             return Review::Invalid(String::from("this file is larger than any application package this system accepts"));
         }
         let bytes = match crate::fs::with(|fs| fs.read_file(path)) {
             Ok(bytes) => bytes,
             Err(error) => return Review::Invalid(format!("{path} cannot be read: {error}")),
         };
-        match tiger_pkg::parse(&bytes, abi()) {
+        match stoat_pkg::parse(&bytes, abi()) {
             Ok(package) => {
                 // A package nobody trusted signed is refused here, before the
                 // Install button exists: the review never offers what install refuses.
@@ -192,9 +192,9 @@ impl Installer {
                     Err(error) => return Review::Invalid(error.to_string()),
                 };
                 let manifest = package.manifest.clone();
-                let installed = crate::fs::with(|fs| tiger_pkg::load(fs, &manifest.id)).map(|app| app.manifest.version.to_string());
+                let installed = crate::fs::with(|fs| stoat_pkg::load(fs, &manifest.id)).map(|app| app.manifest.version.to_string());
                 let size = package.total_bytes();
-                let digest = tiger_pkg::hex(&package.digest);
+                let digest = stoat_pkg::hex(&package.digest);
                 drop(package);
                 Review::Ready {
                     bytes,
@@ -218,12 +218,12 @@ impl Installer {
         let Review::Ready { bytes, name, .. } = &**review else { return };
         let name = name.clone();
         let trust = crate::fs::trusted_publishers();
-        let outcome = match tiger_pkg::parse(bytes, abi()) {
+        let outcome = match stoat_pkg::parse(bytes, abi()) {
             // Parsed and verified again here: what is installed is what was just
             // validated, against the trust list read at the moment of install.
             Ok(package) => {
                 let nonce = self.nonce;
-                crate::fs::with(|fs| tiger_pkg::install(fs, &package, Replace::Newer, nonce, &trust))
+                crate::fs::with(|fs| stoat_pkg::install(fs, &package, Replace::Newer, nonce, &trust))
             }
             Err(error) => Err(InstallError::Package(error)),
         };
@@ -259,7 +259,7 @@ impl Installer {
         let nonce = self.nonce;
         self.nonce += 1;
         let purge = self.purge;
-        match crate::fs::with(|fs| tiger_pkg::uninstall(fs, &id, purge, nonce)) {
+        match crate::fs::with(|fs| stoat_pkg::uninstall(fs, &id, purge, nonce)) {
             Ok(report) => {
                 crate::log::info!("installer", "uninstalled {id} data_kept={}", report.data_kept);
                 self.notice = Some((
@@ -274,7 +274,7 @@ impl Installer {
 
     // ---------------------------------------------------------------- layout
 
-    fn button_rects(&self, size: tiger_gfx::geom::Size) -> (Rect, Rect) {
+    fn button_rects(&self, size: stoat_gfx::geom::Size) -> (Rect, Rect) {
         let y = size.h - 56;
         (Rect::new(size.w - 24 - 120, y, 120, 36), Rect::new(size.w - 24 - 120 - 12 - 100, y, 100, 36))
     }
@@ -305,11 +305,11 @@ impl Installer {
         Rect::new(row.right() - 112, row.y + 9, 100, 32)
     }
 
-    fn purge_rect(&self, size: tiger_gfx::geom::Size) -> Rect {
+    fn purge_rect(&self, size: stoat_gfx::geom::Size) -> Rect {
         Rect::new(20, size.h - 44, 18, 18)
     }
 
-    fn click(&mut self, p: Point, size: tiger_gfx::geom::Size) -> bool {
+    fn click(&mut self, p: Point, size: stoat_gfx::geom::Size) -> bool {
         match &self.screen {
             Screen::Manage => {
                 if self.purge_rect(size).outset(4).contains(p) {
@@ -454,33 +454,34 @@ impl App for Installer {
     fn paint(&mut self, canvas: &mut Canvas, ctx: &PaintCtx) {
         let size = canvas.size();
         self.size = size;
-        canvas.clear(palette::SURFACE);
-        canvas.fill_rect(Rect::new(0, 0, size.w, HEADER_H), palette::SURFACE_RAISED);
-        canvas.hline(0, HEADER_H, size.w, palette::BORDER);
+        canvas.clear(palette::surface());
+        canvas.fill_rect(Rect::new(0, 0, size.w, HEADER_H), palette::surface_raised());
+        canvas.hline(0, HEADER_H, size.w, palette::border());
         let theme = ctx.theme;
         let title = match &self.screen {
-            Screen::Manage => "Apps",
+            Screen::Manage => "Stoat Apps",
             Screen::Review(..) => "Install app",
             Screen::Done { ok: true, .. } => "Installed",
             Screen::Done { ok: false, .. } => "Couldn't install",
         };
-        canvas.draw_text(Fonts::HEADING, Point::new(20, 16), title, palette::TEXT);
+        crate::ui::icons::draw_logo(canvas, Rect::new(20, 12, 28, 28), theme);
+        canvas.draw_text(Fonts::HEADING, Point::new(58, 16), title, palette::text());
         match &self.screen {
             Screen::Manage => {
                 if self.apps.is_empty() && self.broken.is_empty() {
-                    canvas.draw_text(Fonts::BODY, Point::new(24, HEADER_H + 20), "No apps are installed yet.", palette::TEXT_DIM);
+                    canvas.draw_text(Fonts::BODY, Point::new(24, HEADER_H + 20), "No apps are installed yet.", palette::text_dim());
                 }
                 for (index, app) in self.apps.iter().enumerate() {
                     let row = self.row_rect(index, size.w);
                     if row.bottom() > size.h - 60 {
                         break;
                     }
-                    canvas.fill_rounded_rect(row, 8, palette::SURFACE_RAISED);
+                    canvas.fill_rounded_rect(row, 8, palette::surface_raised());
                     canvas.draw_text(
                         Fonts::BODY_MEDIUM,
                         Point::new(row.x + 14, row.y + 7),
                         &format!("{}  {}", app.manifest.name, app.manifest.version),
-                        palette::TEXT,
+                        palette::text(),
                     );
                     let line = if app.manifest.publisher.is_empty() {
                         app.manifest.description.clone()
@@ -492,7 +493,7 @@ impl App for Installer {
                         Rect::new(row.x + 14, row.y + 28, row.w - 140, 18),
                         Align::Left,
                         &line,
-                        palette::TEXT_DIM,
+                        palette::text_dim(),
                     );
                     let rect = self.uninstall_rect(index, size.w);
                     let label = if self.confirm == Some(index) { "Confirm" } else { "Uninstall" };
@@ -512,7 +513,7 @@ impl App for Installer {
                             Fonts::SMALL,
                             Point::new(24, y),
                             &format!("{name} didn't finish installing. Uninstall it and try again."),
-                            palette::DANGER,
+                            palette::danger(),
                         );
                     }
                 }
@@ -521,9 +522,9 @@ impl App for Installer {
                 if top + HEADING_H < size.h - 60 {
                     canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, top + 4), "Ready to install", ctx.theme.accent);
                     if self.ready.is_empty() {
-                        let help = "Nothing is waiting. Get apps from github.com/entrenchedosx/tiger-packages: on your computer run \"cargo xtask get --list\", then start TigerOS with \"cargo xtask run --package <name>\". They appear here.";
+                        let help = "Open a signed .sapp file in Files to review and install it. For a link from a trusted publisher, open it in Browser and use Ctrl+S to save it to Downloads.";
                         for (i, text) in wrap(help, size.w - 48).into_iter().take(4).enumerate() {
-                            canvas.draw_text(Fonts::BODY, Point::new(24, top + HEADING_H + i as i32 * 20), &text, palette::TEXT_DIM);
+                            canvas.draw_text(Fonts::BODY, Point::new(24, top + HEADING_H + i as i32 * 20), &text, palette::text_dim());
                         }
                     }
                     for (index, ready) in self.ready.iter().enumerate() {
@@ -531,7 +532,7 @@ impl App for Installer {
                         if row.bottom() > size.h - 60 {
                             break;
                         }
-                        canvas.fill_rounded_rect(row, 8, palette::SURFACE_RAISED);
+                        canvas.fill_rounded_rect(row, 8, palette::surface_raised());
                         if self.focus == index {
                             canvas.stroke_rounded_rect(row, 8, 1, ctx.theme.accent);
                         }
@@ -539,7 +540,7 @@ impl App for Installer {
                             Fonts::BODY_MEDIUM,
                             Point::new(row.x + 14, row.y + 7),
                             &format!("{}  {}", ready.name, ready.version),
-                            palette::TEXT,
+                            palette::text(),
                         );
                         let line = if ready.note.is_empty() { "Signed by a trusted publisher" } else { ready.note.as_str() };
                         canvas.draw_text_in(
@@ -547,7 +548,7 @@ impl App for Installer {
                             Rect::new(row.x + 14, row.y + 28, row.w - 140, 18),
                             Align::Left,
                             line,
-                            palette::TEXT_DIM,
+                            palette::text_dim(),
                         );
                         widgets::button(
                             canvas,
@@ -560,7 +561,7 @@ impl App for Installer {
                     }
                 }
                 let purge = self.purge_rect(size);
-                canvas.stroke_rounded_rect(purge, 3, 1, palette::BORDER_STRONG);
+                canvas.stroke_rounded_rect(purge, 3, 1, palette::border_strong());
                 if self.purge {
                     canvas.fill_rounded_rect(purge.inset(4), 2, theme.accent);
                 }
@@ -568,29 +569,29 @@ impl App for Installer {
                     Fonts::SMALL,
                     Point::new(purge.right() + 8, purge.y + 2),
                     "Also delete the app's saved data (P)",
-                    palette::TEXT_DIM,
+                    palette::text_dim(),
                 );
             }
             Screen::Review(path, review) => match review.as_ref() {
                 Review::Ready { name, id, version, publisher, description, size: bytes, digest, installed, signed_by, .. } => {
-                    canvas.draw_text(Fonts::HEADING, Point::new(24, HEADER_H + 18), &format!("{name} {version}"), palette::TEXT);
+                    canvas.draw_text(Fonts::HEADING, Point::new(24, HEADER_H + 18), &format!("{name} {version}"), palette::text());
                     let mut y = HEADER_H + 56;
                     let mut line = |label: &str, value: &str, color| {
-                        canvas.draw_text(Fonts::SMALL, Point::new(24, y), label, palette::TEXT_DIM);
+                        canvas.draw_text(Fonts::SMALL, Point::new(24, y), label, palette::text_dim());
                         canvas.draw_text_in(Fonts::BODY, Rect::new(150, y - 3, size.w - 170, 22), Align::Left, value, color);
                         y += 26;
                     };
-                    line("Publisher", &if publisher.is_empty() { String::from("Not given") } else { publisher.clone() }, palette::TEXT);
-                    line("Verified", &format!("Signed by {signed_by}"), palette::SUCCESS);
-                    line("Size", &format!("{} KiB", bytes.div_ceil(1024)), palette::TEXT);
-                    line("Permissions", "None. It can use your files but has no special access.", palette::TEXT);
+                    line("Publisher", &if publisher.is_empty() { String::from("Not given") } else { publisher.clone() }, palette::text());
+                    line("Verified", &format!("Signed by {signed_by}"), palette::success());
+                    line("Size", &format!("{} KiB", bytes.div_ceil(1024)), palette::text());
+                    line("Permissions", "None. It can use your files but has no special access.", palette::text());
                     if let Some(old) = installed {
-                        line("Installed", &format!("Version {old} will be replaced"), palette::TEXT);
+                        line("Installed", &format!("Version {old} will be replaced"), palette::text());
                     }
-                    line("Package ID", id, palette::TEXT_DIM);
-                    line("Checksum", &digest[..32.min(digest.len())], palette::TEXT_DIM);
+                    line("Package ID", id, palette::text_dim());
+                    line("Checksum", &digest[..32.min(digest.len())], palette::text_dim());
                     for text in wrap(description, size.w - 48).into_iter().take(3) {
-                        canvas.draw_text(Fonts::BODY, Point::new(24, y + 6), &text, palette::TEXT);
+                        canvas.draw_text(Fonts::BODY, Point::new(24, y + 6), &text, palette::text());
                         y += 20;
                     }
                     let (primary, secondary) = self.button_rects(size);
@@ -608,7 +609,7 @@ impl App for Installer {
                         Rect::new(24, size.h - 50, size.w - 300, 20),
                         Align::Left,
                         path,
-                        palette::TEXT_FAINT,
+                        palette::text_faint(),
                     );
                 }
                 Review::Invalid(why) => {
@@ -616,10 +617,10 @@ impl App for Installer {
                         Fonts::BODY_MEDIUM,
                         Point::new(24, HEADER_H + 24),
                         "This package can't be installed.",
-                        palette::DANGER,
+                        palette::danger(),
                     );
                     for (i, text) in wrap(why, size.w - 48).into_iter().take(6).enumerate() {
-                        canvas.draw_text(Fonts::BODY, Point::new(24, HEADER_H + 54 + i as i32 * 20), &text, palette::TEXT);
+                        canvas.draw_text(Fonts::BODY, Point::new(24, HEADER_H + 54 + i as i32 * 20), &text, palette::text());
                     }
                     let (_, secondary) = self.button_rects(size);
                     widgets::button(canvas, secondary, "Close", ButtonKind::Normal, Interaction::default(), theme);
@@ -630,10 +631,10 @@ impl App for Installer {
                     Fonts::BODY_MEDIUM,
                     Point::new(24, HEADER_H + 24),
                     if *ok { "Installed successfully" } else { "Nothing was installed" },
-                    if *ok { palette::SUCCESS } else { palette::DANGER },
+                    if *ok { palette::success() } else { palette::danger() },
                 );
                 for (i, line) in wrap(text, size.w - 48).into_iter().take(6).enumerate() {
-                    canvas.draw_text(Fonts::BODY, Point::new(24, HEADER_H + 54 + i as i32 * 20), &line, palette::TEXT);
+                    canvas.draw_text(Fonts::BODY, Point::new(24, HEADER_H + 54 + i as i32 * 20), &line, palette::text());
                 }
                 let (primary, _) = self.button_rects(size);
                 widgets::button(canvas, primary, "OK", ButtonKind::Primary, Interaction::default(), theme);

@@ -7,9 +7,9 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use tiger_gfx::canvas::Canvas;
-use tiger_gfx::geom::{Point, Rect};
-use tiger_input::{Key, PointerKind};
+use stoat_gfx::canvas::Canvas;
+use stoat_gfx::geom::{Point, Rect};
+use stoat_input::{Key, PointerKind};
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
 use crate::ui::theme::{Fonts, palette};
@@ -59,7 +59,7 @@ impl App for Status {
         match event {
             AppEvent::Tick => self.refresh(ctx),
             AppEvent::Key(key) if key.pressed && key.key == Key::R && key.modifiers.ctrl() => {
-                self.notice = match crate::process::spawn_path("/bin/tiger-status.elf") {
+                self.notice = match crate::process::spawn_path("/bin/stoat-status.elf") {
                     Ok(pid) => {
                         self.owned_processes.push(pid);
                         format!("Started userspace status process {pid}")
@@ -119,16 +119,16 @@ impl App for Status {
 
     fn paint(&mut self, canvas: &mut Canvas, ctx: &PaintCtx) {
         let size = canvas.size();
-        canvas.clear(palette::SURFACE);
-        canvas.fill_rect(Rect::new(0, 0, size.w, 66), palette::SURFACE_RAISED);
-        canvas.draw_text(Fonts::HEADING, Point::new(18, 10), "Processes", palette::TEXT);
+        canvas.clear(palette::surface());
+        canvas.fill_rect(Rect::new(0, 0, size.w, 66), palette::surface_raised());
+        canvas.draw_text(Fonts::HEADING, Point::new(18, 10), "Processes", palette::text());
         canvas.draw_text(
             Fonts::SMALL,
             Point::new(18, 40),
             "Ctrl+R launches status | Type and Enter sends to first GUI process",
-            palette::TEXT_DIM,
+            palette::text_dim(),
         );
-        canvas.hline(0, 66, size.w, palette::BORDER);
+        canvas.hline(0, 66, size.w, palette::border());
 
         let line_h = Fonts::MONO.line_height + 4;
         let table_bottom = (size.h * 3 / 5).max(100);
@@ -136,10 +136,10 @@ impl App for Status {
         let mut table_view = canvas.clipped(Rect::new(16, 78, size.w - 32, (table_bottom - 78).max(0)));
         for (i, line) in self.table.lines().skip(self.scroll).take(rows).enumerate() {
             let baseline = 80 + i as i32 * line_h + Fonts::MONO.cap_height();
-            table_view.draw_text_grid(Fonts::MONO, 18, baseline, line, palette::TEXT);
+            table_view.draw_text_grid(Fonts::MONO, 18, baseline, line, palette::text());
         }
 
-        canvas.hline(16, table_bottom, size.w - 32, palette::BORDER);
+        canvas.hline(16, table_bottom, size.w - 32, palette::border());
         canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(18, table_bottom + 12), "Userspace messages", ctx.theme.accent);
         let mut y = table_bottom + 44;
         if self.messages.is_empty() {
@@ -147,7 +147,7 @@ impl App for Status {
                 Fonts::SMALL,
                 Point::new(18, y),
                 "No GUI_TEXT messages received. Ctrl+R starts a test program.",
-                palette::TEXT_DIM,
+                palette::text_dim(),
             );
         }
         let mut message_view = canvas.clipped(Rect::new(16, y, size.w - 32, (size.h - y - 58).max(0)));
@@ -157,14 +157,14 @@ impl App for Status {
                     break;
                 }
                 let text = if i == 0 { format!("[{pid}] {line}") } else { format!("    {line}") };
-                message_view.draw_text_grid(Fonts::MONO, 18, y + Fonts::MONO.cap_height(), &text, palette::TEXT);
+                message_view.draw_text_grid(Fonts::MONO, 18, y + Fonts::MONO.cap_height(), &text, palette::text());
                 y += line_h;
             }
         }
         let input = format!("Input: {}", self.input);
-        canvas.draw_text(Fonts::SMALL, Point::new(18, size.h - 48), &input, palette::TEXT);
+        canvas.draw_text(Fonts::SMALL, Point::new(18, size.h - 48), &input, palette::text());
         if !self.notice.is_empty() {
-            canvas.draw_text(Fonts::SMALL, Point::new(18, size.h - 24), &self.notice, palette::TEXT_DIM);
+            canvas.draw_text(Fonts::SMALL, Point::new(18, size.h - 24), &self.notice, palette::text_dim());
         }
     }
 }

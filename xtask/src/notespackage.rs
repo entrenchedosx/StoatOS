@@ -1,9 +1,9 @@
-//! `cargo xtask notes-package`: install the shaped-Notes `.tapp` in a guest.
+//! `cargo xtask notes-package`: install the shaped-Notes `.sapp` in a guest.
 //!
 //! Phase 29 built and structurally validated the package but never installed
 //! it. This harness closes that gap with the system's own application platform:
 //! the package is placed in the image's read-only package folder, the Terminal's
-//! `install` command installs it through `tiger_pkg`, `launch` starts the
+//! `install` command installs it through `stoat_pkg`, `launch` starts the
 //! installed executable, the shaped engine loads the fonts from the package's
 //! own `share/` directory, the document is edited and saved back into that
 //! directory, the application is closed and started again (the reopened file
@@ -21,9 +21,9 @@ use crate::smoke::Report;
 use crate::util::{self, Result, err};
 
 const PACKAGES: &str = "/usr/share/packages";
-const ID: &str = "tiger.notes.text";
+const ID: &str = "stoat.notes.text";
 const VERSION: &str = "1.0.0";
-const INSTALLED: &str = "/home/tiger/Applications/tiger.notes.text";
+const INSTALLED: &str = "/home/stoat/Applications/stoat.notes.text";
 
 fn type_command(d: &mut Driver<'_>, terminal: u32, line: &str, label: &str, expected: &str) -> Result<bool> {
     focus(d, terminal)?;
@@ -45,15 +45,15 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     let _lock = util::ValidationLock::acquire()?;
     let package = crate::textnotes::build_package(release)?;
     let bytes = crate::trust::sign(&std::fs::read(&package)?)?;
-    let tapp = format!("{PACKAGES}/{ID}-{VERSION}.tapp");
+    let package_path = format!("{PACKAGES}/{ID}-{VERSION}.sapp");
     println!("package: {} ({} KiB, signed)", package.display(), bytes.len() / 1024);
-    let resources = vec![(tapp.clone(), bytes), crate::trust::resource()];
+    let resources = vec![(package_path, bytes), crate::trust::resource()];
 
     // A validation fixture at 1 GiB, like the typography and Notes fixtures:
     // the shaped libraries are deliberately absent from the 128 MiB product
     // image, and here they travel inside the package instead of the initramfs.
     crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
-    let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("tigeros-notes-package.img"), &resources)?;
+    let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("stoatos-notes-package.img"), &resources)?;
 
     let evidence = util::build_dir().join("notes-package");
     let _ = std::fs::remove_dir_all(&evidence);
@@ -63,7 +63,7 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     let serial = evidence.join("serial.log");
     let mut report = Report { rows: Vec::new() };
 
-    println!("booting TigerOS at {memory_mib} MiB: install, launch, edit, restart, uninstall...");
+    println!("booting StoatOS at {memory_mib} MiB: install, launch, edit, restart, uninstall...");
     let mut guest = crate::smoke::boot_guest(image, data, serial.clone(), memory_mib, tcg, true)?;
     let outcome = scenario(&mut guest, &evidence.join("screenshots"), &mut report);
 
@@ -98,7 +98,7 @@ fn scenario(guest: &mut crate::smoke::Guest, shots: &std::path::Path, report: &m
     type_command(
         &mut d,
         terminal,
-        &format!("install {PACKAGES}/{ID}-{VERSION}.tapp"),
+        &format!("install {PACKAGES}/{ID}-{VERSION}.sapp"),
         "the package manager installs the shaped-Notes package",
         &format!("installer: installed {ID} {VERSION}"),
     )?;
@@ -127,7 +127,7 @@ fn scenario(guest: &mut crate::smoke::Guest, shots: &std::path::Path, report: &m
     d.click_at((nx + nw / 2, ny + d.layout.title_h + 200))?;
     std::thread::sleep(Duration::from_millis(300));
     let mark = d.mark();
-    d.qmp.type_text("TIGER ")?;
+    d.qmp.type_text("STOAT ")?;
     d.qmp.send_key(&["ctrl", "z"], 40)?;
     d.expect("the installed editor undoes an edit", mark, "notes: undo:");
     d.qmp.send_key(&["ctrl", "y"], 40)?;

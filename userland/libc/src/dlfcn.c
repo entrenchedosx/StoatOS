@@ -1,12 +1,12 @@
 /*
- * The TigerOS ELF64 dynamic linker (docs/DYNAMIC_LINKING.md).
+ * The StoatOS ELF64 dynamic linker (docs/DYNAMIC_LINKING.md).
  *
  * It lives in the C library and runs inside the process: before `main` it
  * loads the DT_NEEDED shared objects of a dynamically linked executable and
  * relocates the executable; afterwards `dlopen` loads more objects on demand.
  * There is no PT_INTERP interpreter image - the kernel loads the executable
- * (which carries a PT_DYNAMIC segment) and `__tiger_start` calls
- * `__tiger_dl_init_main`.
+ * (which carries a PT_DYNAMIC segment) and `__stoat_start` calls
+ * `__stoat_dl_init_main`.
  *
  * Security rules, all enforced here:
  *  - libraries come only from /lib and /usr/lib, which user processes cannot
@@ -80,7 +80,7 @@ enum {
 /* Auxiliary vector tags this loader reads. */
 enum {
     AT_NULL_TAG = 0, AT_PHDR_TAG = 3, AT_PHENT_TAG = 4, AT_PHNUM_TAG = 5, AT_BASE_TAG = 7, AT_ENTRY_TAG = 9,
-    AT_TIGER_PRELINKED_TAG = 0x7ff00001UL, AT_TIGER_LINKER_TAG = 0x7ff00002UL
+    AT_STOAT_PRELINKED_TAG = 0x7ff00001UL, AT_STOAT_LINKER_TAG = 0x7ff00002UL
 };
 enum { STT_OBJECT = 1, STT_FUNC = 2, STT_TLS = 6, STT_GNU_IFUNC = 10 };
 
@@ -145,7 +145,7 @@ static int running_as_interpreter;
 static uintptr_t main_bias;
 static const Phdr *main_ph;
 static size_t main_phnum;
-/// The interpreter's finalization routine, published in `AT_TIGER_LINKER` by
+/// The interpreter's finalization routine, published in `AT_STOAT_LINKER` by
 /// the interpreter itself. The executable calls it from `exit()` so library
 /// destructors run even though the libraries were loaded by another image.
 static void (*linker_fini)(void);
@@ -963,8 +963,8 @@ static void note_main(const unsigned long *auxv)
         case AT_PHDR_TAG: phdr = entry[1]; break;
         case AT_PHNUM_TAG: phnum = entry[1]; break;
         case AT_PHENT_TAG: phent = entry[1]; break;
-        case AT_TIGER_PRELINKED_TAG: prelinked = entry[1] != 0; break;
-        case AT_TIGER_LINKER_TAG: linker_fini = (void (*)(void))entry[1]; break;
+        case AT_STOAT_PRELINKED_TAG: prelinked = entry[1] != 0; break;
+        case AT_STOAT_LINKER_TAG: linker_fini = (void (*)(void))entry[1]; break;
         default: break;
         }
     }
@@ -994,7 +994,7 @@ static void note_main(const unsigned long *auxv)
     main_dso.nphdr = (int)main_phnum;
 }
 
-void __tiger_dl_init_main(const unsigned long *auxv)
+void __stoat_dl_init_main(const unsigned long *auxv)
 {
     if (main_ready) {
         return;
@@ -1050,9 +1050,9 @@ fatal:
 }
 
 /* Runs the destructors of every loaded shared object, newest first. Called by
- * an executable's `exit()` (through `__tiger_dl_fini`) and by the interpreter
+ * an executable's `exit()` (through `__stoat_dl_fini`) and by the interpreter
  * when its PT_INTERP process exits. */
-void __tiger_dl_run_fini(void)
+void __stoat_dl_run_fini(void)
 {
     __rlock(&dl_lock);
     for (struct dso *d = dso_tail; d && d != &main_dso;) {
@@ -1076,7 +1076,7 @@ void __tiger_dl_run_fini(void)
 /* Destructors of loaded libraries, after the executable's own (start.c). In a
  * PT_INTERP process the libraries live in the interpreter's registry, so the
  * interpreter's finalization routine is called instead. */
-void __tiger_dl_fini(void)
+void __stoat_dl_fini(void)
 {
     if (prelinked) {
         if (linker_fini) {
@@ -1084,17 +1084,17 @@ void __tiger_dl_fini(void)
         }
         return;
     }
-    __tiger_dl_run_fini();
+    __stoat_dl_run_fini();
 }
 
 /* ---- the interpreter side ------------------------------------------------ */
 
-/* Called by `ld-tigeros.so` before it transfers control to the executable.
+/* Called by `ld-stoatos.so` before it transfers control to the executable.
  * Loads the executable's DT_NEEDED libraries, relocates both the executable
  * and the libraries against the executable's exported dynamic symbols, runs
  * library constructors dependencies-first, and leaves the process ready for
  * the executable's own entry point. */
-int __tiger_dl_link_main(const unsigned long *auxv)
+int __stoat_dl_link_main(const unsigned long *auxv)
 {
     running_as_interpreter = 1;
     note_main(auxv);
@@ -1138,7 +1138,7 @@ int __tiger_dl_link_main(const unsigned long *auxv)
 }
 
 /* The loader's diagnostic text, for the interpreter's fatal-exit message. */
-const char *__tiger_dl_last_error(void)
+const char *__stoat_dl_last_error(void)
 {
     return last_error;
 }
@@ -1307,7 +1307,7 @@ char *dlerror(void)
 
 /* Reports whether `address` lies in an object's executable segment: the
  * guest tests use it to check that no mapping is writable and executable. */
-int __tiger_dl_object_count(void)
+int __stoat_dl_object_count(void)
 {
     return dso_count;
 }

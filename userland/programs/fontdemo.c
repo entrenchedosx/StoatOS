@@ -1,7 +1,7 @@
 /*
- * TigerOS native typography demo: real FreeType 2.7.1 + HarfBuzz 1.4.1.
+ * StoatOS native typography demo: real FreeType 2.7.1 + HarfBuzz 1.4.1.
  *
- * The program loads scalable fonts from /usr/share/fonts/tiger, shapes UTF-8
+ * The program loads scalable fonts from /usr/share/fonts/stoat, shapes UTF-8
  * with HarfBuzz and the FreeType font bridge, rasterises the resulting glyphs
  * with FreeType's smooth renderer, and composites them into a window presented
  * through the kernel's GUI syscalls. It also runs its checks headlessly
@@ -27,13 +27,13 @@
 #include <hb-ft.h>
 #include <hb-ot.h>
 
-#include <tiger/syscall.h>
+#include <stoat/syscall.h>
 
 #define MAX_FACES 8
 #define MAX_FONT_BYTES (16u * 1024u * 1024u)
 #define CACHE_MAX_ENTRIES 512
 #define CACHE_MAX_BYTES (2u * 1024u * 1024u)
-#define FONT_DIR "/usr/share/fonts/tiger"
+#define FONT_DIR "/usr/share/fonts/stoat"
 
 #define ARGB(a, r, g, b) ((uint32_t)(a) << 24 | (uint32_t)(r) << 16 | (uint32_t)(g) << 8 | (uint32_t)(b))
 #define BG ARGB(255, 14, 21, 34)
@@ -522,7 +522,7 @@ static void draw_demo(Canvas *canvas)
     fill_rect(canvas, 20, 18, canvas->width - 40, canvas->height - 36, PANEL);
     fill_rect(canvas, 20, 18, canvas->width - 40, 2, ACCENT);
 
-    draw_line(canvas, 34, "TigerOS Typography", 44, 76, TEXT, 0, HB_SCRIPT_LATIN, "en", 1);
+    draw_line(canvas, 34, "StoatOS Typography", 44, 76, TEXT, 0, HB_SCRIPT_LATIN, "en", 1);
     draw_line(canvas, 15, "FreeType 2.7.1  ·  HarfBuzz 1.4.1  ·  UCDN Unicode data  ·  smooth rasteriser", 46, 106,
               DIM, 0, HB_SCRIPT_LATIN, "en", 1);
     fill_rect(canvas, 44, 122, canvas->width - 88, 1, ARGB(255, 48, 60, 82));
@@ -891,7 +891,7 @@ static int create_window(const char *title)
             spec.height = 600;
     spec.kind = 2; /* Notes: a normal client window */
     snprintf((char *)spec.title, sizeof(spec.title), "%s", title);
-    return (int)tiger_syscall(16, (long)&spec, (long)sizeof(spec), 0, 0);
+    return (int)stoat_syscall(16, (long)&spec, (long)sizeof(spec), 0, 0);
 }
 
 static int present_window(int handle, Canvas *canvas)
@@ -918,7 +918,7 @@ static int present_window(int handle, Canvas *canvas)
         spec.format = 1; /* ARGB8888 */
         spec.pixels = (uint64_t)(uintptr_t)(canvas->pixels + (size_t)y * (size_t)canvas->width);
         spec.byte_len = (uint64_t)rows * (uint64_t)canvas->width * 4u;
-        long result = tiger_syscall(18, handle, (long)&spec, (long)sizeof(spec), 0);
+        long result = stoat_syscall(18, handle, (long)&spec, (long)sizeof(spec), 0);
         if (result != 0) {
             return (int)result;
         }
@@ -928,7 +928,7 @@ static int present_window(int handle, Canvas *canvas)
 
 static void destroy_window(int handle)
 {
-    tiger_syscall(17, handle, 0, 0, 0);
+    stoat_syscall(17, handle, 0, 0, 0);
 }
 
 int main(int argc, char **argv)
@@ -967,7 +967,7 @@ int main(int argc, char **argv)
         } else {
             draw_demo(&canvas);
             for (int attempt = 0; attempt < 50 && handle < 0; attempt++) {
-                handle = create_window("Tiger Type — FreeType + HarfBuzz");
+                handle = create_window("Stoat Type — FreeType + HarfBuzz");
                 if (handle < 0) {
                     struct timespec pause = { 0, 100 * 1000 * 1000 };
                     nanosleep(&pause, NULL);

@@ -1,6 +1,6 @@
 /* Protocol database and host-lookup error state.
  *
- * The protocol entries are the ones TigerOS actually implements. Reverse DNS
+ * The protocol entries are the ones StoatOS actually implements. Reverse DNS
  * (PTR) is not implemented, so gethostbyaddr fails with HOST_NOT_FOUND rather
  * than returning a fabricated host name. */
 #include "internal.h"

@@ -1,5 +1,5 @@
-// TigerOS ping: a real ICMP echo through the kernel's socket interface.
-// tiger-stack: 96
+// StoatOS ping: a real ICMP echo through the kernel's socket interface.
+// stoat-stack: 96
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netdb.h>
@@ -8,7 +8,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
-#include <tiger/tiger.h>
+#include <stoat/stoat.h>
 #include <unistd.h>
 
 static unsigned short checksum(const unsigned char *data, int length)
@@ -70,7 +70,7 @@ int main(int argc, char **argv)
         sum = checksum(packet, length);
         packet[2] = (unsigned char)(sum >> 8);
         packet[3] = (unsigned char)sum;
-        uint64_t started = tiger_monotonic_us();
+        uint64_t started = stoat_monotonic_us();
         ssize_t sent = sendto(fd, packet, (size_t)length, 0, (struct sockaddr *)&destination, sizeof destination);
         if (sent < 0) {
             fprintf(stderr, "ping: send: %s\n", strerror(errno));
@@ -84,7 +84,7 @@ int main(int argc, char **argv)
             printf("Request timeout for icmp_seq=%d\n", sequence);
             continue;
         }
-        uint64_t elapsed = tiger_monotonic_us() - started;
+        uint64_t elapsed = stoat_monotonic_us() - started;
         char address[INET_ADDRSTRLEN];
         inet_ntop(AF_INET, &from.sin_addr, address, sizeof address);
         /* smoltcp hands the ICMP message (without the IPv4 header) to the

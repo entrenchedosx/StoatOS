@@ -18,8 +18,8 @@ use crate::scenario03::{files_row, latest_listing, open_window, terminal_command
 use crate::smoke::{Guest, Report};
 use crate::util::{self, Result};
 
-const SRC: &str = "/home/tiger/dnd-src";
-const DST: &str = "/home/tiger/dnd-dst";
+const SRC: &str = "/home/stoat/dnd-src";
+const DST: &str = "/home/stoat/dnd-dst";
 const WAIT: Duration = Duration::from_secs(30);
 
 /// Kernel and Files lines about drags since `from`, newest last, bounded.
@@ -72,11 +72,11 @@ fn raise(d: &mut Driver<'_>, window: u32) -> Result<()> {
 
 pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     let _lock = util::ValidationLock::acquire()?;
-    let rounds: usize = std::env::var("TIGEROS_DND_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(12);
+    let rounds: usize = std::env::var("STOATOS_DND_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(12);
     let evidence = util::build_dir().join("validation").join("dnd");
     let _ = std::fs::remove_dir_all(&evidence);
     std::fs::create_dir_all(evidence.join("screenshots"))?;
-    let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("tigeros-dnd.img"), &[])?;
+    let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("stoatos-dnd.img"), &[])?;
     let data = evidence.join("data.img");
     crate::image::ensure_data_image_mib(&data, 128)?;
     let mut guest = crate::smoke::boot_guest(image, data, evidence.join("serial.log"), memory_mib, tcg, false)?;

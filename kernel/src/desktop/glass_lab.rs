@@ -1,4 +1,4 @@
-//! The TigerGlass comparison scene: an App-Library-like field painted below
+//! The StoatGlass comparison scene: an App-Library-like field painted below
 //! the window layer, so every panel here is real compositor glass over real
 //! pixels. It is a diagnostic scene, not a second desktop: Ctrl+Alt+G shows
 //! it, Ctrl+Alt+L switches its background between dark and light.
@@ -9,11 +9,11 @@
 //! Real windows still paint above it, so dragging one across the groups is a
 //! live test of the backdrop-sampling contract rather than a static mock-up.
 
-use tiger_gfx::canvas::{Canvas, Paint};
-use tiger_gfx::color::Color;
-use tiger_gfx::font::Align;
-use tiger_gfx::geom::Rect;
-use tiger_gfx::liquid::Hotspot;
+use stoat_gfx::canvas::{Canvas, Paint};
+use stoat_gfx::color::Color;
+use stoat_gfx::font::Align;
+use stoat_gfx::geom::Rect;
+use stoat_gfx::liquid::Hotspot;
 
 use crate::ui::glass::{self, Material, Touch};
 use crate::ui::icons::{self, AppIcon};
@@ -146,7 +146,7 @@ impl GlassLab {
             Fonts::CAPTION,
             Rect::new(0, 78, w, 22),
             Align::Center,
-            "TigerGlass  ·  clear  ·  regular  ·  smoked  ·  frosted",
+            "StoatGlass  ·  clear  ·  regular  ·  smoked  ·  frosted",
             dim,
         );
 

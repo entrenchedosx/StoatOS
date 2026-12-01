@@ -6,7 +6,7 @@ extern crate alloc;
 use alloc::{format, vec, vec::Vec};
 use core::arch::global_asm;
 use core::sync::atomic::{AtomicU32, Ordering};
-use tiger_rt::{
+use stoat_rt::{
     self as rt,
     sync::{Condvar, Mutex},
     thread,
@@ -15,46 +15,46 @@ use tiger_rt::{
 rt::entry!(main);
 
 const THREADS: usize = 4;
-const PATH: &str = "/home/tiger/platform-demo.txt";
-const BODY: &[u8] = b"TigerOS 0.4 native multithreaded filesystem roundtrip\n";
+const PATH: &str = "/home/stoat/platform-demo.txt";
+const BODY: &[u8] = b"StoatOS 0.4 native multithreaded filesystem roundtrip\n";
 
 global_asm!(
     ".section .tdata,\"awT\",@progbits",
     ".balign 64",
-    ".local __tiger_tls_counter",
-    "__tiger_tls_counter:",
+    ".local __stoat_tls_counter",
+    "__stoat_tls_counter:",
     "    .quad 0",
     ".text",
     ".balign 16",
-    ".globl tiger_tls_get",
-    ".hidden tiger_tls_get",
-    ".type tiger_tls_get,@function",
-    "tiger_tls_get:",
-    "    movq %fs:__tiger_tls_counter@tpoff, %rax",
+    ".globl stoat_tls_get",
+    ".hidden stoat_tls_get",
+    ".type stoat_tls_get,@function",
+    "stoat_tls_get:",
+    "    movq %fs:__stoat_tls_counter@tpoff, %rax",
     "    ret",
-    ".globl tiger_tls_set",
-    ".hidden tiger_tls_set",
-    ".type tiger_tls_set,@function",
-    "tiger_tls_set:",
-    "    movq %rdi, %fs:__tiger_tls_counter@tpoff",
+    ".globl stoat_tls_set",
+    ".hidden stoat_tls_set",
+    ".type stoat_tls_set,@function",
+    "stoat_tls_set:",
+    "    movq %rdi, %fs:__stoat_tls_counter@tpoff",
     "    ret",
     options(att_syntax),
 );
 
 unsafe extern "C" {
-    fn tiger_tls_get() -> u64;
-    fn tiger_tls_set(value: u64);
+    fn stoat_tls_get() -> u64;
+    fn stoat_tls_set(value: u64);
 }
 
 fn tls_get() -> u64 {
     // SAFETY: the kernel initializes this thread's FS base from the PT_TLS
     // template before the thread can execute; the accessor is a plain load.
-    unsafe { tiger_tls_get() }
+    unsafe { stoat_tls_get() }
 }
 
 fn tls_set(value: u64) {
     // SAFETY: writes only this thread's private TLS word.
-    unsafe { tiger_tls_set(value) }
+    unsafe { stoat_tls_set(value) }
 }
 
 fn check(condition: bool, message: &str) {

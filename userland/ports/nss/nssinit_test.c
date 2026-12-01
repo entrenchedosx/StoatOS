@@ -1,5 +1,5 @@
 /*
- * Authentic NSS initialization on TigerOS.
+ * Authentic NSS initialization on StoatOS.
  *
  * This runs NSS 3.28.6's own NSS_NoDB_Init, which initializes the statically
  * linked softoken through NSS's SECMOD/PKCS#11 layer, then uses the public

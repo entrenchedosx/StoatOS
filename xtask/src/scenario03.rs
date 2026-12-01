@@ -10,9 +10,9 @@ use crate::scenario02::{app_identity, focus, latest_window, task_point};
 use crate::smoke::{Guest, Report, tail_from};
 use crate::util::{self, Result};
 
-const HOME: &str = "/home/tiger";
-const DESKTOP: &str = "/home/tiger/Desktop";
-const DROP: &str = "/home/tiger/drop";
+const HOME: &str = "/home/stoat";
+const DESKTOP: &str = "/home/stoat/Desktop";
+const DROP: &str = "/home/stoat/drop";
 const WAIT: Duration = Duration::from_secs(20);
 const FILES_MENU_SEPARATOR: usize = 7;
 const DESKTOP_MENU_SEPARATOR: usize = 4;
@@ -193,7 +193,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     let item = menu_item_point(rect, 0, DESKTOP_MENU_SEPARATOR);
     d.click_at(item)?;
     d.expect("real right-click menu chooses New Folder", mark, "context menu: chose entry 0");
-    d.expect("desktop New Folder reaches the VFS", mark, "desktop: created /home/tiger/Desktop/New Folder");
+    d.expect("desktop New Folder reaches the VFS", mark, "desktop: created /home/stoat/Desktop/New Folder");
     let created = d.shot("03-02-desktop-new-folder")?;
     d.report.check(
         "creating a desktop folder changes the rendered desktop",
@@ -227,12 +227,12 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
         before.diff_pixels(&after) > 300,
         format!("{} changed pixels", before.diff_pixels(&after)),
     );
-    d.expect("the icon position is written to persistent storage", mark, "icon layout stored in /home/tiger/tiger-desktop-layout.conf");
+    d.expect("the icon position is written to persistent storage", mark, "icon layout stored in /home/stoat/stoat-desktop-layout.conf");
 
     // ---- open Files as isolated userspace ----
-    terminal_command(&mut d, terminal, "echo alpha > /home/tiger/drag-a.txt")?;
-    terminal_command(&mut d, terminal, "echo beta > /home/tiger/drag-b.txt")?;
-    terminal_command(&mut d, terminal, "mkdir /home/tiger/drop")?;
+    terminal_command(&mut d, terminal, "echo alpha > /home/stoat/drag-a.txt")?;
+    terminal_command(&mut d, terminal, "echo beta > /home/stoat/drag-b.txt")?;
+    terminal_command(&mut d, terminal, "mkdir /home/stoat/drop")?;
     focus(&mut d, terminal)?;
     let mark = d.mark();
     d.type_line("open files")?;
@@ -252,7 +252,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     let drop_row = row_of(&home, "drop")?;
     let mark = d.mark();
     d.click_at(files_row(&d, files, drag_a)?)?;
-    d.expect("single click selects a file", mark, "files: selection 1 item(s): /home/tiger/drag-a.txt");
+    d.expect("single click selects a file", mark, "files: selection 1 item(s): /home/stoat/drag-a.txt");
     d.key_down("ctrl")?;
     std::thread::sleep(Duration::from_millis(80));
     d.click_at(files_row(&d, files, drag_b)?)?;
@@ -260,7 +260,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     d.expect(
         "Ctrl-click adds a second file to the selection",
         mark,
-        "files: selection 2 item(s): /home/tiger/drag-a.txt, /home/tiger/drag-b.txt",
+        "files: selection 2 item(s): /home/stoat/drag-a.txt, /home/stoat/drag-b.txt",
     );
     d.click_at(files_row(&d, files, drop_row)?)?;
     d.click_at(files_row(&d, files, drag_a)?)?;
@@ -268,15 +268,15 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     std::thread::sleep(Duration::from_millis(80));
     d.click_at(files_row(&d, files, drag_b)?)?;
     d.key_up("shift")?;
-    d.expect("Shift-click selects a contiguous range", mark, "files: selection 2 item(s): /home/tiger/drag-a.txt, /home/tiger/drag-b.txt");
+    d.expect("Shift-click selects a contiguous range", mark, "files: selection 2 item(s): /home/stoat/drag-a.txt, /home/stoat/drag-b.txt");
 
     let mark = d.mark();
     let from = files_row(&d, files, drag_a)?;
     let to = files_row(&d, files, drop_row)?;
     d.drag(from, (to.0 - from.0, to.1 - from.1))?;
     d.expect("dragging two selected files onto a folder reports a completed move", mark, "files: drop moved 2/2 item(s) into drop");
-    d.expect("drag moved the first file through the VFS", mark, "files: moved /home/tiger/drag-a.txt to /home/tiger/drop/drag-a.txt");
-    d.expect("drag moved the second file through the VFS", mark, "files: moved /home/tiger/drag-b.txt to /home/tiger/drop/drag-b.txt");
+    d.expect("drag moved the first file through the VFS", mark, "files: moved /home/stoat/drag-a.txt to /home/stoat/drop/drag-a.txt");
+    d.expect("drag moved the second file through the VFS", mark, "files: moved /home/stoat/drag-b.txt to /home/stoat/drop/drag-b.txt");
     let home = wait_listing(&mut d, HOME, mark)?;
     d.report.check(
         "drag moved both files out of the source directory",
@@ -287,7 +287,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     let drop_row = row_of(&home, "drop")?;
     let mark = d.mark();
     d.double_click_at(files_row(&d, files, drop_row)?)?;
-    d.expect("double-click opens the destination folder", mark, "files: navigated to /home/tiger/drop");
+    d.expect("double-click opens the destination folder", mark, "files: navigated to /home/stoat/drop");
     let dropped = wait_listing(&mut d, DROP, mark)?;
     d.report.check(
         "the destination directory contains both dragged files",
@@ -301,8 +301,8 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     let mark = d.mark();
     d.qmp.send_key(&["backspace"], 40)?;
     let _ = wait_listing(&mut d, HOME, mark)?;
-    terminal_command(&mut d, terminal, "echo copy-a > /home/tiger/copy-a.txt")?;
-    terminal_command(&mut d, terminal, "echo copy-b > /home/tiger/copy-b.txt")?;
+    terminal_command(&mut d, terminal, "echo copy-a > /home/stoat/copy-a.txt")?;
+    terminal_command(&mut d, terminal, "echo copy-b > /home/stoat/copy-b.txt")?;
     focus(&mut d, files)?;
     let mark = d.mark();
     d.qmp.send_key(&["f5"], 40)?;
@@ -320,8 +320,8 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     d.drag(from, (to.0 - from.0, to.1 - from.1))?;
     d.key_up("ctrl")?;
     d.expect("Ctrl-drag reports a completed copy", mark, "files: drop copied 2/2 item(s) into drop");
-    d.expect("Ctrl-drag copied the first file", mark, "files: copied /home/tiger/copy-a.txt to /home/tiger/drop/copy-a.txt");
-    d.expect("Ctrl-drag copied the second file", mark, "files: copied /home/tiger/copy-b.txt to /home/tiger/drop/copy-b.txt");
+    d.expect("Ctrl-drag copied the first file", mark, "files: copied /home/stoat/copy-a.txt to /home/stoat/drop/copy-a.txt");
+    d.expect("Ctrl-drag copied the second file", mark, "files: copied /home/stoat/copy-b.txt to /home/stoat/drop/copy-b.txt");
     let home = wait_listing(&mut d, HOME, mark)?;
     d.report.check(
         "Ctrl-drag leaves the source files in place",
@@ -331,7 +331,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     let drop_row = row_of(&home, "drop")?;
     let mark = d.mark();
     d.double_click_at(files_row(&d, files, drop_row)?)?;
-    let _ = wait_for(&mut d, mark, "files: navigated to /home/tiger/drop", WAIT)?;
+    let _ = wait_for(&mut d, mark, "files: navigated to /home/stoat/drop", WAIT)?;
     let dropped = wait_listing(&mut d, DROP, mark)?;
     d.report.check(
         "the destination contains moved and copied files",
@@ -354,7 +354,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     d.qmp.send_key(&["ctrl", "a"], 40)?;
     d.qmp.type_text("renamed.txt")?;
     d.qmp.send_key(&["ret"], 40)?;
-    d.expect("Rename performs the VFS rename", mark, "files: renamed /home/tiger/copy-a.txt to /home/tiger/renamed.txt");
+    d.expect("Rename performs the VFS rename", mark, "files: renamed /home/stoat/copy-a.txt to /home/stoat/renamed.txt");
     let home = wait_listing(&mut d, HOME, mark)?;
     let renamed = row_of(&home, "renamed.txt")?;
     d.report.check("renamed file is listed under its new name", home.iter().any(|name| name == "renamed.txt"), format!("{home:?}"));
@@ -365,7 +365,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     let rect = open_files_menu(&mut d, files, renamed_point)?;
     d.click_at(files_menu_point(&d, files, rect, 3)?)?;
     d.expect("file context menu chooses Copy", mark, "files: context menu chose entry 3");
-    d.expect("Copy stores the selected path on the file clipboard", mark, "files: clipboard copied item(s): /home/tiger/renamed.txt");
+    d.expect("Copy stores the selected path on the file clipboard", mark, "files: clipboard copied item(s): /home/stoat/renamed.txt");
     let drop_row = row_of(&home, "drop")?;
     let mark = d.mark();
     d.double_click_at(files_row(&d, files, drop_row)?)?;
@@ -379,7 +379,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     d.expect(
         "Paste copies the file into the current folder",
         mark,
-        "files: copied /home/tiger/renamed.txt to /home/tiger/drop/renamed.txt",
+        "files: copied /home/stoat/renamed.txt to /home/stoat/drop/renamed.txt",
     );
     let dropped = wait_listing(&mut d, DROP, mark)?;
     let pasted = row_of(&dropped, "renamed.txt")?;
@@ -391,7 +391,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     d.click_at(files_menu_point(&d, files, rect, 6)?)?;
     d.expect("file context menu arms Delete", mark, "files: context menu chose entry 6");
     d.qmp.send_key(&["delete"], 40)?;
-    d.expect("the second Delete confirmation moves the file to Trash", mark, "files: trashed /home/tiger/drop/renamed.txt");
+    d.expect("the second Delete confirmation moves the file to Trash", mark, "files: trashed /home/stoat/drop/renamed.txt");
 
     let dropped = listing_now(&d, DROP)?;
     let drag_a = row_of(&dropped, "drag-a.txt")?;
@@ -507,8 +507,8 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     d.qmp.send_key(&["esc"], 40)?;
 
     // ---- F. cancellation, invalid drop and closing during a drag ----
-    terminal_command(&mut d, terminal, "mkdir /home/tiger/drop/cancel-dir")?;
-    terminal_command(&mut d, terminal, "echo cancel > /home/tiger/drop/cancel.txt")?;
+    terminal_command(&mut d, terminal, "mkdir /home/stoat/drop/cancel-dir")?;
+    terminal_command(&mut d, terminal, "echo cancel > /home/stoat/drop/cancel.txt")?;
     focus(&mut d, files)?;
     let mark = d.mark();
     d.qmp.send_key(&["f5"], 40)?;
@@ -529,7 +529,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     d.qmp.mouse_button("left", false)?;
     d.expect("Escape cancels an in-progress file drag", mark, "files: drag cancelled with 1 item(s)");
     let tail = wait_for(&mut d, mark, "files: drag cancelled", WAIT)?;
-    d.report.check("a cancelled drag performs no filesystem move", !tail.contains("files: moved /home/tiger/drop/cancel.txt"), "");
+    d.report.check("a cancelled drag performs no filesystem move", !tail.contains("files: moved /home/stoat/drop/cancel.txt"), "");
     let mark = d.mark();
     d.qmp.send_key(&["f5"], 40)?;
     let dropped = wait_listing(&mut d, DROP, mark)?;
@@ -568,11 +568,11 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     std::thread::sleep(Duration::from_millis(150));
 
     // ---- G. two Files windows: cross-window move, Ctrl-copy and clipboard ----
-    terminal_command(&mut d, terminal, "mkdir /home/tiger/xwin-target")?;
-    terminal_command(&mut d, terminal, "echo cross-move > /home/tiger/drop/xwin-move.txt")?;
-    terminal_command(&mut d, terminal, "echo cross-copy > /home/tiger/drop/xwin-copy.txt")?;
-    terminal_command(&mut d, terminal, "echo clipboard > /home/tiger/drop/xwin-clip.txt")?;
-    terminal_command(&mut d, terminal, "echo cut > /home/tiger/drop/xwin-cut.txt")?;
+    terminal_command(&mut d, terminal, "mkdir /home/stoat/xwin-target")?;
+    terminal_command(&mut d, terminal, "echo cross-move > /home/stoat/drop/xwin-move.txt")?;
+    terminal_command(&mut d, terminal, "echo cross-copy > /home/stoat/drop/xwin-copy.txt")?;
+    terminal_command(&mut d, terminal, "echo clipboard > /home/stoat/drop/xwin-clip.txt")?;
+    terminal_command(&mut d, terminal, "echo cut > /home/stoat/drop/xwin-cut.txt")?;
     focus(&mut d, files)?;
     let mark = d.mark();
     d.qmp.send_key(&["f5"], 40)?;
@@ -597,7 +597,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     focus(&mut d, second)?;
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "l"], 40)?;
-    d.qmp.type_text("/home/tiger/xwin-target")?;
+    d.qmp.type_text("/home/stoat/xwin-target")?;
     d.qmp.send_key(&["ret"], 40)?;
     let target = format!("{HOME}/xwin-target");
     let _ = wait_listing(&mut d, &target, mark)?;
@@ -611,7 +611,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     d.expect(
         "cross-window drag performs the VFS move",
         mark,
-        "files: moved /home/tiger/drop/xwin-move.txt to /home/tiger/xwin-target/xwin-move.txt",
+        "files: moved /home/stoat/drop/xwin-move.txt to /home/stoat/xwin-target/xwin-move.txt",
     );
     let target_listing = wait_listing(&mut d, &target, mark)?;
     d.report.check(
@@ -654,7 +654,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     d.expect(
         "cross-window Ctrl-drag copies the VFS file",
         mark,
-        "files: copied /home/tiger/drop/xwin-copy.txt to /home/tiger/xwin-target/xwin-copy.txt",
+        "files: copied /home/stoat/drop/xwin-copy.txt to /home/stoat/xwin-target/xwin-copy.txt",
     );
     let source_listing = listing_now(&d, DROP)?;
     d.report.check(
@@ -672,14 +672,14 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     d.click_at(clip_row)?;
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "c"], 40)?;
-    d.expect("Files A copies a file into the system clipboard", mark, "files: clipboard copied item(s): /home/tiger/drop/xwin-clip.txt");
+    d.expect("Files A copies a file into the system clipboard", mark, "files: clipboard copied item(s): /home/stoat/drop/xwin-clip.txt");
     focus_window(&mut d, second)?;
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "v"], 40)?;
     d.expect(
         "Files B pastes the central file clipboard",
         mark,
-        "files: copied /home/tiger/drop/xwin-clip.txt to /home/tiger/xwin-target/xwin-clip.txt",
+        "files: copied /home/stoat/drop/xwin-clip.txt to /home/stoat/xwin-target/xwin-clip.txt",
     );
 
     // A cut is consumed after a complete paste and must not linger.
@@ -691,14 +691,14 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     d.click_at(cut_row)?;
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "x"], 40)?;
-    d.expect("Files A cuts a file through the central clipboard", mark, "files: clipboard cut item(s): /home/tiger/drop/xwin-cut.txt");
+    d.expect("Files A cuts a file through the central clipboard", mark, "files: clipboard cut item(s): /home/stoat/drop/xwin-cut.txt");
     focus_window(&mut d, second)?;
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "v"], 40)?;
     d.expect(
         "Files B consumes the cut and moves the file",
         mark,
-        "files: moved /home/tiger/drop/xwin-cut.txt to /home/tiger/xwin-target/xwin-cut.txt",
+        "files: moved /home/stoat/drop/xwin-cut.txt to /home/stoat/xwin-target/xwin-cut.txt",
     );
     let target_listing = wait_listing(&mut d, &target, mark)?;
     d.report.check(
@@ -770,10 +770,10 @@ pub fn run_persistence(guest: &mut Guest, shots: &Path, report: &mut Report) -> 
     // them after the reboot and verify the files rather than trusting the
     // first boot's operation log.
     let mark = d.mark();
-    terminal_command(&mut d, terminal, "open files /home/tiger/xwin-target")?;
+    terminal_command(&mut d, terminal, "open files /home/stoat/xwin-target")?;
     let xfiles = latest_window(&d.guest.log(), "Files").ok_or("cross-window persistence Files window is missing")?;
     app_identity(&mut d, xfiles, "cross-window persistence Files")?;
-    let xlisting = wait_listing(&mut d, "/home/tiger/xwin-target", mark)?;
+    let xlisting = wait_listing(&mut d, "/home/stoat/xwin-target", mark)?;
     d.report.check(
         "cross-window moved and copied files survive a complete reboot",
         ["xwin-move.txt", "xwin-copy.txt", "xwin-clip.txt", "xwin-cut.txt"]

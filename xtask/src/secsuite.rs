@@ -1,7 +1,7 @@
-//! `cargo xtask secsuite`: the TigerOS security tool collection.
+//! `cargo xtask secsuite`: the StoatOS security tool collection.
 //!
-//! Builds genuine upstream releases with the TigerOS C toolchain, packages and
-//! signs each as its own `.tapp`, and proves in a guest that every tool installs
+//! Builds genuine upstream releases with the StoatOS C toolchain, packages and
+//! signs each as its own `.sapp`, and proves in a guest that every tool installs
 //! from the signed catalogue, runs on a controlled fixture, survives a reboot and
 //! uninstalls. Sources are pinned by URL and SHA-256 and extracted under
 //! `build/ext/secsuite`; nothing is vendored except XORSearch, whose single C file
@@ -62,8 +62,8 @@ use crate::util::{self, Result};
 
 const PACKAGES: &str = "/usr/share/packages";
 const FIXTURES: &str = "/usr/share/security";
-const INDEX: &str = "/usr/share/tigerpkg/index";
-const APPS: &str = "/home/tiger/Applications";
+const INDEX: &str = "/usr/share/stoatpkg/index";
+const APPS: &str = "/home/stoat/Applications";
 
 struct Release {
     name: &'static str,
@@ -141,7 +141,7 @@ const CAPSTONE: Release = Release {
 };
 
 fn abi() -> (u32, u32) {
-    (tiger_protocol::abi::ABI_MAJOR, tiger_protocol::abi::ABI_MINOR)
+    (stoat_protocol::abi::ABI_MAJOR, stoat_protocol::abi::ABI_MINOR)
 }
 
 fn ext_dir() -> PathBuf {
@@ -473,10 +473,10 @@ fn package(
     files: Vec<(String, Vec<u8>)>,
     key: Option<&Path>,
 ) -> Result<PathBuf> {
-    let manifest = tiger_pkg::Manifest {
+    let manifest = stoat_pkg::Manifest {
         id: id.to_string(),
         name: name.to_string(),
-        version: tiger_pkg::Version::parse(version).ok_or_else(|| format!("invalid package version {version}"))?,
+        version: stoat_pkg::Version::parse(version).ok_or_else(|| format!("invalid package version {version}"))?,
         description: description.to_string(),
         publisher: publisher.to_string(),
         exec: exec.to_string(),
@@ -484,21 +484,21 @@ fn package(
         capabilities: Vec::new(),
         depends: Vec::new(),
     };
-    let unsigned = tiger_pkg::build(&manifest, &files).map_err(|error| format!("cannot build the {id} package: {error}"))?;
+    let unsigned = stoat_pkg::build(&manifest, &files).map_err(|error| format!("cannot build the {id} package: {error}"))?;
     let signed = match key {
         Some(path) => crate::trust::sign_with(&unsigned, &crate::trust::load_key(path)?)?,
         None => crate::trust::sign(&unsigned)?,
     };
-    tiger_pkg::parse(&signed, abi()).map_err(|error| format!("the {id} package fails validation: {error}"))?;
+    stoat_pkg::parse(&signed, abi()).map_err(|error| format!("the {id} package fails validation: {error}"))?;
     let out = util::build_dir().join("secsuite/packages");
     std::fs::create_dir_all(&out)?;
-    let path = out.join(format!("{id}-{version}.tapp"));
+    let path = out.join(format!("{id}-{version}.sapp"));
     std::fs::write(&path, &signed)?;
     println!("{id} {version}: package {} KiB", signed.len().div_ceil(1024));
     Ok(path)
 }
 
-/// Builds, signs and packages every tool. Returns the `.tapp` paths in the order
+/// Builds, signs and packages every tool. Returns the `.sapp` paths in the order
 /// the guest scenario installs them.
 pub fn build_all(key: Option<&Path>) -> Result<Vec<PathBuf>> {
     let toolchain = Toolchain::find()?;
@@ -511,7 +511,7 @@ pub fn build_all(key: Option<&Path>) -> Result<Vec<PathBuf>> {
         "ssdeep - fuzzy hashing",
         "2.13.0",
         "Context-triggered piecewise hashes and edit-distance matching, to correlate similar but unequal files (ssdeep 2.13)",
-        "ssdeep project, ported to TigerOS",
+        "ssdeep project, ported to StoatOS",
         "bin/ssdeep",
         vec![
             ("bin/ssdeep".into(), std::fs::read(build_ssdeep(&toolchain, &libc)?)?),
@@ -523,7 +523,7 @@ pub fn build_all(key: Option<&Path>) -> Result<Vec<PathBuf>> {
 
     let foremost = fetch(&FOREMOST)?;
     let carve_conf = String::from(
-        "# TigerOS foremost configuration: the common forensic carriers.\n\
+        "# StoatOS foremost configuration: the common forensic carriers.\n\
          # extension  case-sensitive  max bytes  header  footer\n\
          png  y  200000  \\x89\\x50\\x4E\\x47\\x0D\\x0A\\x1A\\x0A\n\
          jpg  y  200000  \\xFF\\xD8\\xFF\n\
@@ -535,7 +535,7 @@ pub fn build_all(key: Option<&Path>) -> Result<Vec<PathBuf>> {
         "foremost - file carving",
         FOREMOST.version,
         "Recover files from a disk image or raw blob by their headers and footers: png, jpg, pdf and zip built in, more from a config (foremost 1.5.7)",
-        "Jesse Kornblum et al. (US Government), ported to TigerOS",
+        "Jesse Kornblum et al. (US Government), ported to StoatOS",
         "bin/foremost",
         vec![
             ("bin/foremost".into(), std::fs::read(build_foremost(&toolchain, &libc)?)?),
@@ -552,7 +552,7 @@ pub fn build_all(key: Option<&Path>) -> Result<Vec<PathBuf>> {
         "pngcheck - PNG validation",
         PNGCHECK.version,
         "Validate every PNG chunk, field and CRC, and report the exact corruption instead of a generic decode failure (pngcheck 3.0.3)",
-        "Andreas Dilger et al., ported to TigerOS",
+        "Andreas Dilger et al., ported to StoatOS",
         "bin/pngcheck",
         vec![
             ("bin/pngcheck".into(), std::fs::read(build_pngcheck(&toolchain, &libc)?)?),
@@ -568,7 +568,7 @@ pub fn build_all(key: Option<&Path>) -> Result<Vec<PathBuf>> {
         "argon2 - password hashing",
         "2019.7.2",
         "Derive and verify Argon2i, Argon2d and Argon2id password hashes: memory-hard, salted and parameterised (PHC reference implementation, 20190702)",
-        "PHC Argon2 project, ported to TigerOS",
+        "PHC Argon2 project, ported to StoatOS",
         "bin/argon2",
         vec![
             ("bin/argon2".into(), std::fs::read(build_argon2(&toolchain, &libc)?)?),
@@ -583,7 +583,7 @@ pub fn build_all(key: Option<&Path>) -> Result<Vec<PathBuf>> {
         "XORSearch - deobfuscation",
         XORSEARCH_VERSION,
         "Find a hidden string or embedded executable by brute-forcing XOR, ROL, ROT, SHIFT and ADD keys (XORSearch 1.11.4)",
-        "Didier Stevens (public domain), ported to TigerOS",
+        "Didier Stevens (public domain), ported to StoatOS",
         "bin/xorsearch",
         vec![
             ("bin/xorsearch".into(), std::fs::read(build_xorsearch(&toolchain, &libc)?)?),
@@ -599,7 +599,7 @@ pub fn build_all(key: Option<&Path>) -> Result<Vec<PathBuf>> {
         "xxhsum - fast hashing",
         XXHASH.version,
         "Fast XXH32, XXH64 and XXH3 file hashing and checksum verification, for integrity triage over large file sets (xxHash 0.8.2)",
-        "Yann Collet, ported to TigerOS",
+        "Yann Collet, ported to StoatOS",
         "bin/xxhsum",
         vec![
             ("bin/xxhsum".into(), std::fs::read(build_xxhsum(&toolchain, &libc)?)?),
@@ -615,7 +615,7 @@ pub fn build_all(key: Option<&Path>) -> Result<Vec<PathBuf>> {
         "jhead - JPEG/EXIF metadata",
         "3.8.0",
         "Read JPEG EXIF, IPTC and GPS headers: camera make and model, capture time, orientation, exposure and embedded comments (jhead 3.08)",
-        "Matthias Wandel, ported to TigerOS",
+        "Matthias Wandel, ported to StoatOS",
         "bin/jhead",
         vec![
             ("bin/jhead".into(), std::fs::read(build_jhead(&toolchain, &libc)?)?),
@@ -631,7 +631,7 @@ pub fn build_all(key: Option<&Path>) -> Result<Vec<PathBuf>> {
         "rhash - digest and manifest audit",
         RHASH.version,
         "Compute and verify MD5, SHA-1/2/3, BLAKE2, CRC32 and other digests, including checking a whole hash manifest against its files (RHash 1.4.5)",
-        "Aleksey Kravchenko, ported to TigerOS",
+        "Aleksey Kravchenko, ported to StoatOS",
         "bin/rhash",
         vec![
             ("bin/rhash".into(), std::fs::read(build_rhash(&toolchain, &libc)?)?),
@@ -647,7 +647,7 @@ pub fn build_all(key: Option<&Path>) -> Result<Vec<PathBuf>> {
         "dump-pe - PE executable analysis",
         PE_PARSE.version,
         "Parse PE32 and PE32+ executables and print headers, sections, imports, exports, relocations and the first bytes at the entry point (pe-parse 2.1.1)",
-        "Trail of Bits, ported to TigerOS",
+        "Trail of Bits, ported to StoatOS",
         "bin/dump-pe",
         vec![
             ("bin/dump-pe".into(), std::fs::read(build_pe_parse(&toolchain, &libc)?)?),
@@ -663,7 +663,7 @@ pub fn build_all(key: Option<&Path>) -> Result<Vec<PathBuf>> {
         "cstool - x86 disassembler",
         CAPSTONE.version,
         "Disassemble x86 and x86-64 shellcode and raw code bytes into mnemonics and operands, with optional instruction detail (Capstone 5.0.3 cstool)",
-        "Capstone project, ported to TigerOS",
+        "Capstone project, ported to StoatOS",
         "bin/cstool",
         vec![
             ("bin/cstool".into(), std::fs::read(build_cstool(&toolchain, &libc)?)?),
@@ -734,9 +734,9 @@ fn carve_bytes() -> Vec<u8> {
     bytes
 }
 
-/// `TigerOS-XOR-MARKER` XORed with 0x5A, wrapped in harmless filler.
+/// `StoatOS-XOR-MARKER` XORed with 0x5A, wrapped in harmless filler.
 fn obfuscated_bytes() -> Vec<u8> {
-    let marker = b"TigerOS-XOR-MARKER";
+    let marker = b"StoatOS-XOR-MARKER";
     let mut bytes = vec![0x2e; 128];
     bytes.extend(marker.iter().map(|byte| byte ^ 0x5a));
     bytes.extend_from_slice(&[0x2e; 128]);
@@ -813,7 +813,7 @@ fn run(packages: Vec<PathBuf>, release: bool, tcg: bool, memory_mib: u32) -> Res
         let file = package.file_name().ok_or("bad package path")?.to_string_lossy().into_owned();
         resources.push((format!("{PACKAGES}/{file}"), std::fs::read(package)?));
     }
-    let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("tigeros-secsuite.img"), &resources)?;
+    let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("stoatos-secsuite.img"), &resources)?;
     let evidence = util::build_dir().join("validation").join("secsuite");
     let _ = std::fs::remove_dir_all(&evidence);
     std::fs::create_dir_all(evidence.join("screenshots"))?;
@@ -867,7 +867,7 @@ fn first_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate:
     for id in ["ssdeep", "foremost", "pngcheck", "argon2", "xorsearch", "xxhsum", "jhead", "rhash", "dump-pe", "cstool"] {
         let mark = d.mark();
         d.type_line(&format!("install {id}"))?;
-        let installed = d.expect("install", mark, "signed by TigerOS Test Publisher");
+        let installed = d.expect("install", mark, "signed by StoatOS Test Publisher");
         d.report.check(&format!("{id} installs from its signed package"), installed, "");
     }
     type_command(&mut d, terminal, "apps", "all ten tools are registered", "apps: 10 installed, 0 incomplete")?;
@@ -878,14 +878,14 @@ fn first_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate:
     type_command(
         &mut d,
         terminal,
-        &format!("foremost -t png -c {APPS}/foremost/share/foremost.conf -i {FIXTURES}/carve.bin -o /home/tiger/carve"),
+        &format!("foremost -t png -c {APPS}/foremost/share/foremost.conf -i {FIXTURES}/carve.bin -o /home/stoat/carve"),
         "foremost carves the embedded PNG",
         "ran 1 program(s): exit status 0",
     )?;
     type_command(
         &mut d,
         terminal,
-        "run /bin/c-cat.elf /home/tiger/carve/audit.txt",
+        "run /bin/c-cat.elf /home/stoat/carve/audit.txt",
         "foremost wrote an audit recording the recovered PNG",
         "png:= 1",
     )?;
@@ -908,7 +908,7 @@ fn first_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate:
     let derived = d.expect("argon2", mark, "$argon2i$");
     d.report.check("argon2 derives an encoded Argon2i hash", derived, "");
     let mark = d.mark();
-    d.type_line(&format!("xorsearch {FIXTURES}/obfuscated.bin TigerOS-XOR-MARKER"))?;
+    d.type_line(&format!("xorsearch {FIXTURES}/obfuscated.bin StoatOS-XOR-MARKER"))?;
     let found = d.expect("xorsearch", mark, "Found XOR");
     d.report.check("XORSearch finds the XOR-obfuscated string", found, "");
     type_command(
@@ -923,7 +923,7 @@ fn first_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate:
         terminal,
         &format!("jhead -nofinfo {FIXTURES}/exif.jpg"),
         "jhead reads the EXIF camera make",
-        "Camera make  : TigerOS",
+        "Camera make  : StoatOS",
     )?;
     type_command(
         &mut d,
@@ -935,14 +935,14 @@ fn first_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate:
     type_command(
         &mut d,
         terminal,
-        &format!("dump-pe {FIXTURES}/sample.exe > /home/tiger/pe.txt"),
+        &format!("dump-pe {FIXTURES}/sample.exe > /home/stoat/pe.txt"),
         "dump-pe writes the parsed PE report",
         "ran 1 program(s): exit status 0",
     )?;
     type_command(
         &mut d,
         terminal,
-        "run /bin/c-cat.elf /home/tiger/pe.txt",
+        "run /bin/c-cat.elf /home/stoat/pe.txt",
         "dump-pe lists the .text section",
         "Sec Name: .text",
     )?;
@@ -995,7 +995,7 @@ fn second_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate
         terminal,
         &format!("jhead -nofinfo {FIXTURES}/exif.jpg"),
         "jhead still runs after a reboot",
-        "Camera make  : TigerOS",
+        "Camera make  : StoatOS",
     )?;
     type_command(
         &mut d,
@@ -1007,14 +1007,14 @@ fn second_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate
     type_command(
         &mut d,
         terminal,
-        &format!("dump-pe {FIXTURES}/sample.exe > /home/tiger/pe2.txt"),
+        &format!("dump-pe {FIXTURES}/sample.exe > /home/stoat/pe2.txt"),
         "dump-pe still writes a parsed report after a reboot",
         "ran 1 program(s): exit status 0",
     )?;
     type_command(
         &mut d,
         terminal,
-        "run /bin/c-cat.elf /home/tiger/pe2.txt",
+        "run /bin/c-cat.elf /home/stoat/pe2.txt",
         "dump-pe still lists the .text section after a reboot",
         "Sec Name: .text",
     )?;

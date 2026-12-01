@@ -5,11 +5,11 @@
 //! allocation-free text routines. Only the standard 32-bit XRGB framebuffer
 //! layout is supported; on other layouts the report stays on the serial console.
 
-use tiger_gfx::canvas::Canvas;
-use tiger_gfx::color::Color;
-use tiger_gfx::fonts::{INTER_SEMIBOLD_28, MONO_BOLD_14, MONO_REGULAR_13};
-use tiger_gfx::geom::{Point, Rect};
-use tiger_gfx::pixel::PixelFormat;
+use stoat_gfx::canvas::Canvas;
+use stoat_gfx::color::Color;
+use stoat_gfx::fonts::{INTER_SEMIBOLD_28, MONO_BOLD_14, MONO_REGULAR_13};
+use stoat_gfx::geom::{Point, Rect};
+use stoat_gfx::pixel::PixelFormat;
 
 use crate::boot::FramebufferInfo;
 use crate::drivers::framebuffer::pixel_format;
@@ -42,7 +42,7 @@ fn draw(report: &Report) {
     canvas.fill_rect(Rect::new(0, 0, info.width as i32, 6), amber);
 
     let x = 56;
-    canvas.draw_text(&INTER_SEMIBOLD_28, Point::new(x, 44), "TigerOS", amber);
+    canvas.draw_text(&INTER_SEMIBOLD_28, Point::new(x, 44), "StoatOS", amber);
     canvas.draw_text(&INTER_SEMIBOLD_28, Point::new(x + 118, 44), report.title, text);
     canvas.draw_text_baseline(
         &MONO_REGULAR_13,

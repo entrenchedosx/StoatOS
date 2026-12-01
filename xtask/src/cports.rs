@@ -1,4 +1,4 @@
-//! Third-party C software built for TigerOS.
+//! Third-party C software built for StoatOS.
 //!
 //! Sources are never vendored. Each port pins one official release by URL and
 //! SHA-256, downloads it into `build/ext/` on first use, verifies the hash
@@ -367,7 +367,7 @@ pub fn run_harfbuzz() -> Result<()> {
 }
 
 /// Builds the native FreeType + HarfBuzz demonstration against both real
-/// static libraries. The demo is a normal TigerOS C program: the C library
+/// static libraries. The demo is a normal StoatOS C program: the C library
 /// supplies file and memory services, and the kernel's GUI syscalls supply the
 /// window and its pixels.
 pub fn build_fontdemo(toolchain: &Toolchain, libc: &Libc) -> Result<(String, PathBuf)> {
@@ -380,7 +380,7 @@ pub fn build_fontdemo(toolchain: &Toolchain, libc: &Libc) -> Result<(String, Pat
     let elf = cbuild::link(
         toolchain,
         libc,
-        // The loader caps a user stack at 512 KiB (tiger-elf::MAX_STACK_BYTES).
+        // The loader caps a user stack at 512 KiB (stoat-elf::MAX_STACK_BYTES).
         // The shaper and rasterizer use heap buffers, so this is ample.
         &LinkSpec { name: "fontdemo", objects: &[object, harfbuzz, freetype], stack_kib: 512 },
     )?;
@@ -396,9 +396,9 @@ pub fn run_fontdemo() -> Result<()> {
     Ok(())
 }
 
-/// Builds the C bridge Tiger Notes uses and stages it with both archives in
-/// one directory. `crates/tiger-text/build.rs` receives that directory as
-/// `TIGEROS_TEXT_NATIVE_DIR` and passes the three inputs to the Rust link.
+/// Builds the C bridge Stoat Notes uses and stages it with both archives in
+/// one directory. `crates/stoat-text/build.rs` receives that directory as
+/// `STOATOS_TEXT_NATIVE_DIR` and passes the three inputs to the Rust link.
 ///
 /// The bridge is compiled like every other C program in the repository: the
 /// same freestanding target, code model and warning policy as fontdemo. No
@@ -413,14 +413,14 @@ const ICU_COMMON: &str = "build/ext/firefox-52.9.0esr/intl/icu/source/common";
 const ICU_BIDI_C: &[&str] = &["ubidi", "ubidiln", "ubidi_props", "ubidiwrt", "uchar", "utf_impl", "cmemory"];
 const ICU_BIDI_CXX: &[&str] = &["utrie2"];
 
-/// Builds the shared Tiger Type library (`libtigertext.a`): the public C ABI,
+/// Builds the shared Stoat Type library (`libstoattext.a`): the public C ABI,
 /// ICU's bidi engine and the native text bridge, plus staged copies of the
 /// FreeType/HarfBuzz/C++/libc archives that the Rust link rule names.
 ///
 /// The library is the same one every application uses; only its glyph cache and
 /// face list are per process. `cargo xtask notes-text` links this archive, and
 /// so does the text test suite.
-pub fn build_tiger_text(toolchain: &Toolchain) -> Result<PathBuf> {
+pub fn build_stoat_text(toolchain: &Toolchain) -> Result<PathBuf> {
     let (freetype_include, freetype) = build_freetype_archive(toolchain)?;
     let (harfbuzz_include, harfbuzz) = build_harfbuzz_archive(toolchain)?;
     // FreeType's stream object references the C library's stdio and setjmp
@@ -436,12 +436,12 @@ pub fn build_tiger_text(toolchain: &Toolchain) -> Result<PathBuf> {
     if !icu.join("ubidi.c").is_file() {
         return err(format!("ICU bidi sources missing at {}; the Firefox source tree is required", icu.display()));
     }
-    let out = out_dir("tiger-text");
+    let out = out_dir("stoat-text");
     let objects = out.join("obj");
     std::fs::create_dir_all(&objects)?;
     let include_dirs = [root.join("userland/text"), freetype_include, harfbuzz_include, icu.clone()];
     let mut members = Vec::new();
-    for name in ["tiger_text", "tt_bidi", "tt_shim"] {
+    for name in ["stoat_text", "tt_bidi", "tt_shim"] {
         let object = objects.join(format!("{name}.o"));
         let source = root.join(format!("userland/text/{name}.c"));
         cbuild::compile(
@@ -478,7 +478,7 @@ pub fn build_tiger_text(toolchain: &Toolchain) -> Result<PathBuf> {
         )?;
         members.push(object);
     }
-    let archive = out.join("libtigertext.a");
+    let archive = out.join("libstoattext.a");
     let _ = std::fs::remove_file(&archive);
     let mut cmd = Command::new(toolchain.ar());
     cmd.arg("rcs").arg(&archive).args(&members);
@@ -490,7 +490,7 @@ pub fn build_tiger_text(toolchain: &Toolchain) -> Result<PathBuf> {
     std::fs::copy(cxx, out.join("libcxx.a"))?;
     std::fs::copy(&libc.archive, out.join("libc.a"))?;
     println!(
-        "Tiger Type library: {} ({} KiB, {} objects, ICU bidi 58)",
+        "Stoat Type library: {} ({} KiB, {} objects, ICU bidi 58)",
         archive.display(),
         std::fs::metadata(&archive)?.len() / 1024,
         members.len()
@@ -500,23 +500,23 @@ pub fn build_tiger_text(toolchain: &Toolchain) -> Result<PathBuf> {
 
 /// Everything a C program needs to link against the shared text library.
 /// Returned as individual link inputs in dependency order.
-pub fn tiger_text_link_inputs(toolchain: &Toolchain) -> Result<(PathBuf, Vec<PathBuf>)> {
-    let out = build_tiger_text(toolchain)?;
-    let inputs = ["libtigertext.a", "libharfbuzz.a", "libfreetype.a", "libcxx.a", "libc.a"].iter().map(|name| out.join(name)).collect();
+pub fn stoat_text_link_inputs(toolchain: &Toolchain) -> Result<(PathBuf, Vec<PathBuf>)> {
+    let out = build_stoat_text(toolchain)?;
+    let inputs = ["libstoattext.a", "libharfbuzz.a", "libfreetype.a", "libcxx.a", "libc.a"].iter().map(|name| out.join(name)).collect();
     Ok((util::repo_root().join("userland/text"), inputs))
 }
 
-/// `cargo xtask tiger-text`: builds the bridge without booting.
-pub fn run_tiger_text() -> Result<()> {
+/// `cargo xtask stoat-text`: builds the bridge without booting.
+pub fn run_stoat_text() -> Result<()> {
     let toolchain = Toolchain::find()?;
-    let out = build_tiger_text(&toolchain)?;
+    let out = build_stoat_text(&toolchain)?;
     println!("native text inputs: {}", out.display());
     Ok(())
 }
 
 /// libpng as vendored by the Firefox source tree (`media/libpng`, upstream
 /// libpng 1.6.26 with Mozilla's APNG patch). The files are compiled exactly as
-/// they are: no source patch is applied for TigerOS.
+/// they are: no source patch is applied for StoatOS.
 const LIBPNG_TREE: &str = "build/ext/firefox-52.9.0esr/media/libpng";
 
 const LIBPNG_SOURCES: &[&str] = &[

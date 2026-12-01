@@ -1,4 +1,4 @@
-//! `cargo xtask firefox-runtime`: the TigerOS 3.0 phase 2 guest suite for the
+//! `cargo xtask firefox-runtime`: the StoatOS 3.0 phase 2 guest suite for the
 //! native application runtime (dynamic linking, libc/POSIX, libm, C++, Rust).
 //!
 //! Every guest test program prints `rt: PASS <check>` / `rt: FAIL <check>`. The
@@ -212,7 +212,7 @@ pub fn run(opts: &Options) -> Result<()> {
         None,
         &programs,
         &["c-rt-runner".to_string()],
-        Some("tigeros-firefox-runtime.img"),
+        Some("stoatos-firefox-runtime.img"),
         &resources,
     )?;
 
@@ -267,7 +267,7 @@ pub fn run(opts: &Options) -> Result<()> {
     std::fs::write(evidence.join("guest-lines.txt"), lines.join("\n") + "\n")?;
     let failures = report.failures();
     let verdict = format!(
-        "TigerOS firefox-runtime suite: {}\nchecks={} failures={}\nmemory={} MiB\nserial={}\n",
+        "StoatOS firefox-runtime suite: {}\nchecks={} failures={}\nmemory={} MiB\nserial={}\n",
         if failures == 0 { "PASS" } else { "FAIL" },
         report.rows.len(),
         failures,

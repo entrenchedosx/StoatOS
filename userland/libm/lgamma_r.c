@@ -1,4 +1,4 @@
-#include "features.h" /* TigerOS: weak_alias */
+#include "features.h" /* StoatOS: weak_alias */
 /* origin: FreeBSD /usr/src/lib/msun/src/e_lgamma_r.c */
 /*
  * ====================================================

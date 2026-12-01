@@ -10,10 +10,10 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 
-use tiger_util::disk::{parse_gpt_with_sectors, parse_mbr};
-use tiger_vfs::snapshot::BlockDevice;
+use stoat_util::disk::{parse_gpt_with_sectors, parse_mbr};
+use stoat_vfs::snapshot::BlockDevice;
 #[cfg(feature = "installer-target")]
-use tiger_vfs::{Result, VfsError};
+use stoat_vfs::{Result, VfsError};
 
 use crate::sync::Once;
 

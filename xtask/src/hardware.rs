@@ -1,4 +1,4 @@
-//! `cargo xtask hardware`: boot the real TigerOS image on several QEMU machine
+//! `cargo xtask hardware`: boot the real StoatOS image on several QEMU machine
 //! models and CPU counts, then assert that ACPI, PCI/ECAM/legacy discovery and
 //! the boot-time self-tests actually ran in the guest.
 //!
@@ -570,7 +570,7 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
             check(
                 "USB HID inventory",
                 log.contains("USB HID ready:") && log.contains("keyboard") && log.contains("mouse"),
-                "keyboard and mouse bound to tiger-usb-hid".into(),
+                "keyboard and mouse bound to stoat-usb-hid".into(),
             );
             if usb_test {
                 check(
@@ -595,17 +595,17 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
                 );
                 check("USB mouse interrupt-IN input", log.contains("xhci: mouse event Move"), "relative HID movement decoded".into());
                 check(
-                    "USB mouse button delivered to TigerGlass",
+                    "USB mouse button delivered to StoatGlass",
                     log.contains("desktop: pointer button event ButtonDown(Left)"),
                     "desktop received the USB mouse click".into(),
                 );
                 check(
                     "USB mouse click focused a native window",
                     log.contains("desktop: pointer button event ButtonDown(Left)") && log.contains("wm: focus window 1"),
-                    "TigerGlass focus changed through the USB click".into(),
+                    "StoatGlass focus changed through the USB click".into(),
                 );
                 check(
-                    "USB mouse release delivered to TigerGlass",
+                    "USB mouse release delivered to StoatGlass",
                     log.contains("desktop: pointer button event ButtonUp(Left)"),
                     "button release reached the desktop".into(),
                 );
@@ -686,7 +686,7 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
             );
             check(
                 "virtio data inspection",
-                log.contains("block: TIGERDATA sector 0 read through common interface"),
+                log.contains("block: STOATDATA sector 0 read through common interface"),
                 "same read path used for virtio-blk".into(),
             );
         }
@@ -714,7 +714,7 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
         check("TLB barrier completion", barrier_failures == 0, format!("{barrier_failures} incomplete barrier(s) reported"));
 
         let result = format!(
-            "TigerOS hardware variant: {}\nmachine={}\nsmp={}\nchecks={}\nfailures={}\n{}\n",
+            "StoatOS hardware variant: {}\nmachine={}\nsmp={}\nchecks={}\nfailures={}\n{}\n",
             variant.name,
             variant.machine,
             variant.smp,
@@ -746,7 +746,7 @@ pub fn run(opts: &Options) -> Result<()> {
     // does not weaken the normal full-matrix invocation.
     let only: Vec<String> = match opts.only.clone() {
         Some(names) => names,
-        None => std::env::var("TIGEROS_HW_ONLY")
+        None => std::env::var("STOATOS_HW_ONLY")
             .ok()
             .map(|names| names.split(',').map(|name| name.trim().to_owned()).filter(|name| !name.is_empty()).collect())
             .unwrap_or_default(),
@@ -754,9 +754,9 @@ pub fn run(opts: &Options) -> Result<()> {
     let variants: Vec<&Variant> =
         VARIANTS.iter().filter(|variant| only.is_empty() || only.iter().any(|name| name == variant.name)).collect();
     if variants.is_empty() {
-        return err(format!("TIGEROS_HW_ONLY does not name a variant: {}", VARIANTS.iter().map(|v| v.name).collect::<Vec<_>>().join(", ")));
+        return err(format!("STOATOS_HW_ONLY does not name a variant: {}", VARIANTS.iter().map(|v| v.name).collect::<Vec<_>>().join(", ")));
     }
-    println!("hardware gate: building the real TigerOS image...");
+    println!("hardware gate: building the real StoatOS image...");
     let image = crate::build_image(false, &[])?;
     let smp_user_image = if variants.iter().any(|variant| variant.smp_user_test) {
         println!("hardware gate: building the four-thread userspace SMP image...");
@@ -766,7 +766,7 @@ pub fn run(opts: &Options) -> Result<()> {
             None,
             &[],
             &[],
-            Some("tigeros-smp-user.img"),
+            Some("stoatos-smp-user.img"),
             &[("/etc/startup-apps".to_string(), b"smp-test\nsmp-mem-test\nsmp-exit-test\n".to_vec())],
         )?)
     } else {
@@ -774,25 +774,25 @@ pub fn run(opts: &Options) -> Result<()> {
     };
     let intx_image = if variants.iter().any(|variant| variant.force_intx) {
         println!("hardware gate: building the IOAPIC INTx test image...");
-        Some(crate::build_image_with_apps(false, &["ioapic-intx-test"], None, &[], &[], Some("tigeros-ioapic-intx.img"))?)
+        Some(crate::build_image_with_apps(false, &["ioapic-intx-test"], None, &[], &[], Some("stoatos-ioapic-intx.img"))?)
     } else {
         None
     };
     let ahci_image = if variants.iter().any(|variant| variant.ahci_test) {
         println!("hardware gate: building the AHCI read-test image...");
-        Some(crate::build_image_with_apps(false, &["ahci-test"], None, &[], &[], Some("tigeros-ahci-test.img"))?)
+        Some(crate::build_image_with_apps(false, &["ahci-test"], None, &[], &[], Some("stoatos-ahci-test.img"))?)
     } else {
         None
     };
     let nvme_image = if variants.iter().any(|variant| variant.nvme_test) {
         println!("hardware gate: building the NVMe read-test image...");
-        Some(crate::build_image_with_apps(false, &["nvme-test"], None, &[], &[], Some("tigeros-nvme-test.img"))?)
+        Some(crate::build_image_with_apps(false, &["nvme-test"], None, &[], &[], Some("stoatos-nvme-test.img"))?)
     } else {
         None
     };
     let usb_image = if variants.iter().any(|variant| variant.name == "q35-usb-hid" || variant.name == "q35-usb-hid-fs") {
         println!("hardware gate: building the PS/2-isolated USB HID acceptance image...");
-        Some(crate::build_image_with_apps(false, &["usb-input-test"], None, &[], &[], Some("tigeros-usb-hid-test.img"))?)
+        Some(crate::build_image_with_apps(false, &["usb-input-test"], None, &[], &[], Some("stoatos-usb-hid-test.img"))?)
     } else {
         None
     };
@@ -836,13 +836,13 @@ pub fn run(opts: &Options) -> Result<()> {
 /// Writes the fixed sector contents the AHCI guest test expects. The image is
 /// 32 KiB and only used as a disposable QEMU SATA disk.
 fn write_ahci_target(path: &Path) -> Result<()> {
-    write_test_disk(path, b"TIGERAHCI-TEST0", b"TIGERAHCI-TEST1", 0x51)
+    write_test_disk(path, b"STOATAHCI-TEST0", b"STOATAHCI-TEST1", 0x51)
 }
 
 /// Writes the fixed sector contents the NVMe guest test expects. One MiB is
 /// QEMU's practical minimum fixture size; it is still a disposable image.
 fn write_nvme_target(path: &Path) -> Result<()> {
-    write_test_disk(path, b"TIGERNVME-TEST0", b"TIGERNVME-TEST1", 0x55)
+    write_test_disk(path, b"STOATNVME-TEST0", b"STOATNVME-TEST1", 0x55)
 }
 
 /// Builds a 1 MiB disposable disk with fixed marker sectors and a valid
@@ -875,7 +875,7 @@ fn write_test_disk(path: &Path, marker0: &[u8; 15], marker1: &[u8; 15], fill: u8
     entries[16..32].copy_from_slice(&[0x5a; 16]);
     entries[32..40].copy_from_slice(&FIRST_LBA.to_le_bytes());
     entries[40..48].copy_from_slice(&table_last.to_le_bytes());
-    for (i, unit) in "TigerOS Test".encode_utf16().enumerate() {
+    for (i, unit) in "StoatOS Test".encode_utf16().enumerate() {
         entries[56 + i * 2..58 + i * 2].copy_from_slice(&unit.to_le_bytes());
     }
     let entries_crc = crate::image::crc32(&entries);
@@ -944,7 +944,7 @@ fn write_gpt_target(path: &Path) -> Result<()> {
     entries[16..32].copy_from_slice(&[0x5a; 16]);
     entries[32..40].copy_from_slice(&2048u64.to_le_bytes());
     entries[40..48].copy_from_slice(&(last_lba - 2048).to_le_bytes());
-    for (i, unit) in "TigerOS Install Target".encode_utf16().enumerate() {
+    for (i, unit) in "StoatOS Install Target".encode_utf16().enumerate() {
         entries[56 + i * 2..58 + i * 2].copy_from_slice(&unit.to_le_bytes());
     }
     let entries_crc = crate::image::crc32(&entries);

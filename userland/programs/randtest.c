@@ -1,12 +1,12 @@
 /* GETRANDOM acceptance test: size limits, bad pointers, distinct outputs and a
  * plausible bit balance, and the report in /sys/random. */
-// tiger-stack: 64
+// stoat-stack: 64
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/random.h>
-#include <tiger/syscall.h>
+#include <stoat/syscall.h>
 #include <unistd.h>
 #include "check.h"
 
@@ -35,10 +35,10 @@ int main(void)
 
     /* The raw call enforces its limits. */
     errno = 0;
-    CHECK(tiger_syscall(TIGER_SYS_GETRANDOM, (long)a, 257, 0, 0) == -22);
-    CHECK(tiger_syscall(TIGER_SYS_GETRANDOM, (long)a, 0, 0, 0) == -22);
-    CHECK(tiger_syscall(TIGER_SYS_GETRANDOM, (long)a, 16, 1, 0) == -22);
-    CHECK(tiger_syscall(TIGER_SYS_GETRANDOM, 0x10, 16, 0, 0) == -14);
+    CHECK(stoat_syscall(STOAT_SYS_GETRANDOM, (long)a, 257, 0, 0) == -22);
+    CHECK(stoat_syscall(STOAT_SYS_GETRANDOM, (long)a, 0, 0, 0) == -22);
+    CHECK(stoat_syscall(STOAT_SYS_GETRANDOM, (long)a, 16, 1, 0) == -22);
+    CHECK(stoat_syscall(STOAT_SYS_GETRANDOM, 0x10, 16, 0, 0) == -14);
     errno = 0;
     CHECK(getrandom(a, 8, 5) == -1 && errno == EINVAL);
 

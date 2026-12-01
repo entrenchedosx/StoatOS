@@ -1,4 +1,4 @@
-// TigerOS listening-socket test: real inbound connections, readiness and
+// StoatOS listening-socket test: real inbound connections, readiness and
 // backlog behaviour. The host fixture connects through QEMU's user-network
 // port forward, so every accepted connection below crossed the guest's own
 // virtio-net driver and TCP stack.
@@ -7,7 +7,7 @@
 // The kernel used to set POLLIN for any socket in LISTEN, which made blocking
 // accept() take the wrong branch and is what this test exists to prevent.
 //
-// tiger-stack: 256
+// stoat-stack: 256
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -17,7 +17,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
-#include <tiger/tiger.h>
+#include <stoat/stoat.h>
 #include <unistd.h>
 
 #define LISTEN_PORT 8099
@@ -44,7 +44,7 @@ static int wait_connected(void)
 {
     char text[512];
     for (int attempt = 0; attempt < 100; attempt++) {
-        long length = tiger_syscall(TIGER_SYS_NET_INFO, (long)text, (long)(sizeof text - 1), 0, 0);
+        long length = stoat_syscall(STOAT_SYS_NET_INFO, (long)text, (long)(sizeof text - 1), 0, 0);
         if (length > 0) {
             text[length] = 0;
             if (strstr(text, "state=connected")) {

@@ -1,7 +1,7 @@
 #ifndef _TIME_H
 #define _TIME_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 #include <locale.h>
 __BEGIN_DECLS
 

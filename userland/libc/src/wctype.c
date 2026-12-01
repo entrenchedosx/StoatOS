@@ -1,4 +1,4 @@
-/* Wide-character classification for the C locale. TigerOS has one locale, so
+/* Wide-character classification for the C locale. StoatOS has one locale, so
  * the classification is ASCII and the _l entry points ignore their locale. */
 #include "internal.h"
 #include <locale.h>

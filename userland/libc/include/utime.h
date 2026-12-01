@@ -1,5 +1,5 @@
-#ifndef TIGEROS_UTIME_H
-#define TIGEROS_UTIME_H
+#ifndef STOATOS_UTIME_H
+#define STOATOS_UTIME_H
 
 #include <sys/types.h>
 

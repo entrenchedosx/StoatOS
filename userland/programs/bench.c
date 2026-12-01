@@ -5,7 +5,7 @@
  * absolute numbers say little about real hardware; they show where time goes
  * and let two kernel builds be compared on the same host.
  */
-// tiger-stack: 128
+// stoat-stack: 128
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,12 +15,12 @@
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
-#include <tiger/tiger.h>
+#include <stoat/stoat.h>
 #include <unistd.h>
 
 static double now_us(void)
 {
-    return (double)tiger_monotonic_us();
+    return (double)stoat_monotonic_us();
 }
 
 static void result(const char *name, double value, const char *unit)
@@ -141,7 +141,7 @@ static void spawn_latency(void)
     double start = now_us();
     int done = 0;
     for (int i = 0; i < N; i++) {
-        pid_t pid = tiger_spawnv("/bin/c-exitcode.elf", argv, env, NULL, NULL, 0);
+        pid_t pid = stoat_spawnv("/bin/c-exitcode.elf", argv, env, NULL, NULL, 0);
         int status;
         if (pid > 0 && waitpid(pid, &status, 0) == pid) {
             done++;
@@ -211,7 +211,7 @@ static void console_output(void)
      * whole buffer as one record inside the system call with interrupts off. */
     read_latency("/sys/latency-reset", &ignore_a, &ignore_b);
     start = now_us();
-    tiger_syscall(1, (long)big, (long)sizeof big, 0, 0);
+    stoat_syscall(1, (long)big, (long)sizeof big, 0, 0);
     elapsed = now_us() - start;
     read_latency("/sys/latency", &irq_max, &syscall_max);
     result("console: one 16 KiB ABI 1.0 write (syscall 1)", elapsed / 1000.0, "ms");

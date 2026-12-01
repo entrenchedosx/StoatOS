@@ -134,7 +134,7 @@ pub fn init() {
 /// Loads the already-built kernel GDT, selector registers and TSS on a
 /// secondary processor. The BSP built the table before releasing the APs; the
 /// AP must not continue with the bootloader's selector layout because the IDT
-/// gates name TigerOS selectors. Each CPU loads its own TSS descriptor, so the
+/// gates name StoatOS selectors. Each CPU loads its own TSS descriptor, so the
 /// busy bit is never shared; APs still run only kernel code in this milestone.
 pub fn load_for_ap(cpu: usize) {
     let (gdt, selectors) = GDT.expect("GDT");

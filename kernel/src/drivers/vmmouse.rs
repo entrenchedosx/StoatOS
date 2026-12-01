@@ -8,14 +8,14 @@
 //! is, needs no grab, and leaves the window only when the host cursor does.
 //!
 //! The device still announces new data with an ordinary PS/2 mouse interrupt;
-//! the data itself is read here. Report decoding lives in `tiger_input::vmmouse`
+//! the data itself is read here. Report decoding lives in `stoat_input::vmmouse`
 //! and is unit-tested on the host. On hardware without the backdoor, the probe
 //! reads an unclaimed port (all ones) and fails, leaving the PS/2 mouse as is.
 
 use core::arch::asm;
 
-use tiger_input::mouse::AbsoluteMouse;
-use tiger_input::vmmouse::{self, PACKET_WORDS};
+use stoat_input::mouse::AbsoluteMouse;
+use stoat_input::vmmouse::{self, PACKET_WORDS};
 
 const MAGIC: u32 = 0x564D_5868;
 const PORT: u32 = 0x5658;

@@ -3,7 +3,7 @@
 #![no_std]
 #![no_main]
 
-use tiger_rt as rt;
+use stoat_rt as rt;
 
 rt::entry!(main);
 

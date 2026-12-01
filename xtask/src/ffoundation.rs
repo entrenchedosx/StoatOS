@@ -111,7 +111,7 @@ pub fn run(opts: &Options) -> Result<()> {
         None,
         &programs,
         &["c-ff-runner".to_string()],
-        Some("tigeros-firefox-foundation.img"),
+        Some("stoatos-firefox-foundation.img"),
     )?;
 
     let evidence = evidence_dir();
@@ -205,7 +205,7 @@ pub fn run(opts: &Options) -> Result<()> {
     std::fs::write(evidence.join("measurements.txt"), &measurements_text)?;
     let failures = report.failures();
     let verdict = format!(
-        "TigerOS Firefox foundation suite: {}\nchecks={} failures={}\nmemory={} MiB\naccel={}\nserial={}\n",
+        "StoatOS Firefox foundation suite: {}\nchecks={} failures={}\nmemory={} MiB\naccel={}\nserial={}\n",
         if failures == 0 { "PASS" } else { "FAIL" },
         report.rows.len(),
         failures,

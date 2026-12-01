@@ -17,9 +17,9 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
-#include <tiger/debug.h>
-#include <tiger/syscall.h>
-#include <tiger/tiger.h>
+#include <stoat/debug.h>
+#include <stoat/syscall.h>
+#include <stoat/stoat.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -57,7 +57,7 @@ static uint64_t le64(const unsigned char *at)
 }
 
 /* Minimal ET_EXEC .symtab lookup: enough to name a function in the target,
- * with the same honest limits as tigerdbg (no DWARF, no source lines). */
+ * with the same honest limits as stoatdbg (no DWARF, no source lines). */
 static uint64_t symbol_address(const char *path, const char *wanted)
 {
     FILE *file = fopen(path, "rb");
@@ -123,12 +123,12 @@ static uint64_t symbol_address(const char *path, const char *wanted)
 
 static int trace(long number, long a, long b, long c, long d)
 {
-    return (int)tiger_syscall(number, a, b, c, d);
+    return (int)stoat_syscall(number, a, b, c, d);
 }
 
-static int wait_stop(pid_t pid, struct tiger_trace_stop *stop)
+static int wait_stop(pid_t pid, struct stoat_trace_stop *stop)
 {
-    long result = tiger_syscall(TIGER_SYS_TRACE_WAIT, pid, (long)stop, sizeof *stop, 0);
+    long result = stoat_syscall(STOAT_SYS_TRACE_WAIT, pid, (long)stop, sizeof *stop, 0);
     if (result == -EINTR) {
         return wait_stop(pid, stop);
     }
@@ -137,7 +137,7 @@ static int wait_stop(pid_t pid, struct tiger_trace_stop *stop)
 
 static pid_t spawn_target(char *const arguments[])
 {
-    return tiger_trace_spawn(TARGET, arguments, environ, NULL);
+    return stoat_trace_spawn(TARGET, arguments, environ, NULL);
 }
 
 static int status_exit_code(uint64_t status)
@@ -155,23 +155,23 @@ static void normal_path(void)
     }
     check("trace-spawn-returns-child", pid > 0, "no pid");
 
-    struct tiger_trace_stop stop;
+    struct stoat_trace_stop stop;
     int result = wait_stop(pid, &stop);
-    check("initial-stop", result == 0 && stop.event == TIGER_TRACE_EVENT_INITIAL && stop.pid == (uint64_t)pid && stop.rip != 0,
+    check("initial-stop", result == 0 && stop.event == STOAT_TRACE_EVENT_INITIAL && stop.pid == (uint64_t)pid && stop.rip != 0,
           "no initial stop record");
 
-    struct tiger_trace_regs registers;
-    result = trace(TIGER_SYS_TRACE_GETREGS, pid, (long)&registers, sizeof registers, 0);
+    struct stoat_trace_regs registers;
+    result = trace(STOAT_SYS_TRACE_GETREGS, pid, (long)&registers, sizeof registers, 0);
     check("initial-registers", result == 0 && registers.rip == stop.rip && registers.rsp != 0, "register record mismatch");
 
     uint64_t entry = symbol_address(TARGET, "main");
     check("elf-symbol-address", entry != 0, "no .symtab entry for main");
     if (entry != 0) {
-        result = trace(TIGER_SYS_TRACE_BREAK, pid, (long)entry, TIGER_TRACE_BREAK_SET, 0);
+        result = trace(STOAT_SYS_TRACE_BREAK, pid, (long)entry, STOAT_TRACE_BREAK_SET, 0);
         check("breakpoint-set", result == 0, strerror(-result));
     }
 
-    result = trace(TIGER_SYS_TRACE_CONTINUE, pid, 0, 0, 0);
+    result = trace(STOAT_SYS_TRACE_CONTINUE, pid, 0, 0, 0);
     check("continue", result == 0, strerror(-result));
     result = wait_stop(pid, &stop);
     char detail[160];
@@ -179,37 +179,37 @@ static void normal_path(void)
              result, (unsigned long long)stop.event, (unsigned long long)stop.rip,
              (unsigned long long)entry);
     check("breakpoint-hit",
-          result == 0 && stop.event == TIGER_TRACE_EVENT_BREAKPOINT && stop.rip == entry,
+          result == 0 && stop.event == STOAT_TRACE_EVENT_BREAKPOINT && stop.rip == entry,
           result == 0 ? detail : strerror(-result));
-    if (result == 0 && stop.event == TIGER_TRACE_EVENT_BREAKPOINT) {
-        result = trace(TIGER_SYS_TRACE_GETREGS, pid, (long)&registers, sizeof registers, 0);
+    if (result == 0 && stop.event == STOAT_TRACE_EVENT_BREAKPOINT) {
+        result = trace(STOAT_SYS_TRACE_GETREGS, pid, (long)&registers, sizeof registers, 0);
         check("breakpoint-registers", result == 0 && registers.rip == entry, "RIP is not at the breakpoint");
         unsigned char bytes[16];
-        result = trace(TIGER_SYS_TRACE_READ_MEM, pid, (long)registers.rsp, (long)bytes, sizeof bytes);
+        result = trace(STOAT_SYS_TRACE_READ_MEM, pid, (long)registers.rsp, (long)bytes, sizeof bytes);
         check("target-memory-read", result == (int)sizeof bytes, "stack memory was not readable");
-        result = trace(TIGER_SYS_TRACE_BREAK, pid, (long)entry, TIGER_TRACE_BREAK_CLEAR, 0);
+        result = trace(STOAT_SYS_TRACE_BREAK, pid, (long)entry, STOAT_TRACE_BREAK_CLEAR, 0);
         check("breakpoint-clear", result == 0, strerror(-result));
     }
 
-    result = trace(TIGER_SYS_TRACE_STEP, pid, 0, 0, 0);
+    result = trace(STOAT_SYS_TRACE_STEP, pid, 0, 0, 0);
     check("step-request", result == 0, strerror(-result));
     uint64_t before_rip = stop.rip;
     result = wait_stop(pid, &stop);
-    check("step-completed", result == 0 && stop.event == TIGER_TRACE_EVENT_STEP && stop.rip != before_rip,
+    check("step-completed", result == 0 && stop.event == STOAT_TRACE_EVENT_STEP && stop.rip != before_rip,
           result == 0 ? "step did not advance RIP" : strerror(-result));
 
-    result = trace(TIGER_SYS_TRACE_CONTINUE, pid, 0, 0, 0);
+    result = trace(STOAT_SYS_TRACE_CONTINUE, pid, 0, 0, 0);
     check("continue-to-exit", result == 0, strerror(-result));
     result = wait_stop(pid, &stop);
     check("normal-exit-record",
-          result == 0 && stop.event == TIGER_TRACE_EVENT_EXIT && status_exit_code(stop.status) == 0,
+          result == 0 && stop.event == STOAT_TRACE_EVENT_EXIT && status_exit_code(stop.status) == 0,
           result == 0 ? "exit status was not 0" : strerror(-result));
 
     /* A stopped target is gone from the scheduler and its breakpoint bytes were
      * restored; a second continue must be refused, not read freed state. */
-    result = trace(TIGER_SYS_TRACE_CONTINUE, pid, 0, 0, 0);
+    result = trace(STOAT_SYS_TRACE_CONTINUE, pid, 0, 0, 0);
     check("dead-target-refused", result < 0, "continue on a dead target was accepted");
-    result = trace(TIGER_SYS_TRACE_BREAK, getpid(), (long)entry, TIGER_TRACE_BREAK_SET, 0);
+    result = trace(STOAT_SYS_TRACE_BREAK, getpid(), (long)entry, STOAT_TRACE_BREAK_SET, 0);
     check("unauthorized-trace-refused", result < 0, "the test traced an unrelated process");
 }
 
@@ -221,38 +221,38 @@ static void fault_path(void)
     if (pid < 0) {
         return;
     }
-    struct tiger_trace_stop stop;
+    struct stoat_trace_stop stop;
     int initial = wait_stop(pid, &stop);
-    check("crash-initial-stop", initial == 0 && stop.event == TIGER_TRACE_EVENT_INITIAL, "no initial record");
+    check("crash-initial-stop", initial == 0 && stop.event == STOAT_TRACE_EVENT_INITIAL, "no initial record");
     if (initial != 0) {
         return;
     }
-    int result = trace(TIGER_SYS_TRACE_CONTINUE, pid, 0, 0, 0);
+    int result = trace(STOAT_SYS_TRACE_CONTINUE, pid, 0, 0, 0);
     check("crash-continue", result == 0, strerror(-result));
     if (result != 0) {
         return;
     }
     result = wait_stop(pid, &stop);
     check("fault-stop",
-          result == 0 && stop.event == TIGER_TRACE_EVENT_FAULT && stop.vector == 14 && stop.signal == 11 && stop.fault_addr < 4096,
+          result == 0 && stop.event == STOAT_TRACE_EVENT_FAULT && stop.vector == 14 && stop.signal == 11 && stop.fault_addr < 4096,
           result == 0 ? "the null dereference did not produce a #PF stop" : strerror(-result));
     if (result == 0) {
-        struct tiger_trace_regs registers;
-        result = trace(TIGER_SYS_TRACE_GETREGS, pid, (long)&registers, sizeof registers, 0);
+        struct stoat_trace_regs registers;
+        result = trace(STOAT_SYS_TRACE_GETREGS, pid, (long)&registers, sizeof registers, 0);
         check("fault-registers", result == 0 && registers.rip == stop.rip && registers.vector == 14,
               "fault register record mismatch");
     }
-    result = trace(TIGER_SYS_TRACE_KILL, pid, 0, 0, 0);
+    result = trace(STOAT_SYS_TRACE_KILL, pid, 0, 0, 0);
     check("kill", result == 0, strerror(-result));
     result = wait_stop(pid, &stop);
-    check("kill-exit-record", result == 0 && stop.event == TIGER_TRACE_EVENT_EXIT && WIFSIGNALED((int)stop.status),
+    check("kill-exit-record", result == 0 && stop.event == STOAT_TRACE_EVENT_EXIT && WIFSIGNALED((int)stop.status),
           "the killed target did not report a signal exit");
 }
 
 static void ordinary_execution(void)
 {
     char *arguments[] = { (char *)TARGET, NULL };
-    pid_t pid = tiger_spawnv(TARGET, arguments, environ, NULL, NULL, 0);
+    pid_t pid = stoat_spawnv(TARGET, arguments, environ, NULL, NULL, 0);
     check("ordinary-spawn", pid > 0, strerror(errno));
     if (pid < 0) {
         return;

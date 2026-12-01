@@ -1,6 +1,6 @@
-// TigerOS nettest: a guest-side end-to-end check of ICMP, DNS and HTTP.
+// StoatOS nettest: a guest-side end-to-end check of ICMP, DNS and HTTP.
 // Everything here runs through the kernel's virtio-net driver and TCP/IP stack.
-// tiger-stack: 256
+// stoat-stack: 256
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netdb.h>
@@ -11,7 +11,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/time.h>
-#include <tiger/tiger.h>
+#include <stoat/stoat.h>
 #include <unistd.h>
 
 static int failures;
@@ -68,7 +68,7 @@ static int test_ping(void)
     unsigned short sum = checksum(packet, 32);
     packet[2] = (unsigned char)(sum >> 8);
     packet[3] = (unsigned char)sum;
-    uint64_t started = tiger_monotonic_us();
+    uint64_t started = stoat_monotonic_us();
     ssize_t sent = sendto(fd, packet, sizeof packet, 0, (struct sockaddr *)&destination, sizeof destination);
     unsigned char reply[128];
     struct {
@@ -81,7 +81,7 @@ static int test_ping(void)
      * 16-byte write would damage the canary behind it. */
     socklen_t from_length = 8;
     ssize_t received = sent > 0 ? recvfrom(fd, reply, sizeof reply, 0, (struct sockaddr *)&probe.from, &from_length) : -1;
-    uint64_t elapsed = tiger_monotonic_us() - started;
+    uint64_t elapsed = stoat_monotonic_us() - started;
     int guard_intact = 1;
     for (size_t i = 0; i < sizeof probe.guard; i++) {
         if (probe.guard[i] != 0xa5) {
@@ -133,7 +133,7 @@ static void test_recvfrom2_readonly_record(void)
     packet[3] = (unsigned char)sum;
     ssize_t sent = sendto(fd, packet, sizeof packet, 0, (struct sockaddr *)&destination, sizeof destination);
 
-    struct tiger_recvfrom2 *record = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    struct stoat_recvfrom2 *record = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (record == MAP_FAILED) {
         result("recvfrom2-record-fault", 0, "record mapping failed");
         close(fd);
@@ -149,7 +149,7 @@ static void test_recvfrom2_readonly_record(void)
     }
     unsigned char reply[128];
     long status = sent > 0
-        ? tiger_syscall(TIGER_SYS_RECVFROM2, fd, (long)reply, sizeof reply, (long)record)
+        ? stoat_syscall(STOAT_SYS_RECVFROM2, fd, (long)reply, sizeof reply, (long)record)
         : -1;
     int rejected = status == -EFAULT;
     int untouched = record->length == 0;
@@ -212,7 +212,7 @@ static void test_raw_recvfrom_rejects_address(void)
     memset(probe.guard, 0xa5, sizeof probe.guard);
     /* The old ABI cannot know the address capacity. A non-null address must be
      * refused rather than writing 16 bytes into an unknown-sized object. */
-    long status = tiger_syscall(TIGER_SYS_RECVFROM, fd, (long)probe.buffer, sizeof probe.buffer, (long)probe.address);
+    long status = stoat_syscall(STOAT_SYS_RECVFROM, fd, (long)probe.buffer, sizeof probe.buffer, (long)probe.address);
     int ok = status == -EINVAL;
     for (size_t i = 0; i < sizeof probe.guard; i++) {
         if (probe.guard[i] != 0xa5) {
@@ -283,7 +283,7 @@ static int test_http(void)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout);
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout);
         if (connect(fd, (struct sockaddr *)&destination, sizeof destination) == 0) {
-            const char *request = "GET / HTTP/1.1\r\nHost: 10.0.2.2:8080\r\nUser-Agent: TigerOS/0.8\r\nConnection: close\r\n\r\n";
+            const char *request = "GET / HTTP/1.1\r\nHost: 10.0.2.2:8080\r\nUser-Agent: StoatOS/0.8\r\nConnection: close\r\n\r\n";
             if (send_all(fd, request, strlen(request)) >= 0) {
                 char response[4096];
                 size_t received = 0;
@@ -300,7 +300,7 @@ static int test_http(void)
                     const char *space = strchr(response, ' ');
                     status = space ? atoi(space + 1) : 0;
                 }
-                int body_ok = strstr(response, "TigerOS network test") != NULL;
+                int body_ok = strstr(response, "StoatOS network test") != NULL;
                 char detail[128];
                 snprintf(detail, sizeof detail, "status=%d bytes=%zu body=%s attempt=%d", status, received,
                          body_ok ? "ok" : "missing", attempt);
@@ -329,7 +329,7 @@ int main(void)
     /* DHCP completes after the desktop loop starts polling the NIC. Give it a
      * bounded window while sleeping, which lets the idle task run the stack. */
     for (int attempt = 0; attempt < 100; attempt++) {
-        length = tiger_syscall(TIGER_SYS_NET_INFO, (long)text, (long)(sizeof text - 1), 0, 0);
+        length = stoat_syscall(STOAT_SYS_NET_INFO, (long)text, (long)(sizeof text - 1), 0, 0);
         if (length > 0) {
             text[length] = 0;
             if (strstr(text, "state=connected")) {
@@ -338,7 +338,7 @@ int main(void)
         }
         usleep(100000);
     }
-    length = tiger_syscall(TIGER_SYS_NET_INFO, (long)text, (long)(sizeof text - 1), 0, 0);
+    length = stoat_syscall(STOAT_SYS_NET_INFO, (long)text, (long)(sizeof text - 1), 0, 0);
     if (length > 0) {
         text[length] = 0;
         printf("nettest: interface %s", text);

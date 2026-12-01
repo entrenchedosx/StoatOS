@@ -7,7 +7,7 @@
  * browser process model needs: process creation, image replacement, descriptor
  * inheritance and two-way IPC, with the parent reaping the child.
  */
-// tiger-stack: 96
+// stoat-stack: 96
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>

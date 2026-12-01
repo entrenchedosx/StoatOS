@@ -9,10 +9,10 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use tiger_util::assoc;
-use tiger_util::datetime::WEEKDAY_NAMES;
-use tiger_util::human;
-use tiger_vfs::{NodeKind, VfsError, path};
+use stoat_util::assoc;
+use stoat_util::datetime::WEEKDAY_NAMES;
+use stoat_util::human;
+use stoat_vfs::{NodeKind, VfsError, path};
 
 use super::pkg as pkgs;
 use super::{Line, Span};
@@ -36,7 +36,7 @@ impl Out {
     }
 
     pub fn dim(&mut self, text: impl Into<String>) {
-        self.lines.push(Line::plain(text, palette::TEXT_DIM));
+        self.lines.push(Line::plain(text, palette::TERM_DIM));
     }
 
     pub fn error(&mut self, text: impl Into<String>) {
@@ -95,7 +95,7 @@ const COMMANDS: &[Command] = &[
     Command { name: "apps", usage: "apps", help: "list installed applications", run: cmd_apps },
     Command {
         name: "install",
-        usage: "install <name|file.tapp> [--version <v>] [--update] | install help",
+        usage: "install <name|file.sapp> [--version <v>] [--update] | install help",
         help: "install an application by package name or from a file",
         run: cmd_install,
     },
@@ -151,7 +151,7 @@ const COMMANDS: &[Command] = &[
     Command { name: "mounts", usage: "mounts", help: "list mounted file systems", run: cmd_mounts },
     Command { name: "df", usage: "df [path]", help: "storage capacity, usage and persistence", run: cmd_df },
     Command { name: "sync", usage: "sync", help: "flush filesystem and device buffers", run: cmd_sync },
-    Command { name: "ver", usage: "ver", help: "TigerOS version and build", run: cmd_ver },
+    Command { name: "ver", usage: "ver", help: "StoatOS version and build", run: cmd_ver },
     Command { name: "image", usage: "image file", help: "open a PNG or BMP picture in the Image Viewer", run: cmd_image },
     Command { name: "open", usage: "open app [file]", help: "open an app, such as files, notes or settings", run: cmd_open },
     Command { name: "ps", usage: "ps", help: "show scheduler tasks, process state and CPU slices", run: cmd_ps },
@@ -174,7 +174,7 @@ pub fn is_builtin(name: &str) -> bool {
 }
 
 /// Directories searched, in order, for a program given by bare name.
-pub const PROGRAM_DIRS: [&str; 2] = ["/bin", "/home/tiger/bin"];
+pub const PROGRAM_DIRS: [&str; 2] = ["/bin", "/home/stoat/bin"];
 
 /// Whether `path` is a regular file that starts with the ELF magic number. The
 /// Terminal never tries to run anything else: a text file or C source is not a
@@ -193,15 +193,15 @@ fn is_elf(path: &str) -> bool {
 
 /// The command-line programs of installed apps: (the name to type, the
 /// executable). An app is reachable by its executable's own name (`cc` for
-/// TigerDev, `ent` for ENT) and by its id when that differs. Desktop apps
-/// (`tiger-*`) are opened from the launcher, not typed.
+/// StoatDev, `ent` for ENT) and by its id when that differs. Desktop apps
+/// (`stoat-*`) are opened from the launcher, not typed.
 fn installed_app_programs() -> Vec<(String, String)> {
-    let (apps, _) = fs::with(|v| tiger_pkg::list(v));
+    let (apps, _) = fs::with(|v| stoat_pkg::list(v));
     let mut programs = Vec::new();
     for app in apps {
         let path = app.exec_path();
         let stem = path.rsplit('/').next().unwrap_or("").trim_end_matches(".elf").to_string();
-        if stem.is_empty() || stem.starts_with("tiger-") {
+        if stem.is_empty() || stem.starts_with("stoat-") {
             continue;
         }
         let id = app.manifest.id.clone();
@@ -233,7 +233,7 @@ fn program_candidates(cwd: &str, name: &str) -> Vec<String> {
 
 /// The executable a command name refers to: a path (with or without `.elf`),
 /// a file in the working directory, or a program installed in `/bin` or
-/// `/home/tiger/bin` (also under its `c-` prefix, which marks programs built
+/// `/home/stoat/bin` (also under its `c-` prefix, which marks programs built
 /// from C). Only real ELF executables qualify.
 pub fn program_path(cwd: &str, name: &str) -> Option<String> {
     program_candidates(cwd, name).into_iter().find(|candidate| is_elf(candidate))
@@ -244,7 +244,7 @@ fn is_regular_file(path: &str) -> bool {
 }
 
 /// Candidate paths for a Windows PE the user asked to launch explicitly. A
-/// `.exe` file is routed to TigerWin even when its header is malformed, so the
+/// `.exe` file is routed to StoatWin even when its header is malformed, so the
 /// runtime can print the precise diagnostic instead of the Terminal claiming
 /// the file is not a program at all.
 fn windows_candidates(cwd: &str, name: &str) -> Vec<String> {
@@ -299,7 +299,7 @@ pub fn installed_programs() -> Vec<String> {
                 }
                 let name = entry.name.strip_suffix(".elf").unwrap_or(&entry.name);
                 // The desktop's own applications are launched with `open`.
-                if name.starts_with("tiger-") {
+                if name.starts_with("stoat-") {
                     continue;
                 }
                 let short = name.strip_prefix("c-").unwrap_or(name);
@@ -325,7 +325,7 @@ pub fn installed_programs() -> Vec<String> {
 /// for standard input.
 pub struct ExternalPlan {
     pub builtin_first: Option<Vec<String>>,
-    pub stages: Vec<tiger_util::exec::Stage>,
+    pub stages: Vec<stoat_util::exec::Stage>,
     pub input: Option<String>,
 }
 
@@ -333,7 +333,7 @@ pub struct ExternalPlan {
 /// ordinary builtin command (or an unknown name, which the builtin dispatcher
 /// reports). A pipeline or `<` always runs programs; its first stage may be a
 /// builtin whose output becomes the pipeline's input.
-pub fn external_plan(command: &tiger_util::cmdline::Command, cwd: &str) -> Option<Result<ExternalPlan, String>> {
+pub fn external_plan(command: &stoat_util::cmdline::Command, cwd: &str) -> Option<Result<ExternalPlan, String>> {
     let first = command.args.first()?;
     let piped = !command.pipe.is_empty() || command.input.is_some();
     let first_program = program_path(cwd, first);
@@ -354,16 +354,16 @@ pub fn external_plan(command: &tiger_util::cmdline::Command, cwd: &str) -> Optio
         }
         // Explicitly naming a .exe is an execution request. The file is never
         // run merely because it was downloaded or opened by another program.
-        let Some(runtime) = program_path("/", "tigerwin") else {
-            return Some(Err("TigerWin runtime /bin/tigerwin.elf is not installed".to_string()));
+        let Some(runtime) = program_path("/", "stoatwin") else {
+            return Some(Err("StoatWin runtime /bin/stoatwin.elf is not installed".to_string()));
         };
         let mut args = Vec::with_capacity(command.args.len() + 1);
-        args.push(String::from("tigerwin"));
+        args.push(String::from("stoatwin"));
         args.push(pe);
         args.extend(command.args[1..].iter().cloned());
         return Some(Ok(ExternalPlan {
             builtin_first: None,
-            stages: alloc::vec![tiger_util::exec::Stage { path: runtime, args }],
+            stages: alloc::vec![stoat_util::exec::Stage { path: runtime, args }],
             input: None,
         }));
     }
@@ -373,7 +373,7 @@ pub fn external_plan(command: &tiger_util::cmdline::Command, cwd: &str) -> Optio
     all.extend(command.pipe.iter());
     for (index, args) in all.iter().enumerate() {
         match program_path(cwd, &args[0]) {
-            Some(path) => stages.push(tiger_util::exec::Stage { path, args: (*args).clone() }),
+            Some(path) => stages.push(stoat_util::exec::Stage { path, args: (*args).clone() }),
             None if index == 0 && is_builtin(&args[0]) && !command.pipe.is_empty() => builtin_first = Some((*args).clone()),
             None => return Some(Err(not_a_program(cwd, &args[0]).unwrap_or_else(|| format!("{}: command not found", args[0])))),
         }
@@ -528,7 +528,7 @@ fn cmd_about(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
     let label = |k: &str, v: String, out: &mut Out| {
         out.spans(alloc::vec![Span::new(format!("  {k:<13}"), palette::TERM_DIR), Span::new(v, palette::TERM_TEXT)]);
     };
-    out.spans(alloc::vec![Span::new("TigerOS ", palette::TERM_OK), Span::new(sysinfo::Build::VERSION, palette::TERM_TEXT)]);
+    out.spans(alloc::vec![Span::new("StoatOS ", palette::TERM_OK), Span::new(sysinfo::Build::VERSION, palette::TERM_TEXT)]);
     label("Kernel", sysinfo::version_line(), out);
     let cpu_text = sysinfo::cpuinfo_text();
     let cpu = cpu_text.lines().find_map(|line| line.strip_prefix("Model name:")).unwrap_or("unavailable").trim();
@@ -537,7 +537,7 @@ fn cmd_about(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
     let memory = mem_text.lines().find_map(|line| line.strip_prefix("Usable RAM:")).unwrap_or("unavailable").trim();
     label("Usable RAM", String::from(memory), out);
     label("Uptime", human::duration(time::uptime_ms() / 1000), out);
-    label("Programs", String::from("isolated ring-3 ELF processes; graphical applications use TigerUI IPC"), out);
+    label("Programs", String::from("isolated ring-3 ELF processes; graphical applications use StoatUI IPC"), out);
     label("Storage", fs::storage_description(), out);
     Flow::Continue
 }
@@ -605,7 +605,7 @@ fn cmd_ver(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
 fn cmd_date(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
     match time::wall_clock() {
         Some(t) => {
-            let month = tiger_util::datetime::MONTH_NAMES[usize::from(t.month - 1)];
+            let month = stoat_util::datetime::MONTH_NAMES[usize::from(t.month - 1)];
             out.line(format!(
                 "{} {} {:>2} {:02}:{:02}:{:02} UTC {}",
                 WEEKDAY_NAMES[usize::from(t.weekday())],
@@ -786,7 +786,7 @@ fn cmd_open(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
 /// through the ordinary user VFS; the Terminal never decodes or copies pixels.
 fn cmd_image(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
     let Some(target) = args.first() else {
-        out.error("usage: image file  (for example: image /home/tiger/pictures/photo.png)");
+        out.error("usage: image file  (for example: image /home/stoat/pictures/photo.png)");
         return Flow::Continue;
     };
     let full = match resolve(shell.cwd, target) {
@@ -821,14 +821,14 @@ fn cmd_image(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
 /* ------------------------------------------------------ installed applications */
 
 fn system_abi() -> (u32, u32) {
-    (tiger_protocol::abi::ABI_MAJOR, tiger_protocol::abi::ABI_MINOR)
+    (stoat_protocol::abi::ABI_MAJOR, stoat_protocol::abi::ABI_MINOR)
 }
 
 fn cmd_apps(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
-    let (apps, broken) = fs::with(|v| tiger_pkg::list(v));
+    let (apps, broken) = fs::with(|v| stoat_pkg::list(v));
     crate::log::info!("terminal", "apps: {} installed, {} incomplete", apps.len(), broken.len());
     if apps.is_empty() && broken.is_empty() {
-        out.line("no applications are installed (install one with: install file.tapp)");
+        out.line("no applications are installed (install one with: install file.sapp)");
     }
     for app in &apps {
         crate::log::info!("terminal", "apps: {} {}", app.manifest.id, app.manifest.version);
@@ -867,7 +867,7 @@ fn cmd_install(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
         index += 1;
     }
     let Some(target) = targets.first().copied() else {
-        out.error("usage: install <name|file.tapp> [--version <v>] [--update]");
+        out.error("usage: install <name|file.sapp> [--version <v>] [--update]");
         out.dim("list every package you can install with: install help");
         return Flow::Continue;
     };
@@ -880,8 +880,8 @@ fn cmd_install(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
         out.error(format!("{target} {version} is already installed; `install {target} --update` reinstalls or upgrades it"));
         return Flow::Continue;
     }
-    // A path, or a .tapp named in the working directory, installs that file.
-    if target.contains('/') || target.ends_with(".tapp") {
+    // A path, or a .sapp named in the working directory, installs that file.
+    if target.contains('/') || stoat_util::assoc::is_package_name(target) {
         let full = match resolve(shell.cwd, target) {
             Ok(full) => full,
             Err(error) => {
@@ -916,7 +916,7 @@ fn select(name: &str, version: Option<&str>) -> Result<pkgs::Available, String> 
         return Err(format!("there is no package called {name:?}{hint}"));
     }
     if let Some(text) = version {
-        let wanted = tiger_pkg::Version::parse(text).ok_or_else(|| format!("{text:?} is not a version number, such as 1.0.0"))?;
+        let wanted = stoat_pkg::Version::parse(text).ok_or_else(|| format!("{text:?} is not a version number, such as 1.0.0"))?;
         matches.retain(|item| item.version == wanted);
         if matches.is_empty() {
             return Err(format!("{name} {wanted} is not available; `info {name}` shows what is"));
@@ -973,10 +973,10 @@ fn install_package(package: &pkgs::Available, update: bool, out: &mut Out) -> bo
     install_file(&path, update || previous.is_some(), out)
 }
 
-/// Parses, verifies and installs one `.tapp`. Returns whether it installed.
+/// Parses, verifies and installs one `.sapp`. Returns whether it installed.
 fn install_file(full: &str, update: bool, out: &mut Out) -> bool {
     match fs::with(|v| v.metadata(full)) {
-        Ok(meta) if meta.size <= tiger_pkg::MAX_PACKAGE_BYTES as u64 => {}
+        Ok(meta) if meta.size <= stoat_pkg::MAX_PACKAGE_BYTES as u64 => {}
         Ok(_) => {
             out.error("install: that file is larger than any application package this system accepts");
             return false;
@@ -993,7 +993,7 @@ fn install_file(full: &str, update: bool, out: &mut Out) -> bool {
             return false;
         }
     };
-    let package = match tiger_pkg::parse(&bytes, system_abi()) {
+    let package = match stoat_pkg::parse(&bytes, system_abi()) {
         Ok(package) => package,
         Err(error) => {
             out.error(format!("install: {error}"));
@@ -1013,9 +1013,9 @@ fn install_file(full: &str, update: bool, out: &mut Out) -> bool {
     if !m.depends.is_empty() {
         out.line(format!("needs: {}", m.depends.join(", ")));
     }
-    let replace = if update { tiger_pkg::Replace::Always } else { tiger_pkg::Replace::Newer };
+    let replace = if update { stoat_pkg::Replace::Always } else { stoat_pkg::Replace::Newer };
     let nonce = time::uptime_ms();
-    match fs::with(|v| tiger_pkg::install(v, &package, replace, nonce, &trust)) {
+    match fs::with(|v| stoat_pkg::install(v, &package, replace, nonce, &trust)) {
         Ok(report) => {
             crate::log::info!(
                 "installer",
@@ -1161,7 +1161,7 @@ fn cmd_list(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
         }
         return Flow::Continue;
     }
-    let (apps, broken) = fs::with(|v| tiger_pkg::list(v));
+    let (apps, broken) = fs::with(|v| stoat_pkg::list(v));
     if apps.is_empty() && broken.is_empty() {
         out.line("no applications are installed (install one with: install <name>)");
     }
@@ -1244,7 +1244,7 @@ fn cmd_pkg(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
                 let Some(path) = item.path else { continue };
                 let verified = fs::with(|v| v.read_file(&path))
                     .ok()
-                    .is_some_and(|bytes| tiger_pkg::parse(&bytes, system_abi()).is_ok_and(|package| package.publisher(&trust).is_ok()));
+                    .is_some_and(|bytes| stoat_pkg::parse(&bytes, system_abi()).is_ok_and(|package| package.publisher(&trust).is_ok()));
                 if verified {
                     checked += 1;
                 } else {
@@ -1252,7 +1252,7 @@ fn cmd_pkg(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
                     out.error(format!("{path}: signature or contents do not verify"));
                 }
             }
-            let (apps, broken) = fs::with(|v| tiger_pkg::list(v));
+            let (apps, broken) = fs::with(|v| stoat_pkg::list(v));
             crate::log::info!("terminal", "pkg verify: {checked} verified, {refused} refused, {} installed", apps.len());
             out.ok(format!(
                 "{} package file(s) verified, {} refused; {} application(s) installed, {} incomplete",
@@ -1288,7 +1288,7 @@ fn cmd_uninstall(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
     };
     let purge = flags.contains(&"purge");
     let nonce = time::uptime_ms();
-    match fs::with(|v| tiger_pkg::uninstall(v, id, purge, nonce)) {
+    match fs::with(|v| stoat_pkg::uninstall(v, id, purge, nonce)) {
         Ok(report) => {
             crate::log::info!("installer", "uninstalled {} data_kept={}", report.id, report.data_kept);
             out.ok(format!(
@@ -1310,7 +1310,7 @@ fn cmd_launch(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
         out.error("usage: launch id");
         return Flow::Continue;
     };
-    let Some(app) = fs::with(|v| tiger_pkg::load(v, id)) else {
+    let Some(app) = fs::with(|v| stoat_pkg::load(v, id)) else {
         out.error(format!("launch: {id} is not installed (see: apps)"));
         return Flow::Continue;
     };
@@ -1359,7 +1359,7 @@ fn cmd_pwd(_: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
 }
 
 fn cmd_cd(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
-    let target = args.first().map_or("/home/tiger", String::as_str);
+    let target = args.first().map_or("/home/stoat", String::as_str);
     match resolve(shell.cwd, target) {
         Ok(full) => {
             if fs::with(|v| v.is_dir(&full)) {
@@ -1408,7 +1408,7 @@ fn cmd_ls(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
                                     "{kind}  {:>9}  ",
                                     if e.kind == NodeKind::Directory { String::from("-") } else { e.size.to_string() }
                                 ),
-                                palette::TEXT_DIM
+                                palette::TERM_DIM
                             ),
                             Span::new(e.name.clone(), color),
                         ]);
@@ -1693,7 +1693,7 @@ fn cmd_hexdump(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
                     .collect();
                 let ascii: String = chunk.iter().map(|&b| if (0x20..0x7F).contains(&b) { b as char } else { '.' }).collect();
                 out.spans(alloc::vec![
-                    Span::new(format!("{:08x}  ", row * 16), palette::TEXT_DIM),
+                    Span::new(format!("{:08x}  ", row * 16), palette::TERM_DIM),
                     Span::new(hex, palette::TERM_TEXT),
                     Span::new(format!(" |{ascii}|"), palette::TERM_DIR),
                 ]);

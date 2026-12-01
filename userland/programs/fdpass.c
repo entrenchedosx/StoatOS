@@ -7,7 +7,7 @@
  * check: closing a socket that still holds unread descriptors in its queue must
  * release them instead of keeping the references forever.
  */
-// tiger-stack: 128
+// stoat-stack: 128
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -19,7 +19,7 @@
 #include <unistd.h>
 #include "check.h"
 
-#define FILE_PATH "/home/tiger/fdpass.txt"
+#define FILE_PATH "/home/stoat/fdpass.txt"
 #define MAX_PASSED 4
 
 /* Receives one message and up to MAX_PASSED descriptors. Returns the byte count

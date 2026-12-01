@@ -2,9 +2,9 @@
 #include "internal.h"
 #include <errno.h>
 #include <sys/random.h>
-#include <tiger/syscall.h>
+#include <stoat/syscall.h>
 
-#define SYS(n, a, b, c, d) tiger_syscall((n), (long)(a), (long)(b), (long)(c), (long)(d))
+#define SYS(n, a, b, c, d) stoat_syscall((n), (long)(a), (long)(b), (long)(c), (long)(d))
 
 ssize_t getrandom(void *buffer, size_t length, unsigned int flags)
 {
@@ -16,7 +16,7 @@ ssize_t getrandom(void *buffer, size_t length, unsigned int flags)
     size_t done = 0;
     while (done < length) {
         size_t chunk = length - done > 256 ? 256 : length - done;
-        long n = __tiger_result(SYS(TIGER_SYS_GETRANDOM, out + done, chunk, 0, 0));
+        long n = __stoat_result(SYS(STOAT_SYS_GETRANDOM, out + done, chunk, 0, 0));
         if (n < 0) {
             return done ? (ssize_t)done : -1;
         }

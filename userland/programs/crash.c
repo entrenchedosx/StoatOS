@@ -1,6 +1,6 @@
 /* Dies in a chosen way. The kernel must contain the fault, report the status
  * 128 plus the CPU exception vector, and keep running everything else. */
-// tiger-stack: 64
+// stoat-stack: 64
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

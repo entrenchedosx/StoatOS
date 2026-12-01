@@ -9,13 +9,13 @@ extern crate alloc;
 use alloc::format;
 use alloc::vec::Vec;
 
-use tiger_gfx::font::Align;
-use tiger_gfx::geom::{Point, Rect};
-use tiger_rt as rt;
-use tiger_ui::input::{Button, Key, PointerKind};
-use tiger_ui::ui::theme::{Fonts, Theme, palette};
-use tiger_ui::ui::widgets::{self, ButtonKind, Interaction};
-use tiger_ui::{UiEvent, Window};
+use stoat_gfx::font::Align;
+use stoat_gfx::geom::{Point, Rect};
+use stoat_rt as rt;
+use stoat_ui::input::{Button, Key, PointerKind};
+use stoat_ui::ui::theme::{Fonts, Theme, palette};
+use stoat_ui::ui::widgets::{self, ButtonKind, Interaction};
+use stoat_ui::{UiEvent, Window};
 use {{crate}}_logic::{MAX_WINDOWS, Panels};
 
 rt::entry!(main);
@@ -63,7 +63,7 @@ fn paint(open: &mut Open, panels: &Panels, theme: &Theme) {
 
 fn main() -> ! {
     if rt::version() != Ok(rt::ABI_VERSION) {
-        rt::print("{{name}}: unsupported TigerOS interface version\n");
+        rt::print("{{name}}: unsupported StoatOS interface version\n");
         rt::exit(1);
     }
     let theme = Theme::default();

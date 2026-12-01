@@ -18,17 +18,17 @@ use crate::scenario02::{app_identity, focus, latest_window, task_point};
 use crate::smoke::{Guest, Report, Screenshot};
 use crate::util::{self, Result};
 
-const HOME: &str = "/home/tiger";
+const HOME: &str = "/home/stoat";
 const WAIT: Duration = Duration::from_secs(25);
-const NOTE: &str = "/home/tiger/ux-notes.txt";
+const NOTE: &str = "/home/stoat/ux-notes.txt";
 const NOTE_TEXT: &str = "alpha beta\ngamma delta\nalpha beta\n";
-const FIXTURES: &str = "/home/tiger/Documents/arc-fixtures";
-const EXTRACTED: &str = "/home/tiger/Documents/arc-fixtures/extracted";
-const ROUNDTRIP: &str = "/home/tiger/Documents/arc-fixtures/extracted/roundtrip.zip";
-const PICTURES: &str = "/home/tiger/Documents/pictures";
-const PDFS: &str = "/home/tiger/Documents/pdfs";
-const EDITED: &[u8] = b"hello from Tiger Archive\nedited";
-const SHEET: &str = "/home/tiger/sheet-budget.csv";
+const FIXTURES: &str = "/home/stoat/Documents/arc-fixtures";
+const EXTRACTED: &str = "/home/stoat/Documents/arc-fixtures/extracted";
+const ROUNDTRIP: &str = "/home/stoat/Documents/arc-fixtures/extracted/roundtrip.zip";
+const PICTURES: &str = "/home/stoat/Documents/pictures";
+const PDFS: &str = "/home/stoat/Documents/pdfs";
+const EDITED: &[u8] = b"hello from Stoat Archive\nedited";
+const SHEET: &str = "/home/stoat/sheet-budget.csv";
 const SHEET_CSV: &str = "Item,Qty,Price,Total\nApples,8,3,24\nPears,4,5,20\n,,,#DIV/0!,#REF!,#VALUE!,#CIRC!,#CIRC!,#ERROR!\n";
 
 /// Row centre in Files' list. The geometry is the same one `scenario03` uses:
@@ -269,7 +269,7 @@ fn region_mismatch(a: &Screenshot, b: &Screenshot, rect: (i32, i32, i32, i32), t
 /// race ahead of the recalculation it is meant to observe.
 fn sheet_input(d: &mut Driver<'_>, window: u32, row: usize, col: usize, text: &str, label: &str, expected: Option<&str>) -> Result<()> {
     let log = d.guest.log();
-    let state = latest_sheet_state(&log).ok_or_else(|| format!("TigerSheet state missing before {label}"))?;
+    let state = latest_sheet_state(&log).ok_or_else(|| format!("StoatSheet state missing before {label}"))?;
     let point = sheet_cell_point(d, window, &state, row, col)?;
     d.click_at(point)?;
     std::thread::sleep(Duration::from_millis(180));
@@ -293,7 +293,7 @@ fn sheet_input(d: &mut Driver<'_>, window: u32, row: usize, col: usize, text: &s
 
 fn sheet_select(d: &mut Driver<'_>, window: u32, row: usize, col: usize) -> Result<()> {
     let log = d.guest.log();
-    let state = latest_sheet_state(&log).ok_or("TigerSheet state missing")?;
+    let state = latest_sheet_state(&log).ok_or("StoatSheet state missing")?;
     let point = sheet_cell_point(d, window, &state, row, col)?;
     d.click_at(point)?;
     std::thread::sleep(Duration::from_millis(250));
@@ -402,15 +402,15 @@ fn extract_archive(d: &mut Driver<'_>, destination: &str) -> Result<()> {
 /// overwrite and corruption failures without a test-only code path in the OS.
 pub fn fixture_resources() -> Result<Vec<(String, Vec<u8>)>> {
     let mut resources = Vec::new();
-    let mut builder = tiger_vfs::zip::Builder::new();
+    let mut builder = stoat_vfs::zip::Builder::new();
     builder.add_dir("notes").map_err(|e| e.detail())?;
-    builder.add_file("notes/hello.txt", b"hello from Tiger Archive\n").map_err(|e| e.detail())?;
+    builder.add_file("notes/hello.txt", b"hello from Stoat Archive\n").map_err(|e| e.detail())?;
     builder.add_file("notes/second.txt", b"second file\n").map_err(|e| e.detail())?;
     let long = "abcdefghij".repeat(512);
     builder.add_file("long.txt", long.as_bytes()).map_err(|e| e.detail())?;
     let good = builder.finish().map_err(|e| e.detail())?;
 
-    let mut overwrite = tiger_vfs::zip::Builder::new();
+    let mut overwrite = stoat_vfs::zip::Builder::new();
     overwrite.add_file("notes/hello.txt", b"replacement must not win\n").map_err(|e| e.detail())?;
     let overwrite = overwrite.finish().map_err(|e| e.detail())?;
 
@@ -461,19 +461,19 @@ pub fn fixture_resources() -> Result<Vec<(String, Vec<u8>)>> {
     // A real baseline JPEG produced by an ordinary encoder. Its four 16x12
     // quadrants are red, green, blue and white, so host tests and the QEMU
     // workflow can assert actual decoded pixels rather than a placeholder.
-    resources.push((format!("{PICTURES}/photo.jpg"), include_bytes!("../../crates/tiger-client-apps/testdata/photo.jpg").to_vec()));
+    resources.push((format!("{PICTURES}/photo.jpg"), include_bytes!("../../crates/stoat-client-apps/testdata/photo.jpg").to_vec()));
     resources.push((format!("{PICTURES}/unsupported.jpg"), b"not a supported image".to_vec()));
 
     // PDF Reader fixtures. These are ordinary user documents in a Documents
-    // subfolder. tiger.pdf has two rendered pages with a red block, a blue
+    // subfolder. stoat.pdf has two rendered pages with a red block, a blue
     // triangle and an embedded JPEG; the other files exercise honest failure
     // and unsupported-content reporting.
-    resources.push((format!("{PDFS}/tiger.pdf"), include_bytes!("../../crates/tiger-client-apps/testdata/tiger.pdf").to_vec()));
-    resources.push((format!("{PDFS}/malformed.pdf"), include_bytes!("../../crates/tiger-client-apps/testdata/malformed.pdf").to_vec()));
-    resources.push((format!("{PDFS}/encrypted.pdf"), include_bytes!("../../crates/tiger-client-apps/testdata/encrypted.pdf").to_vec()));
-    resources.push((format!("{PDFS}/unsupported-font.pdf"), include_bytes!("../../crates/tiger-client-apps/testdata/unsupported-font.pdf").to_vec()));
+    resources.push((format!("{PDFS}/stoat.pdf"), include_bytes!("../../crates/stoat-client-apps/testdata/stoat.pdf").to_vec()));
+    resources.push((format!("{PDFS}/malformed.pdf"), include_bytes!("../../crates/stoat-client-apps/testdata/malformed.pdf").to_vec()));
+    resources.push((format!("{PDFS}/encrypted.pdf"), include_bytes!("../../crates/stoat-client-apps/testdata/encrypted.pdf").to_vec()));
+    resources.push((format!("{PDFS}/unsupported-font.pdf"), include_bytes!("../../crates/stoat-client-apps/testdata/unsupported-font.pdf").to_vec()));
 
-    // TigerSheet overwrite-cancel fixture. The workflow chooses this existing
+    // StoatSheet overwrite-cancel fixture. The workflow chooses this existing
     // name, confirms the overwrite warning and then cancels; these bytes must
     // survive untouched so a declined save can never truncate a document.
     resources.push((format!("{HOME}/sheet-keep.csv"), b"keep,42\n".to_vec()));
@@ -726,21 +726,21 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
         t,
         "c-hello",
         "D1 the Terminal runs a C program by command name",
-        "terminal: output: Hello from C on TigerOS! argc=1",
+        "terminal: output: Hello from C on StoatOS! argc=1",
     )?;
     run_in_terminal(
         &mut d,
         t,
         "hello",
         "D2 a program also runs without its c- prefix",
-        "terminal: output: Hello from C on TigerOS! argc=1",
+        "terminal: output: Hello from C on StoatOS! argc=1",
     )?;
     run_in_terminal(
         &mut d,
         t,
         "/bin/c-hello.elf",
         "D3 a program runs by absolute path",
-        "terminal: output: Hello from C on TigerOS! argc=1",
+        "terminal: output: Hello from C on StoatOS! argc=1",
     )?;
     run_in_terminal(&mut d, t, "c-args one 'two words'", "D4 arguments with quoting reach the program", "terminal: output: argc=3")?;
     run_in_terminal(&mut d, t, "export UX=ux-env-value", "D5 export sets a variable", "terminal: exec: export UX=ux-env-value")?;
@@ -762,13 +762,13 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
         "terminal: exec: echo $? > /tmp/ux-status.txt",
     )?;
     run_in_terminal(&mut d, t, "c-cat /tmp/ux-status.txt", "D7 the status 7 was written", "terminal: output: 7")?;
-    run_in_terminal(&mut d, t, "c-hello > /home/tiger/ux-hello.txt", "D8 program output redirects to a file", "terminal: redirected")?;
+    run_in_terminal(&mut d, t, "c-hello > /home/stoat/ux-hello.txt", "D8 program output redirects to a file", "terminal: redirected")?;
     run_in_terminal(
         &mut d,
         t,
-        "c-cat /home/tiger/ux-hello.txt",
+        "c-cat /home/stoat/ux-hello.txt",
         "D8 the redirected file reads back",
-        "terminal: output: Hello from C on TigerOS! argc=1 argv0=",
+        "terminal: output: Hello from C on StoatOS! argc=1 argv0=",
     )?;
     run_in_terminal(
         &mut d,
@@ -796,7 +796,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     );
     d.qmp.send_key(&["ctrl", "d"], 40)?;
     d.expect("D10 Ctrl+D closes the program's input", mark, "terminal: Ctrl+D closes the program's input");
-    d.expect("D10 the program answered with the name it read from the keyboard", mark, "terminal: output: Hello, Ada! Welcome to TigerOS.");
+    d.expect("D10 the program answered with the name it read from the keyboard", mark, "terminal: output: Hello, Ada! Welcome to StoatOS.");
     d.expect("D10 the program ended normally at end of input", mark, "terminal: ran 1 program(s): exit status 0");
     // Ctrl+C ends a program that is waiting for input.
     let mark = d.mark();
@@ -860,7 +860,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.qmp.send_key(&["tab"], 40)?;
     d.qmp.send_key(&["ret"], 40)?;
     d.expect("D14 Tab completes `c-hel` to the installed program c-hello", mark, "terminal: exec: c-hello");
-    d.expect("D14 and the completed command runs", mark, "terminal: output: Hello from C on TigerOS! argc=1");
+    d.expect("D14 and the completed command runs", mark, "terminal: output: Hello from C on StoatOS! argc=1");
     run_in_terminal(
         &mut d,
         t,
@@ -929,14 +929,14 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "o"], 40)?;
     d.qmp.send_key(&["ctrl", "a"], 40)?;
-    d.qmp.type_text("/home/tiger/ux-hello.txt")?;
+    d.qmp.type_text("/home/stoat/ux-hello.txt")?;
     d.qmp.send_key(&["ret"], 40)?;
     d.expect(
         "E3 opening another file with unsaved edits warns instead of discarding them",
         mark,
         "notes: error shown: Unsaved changes. Press Open again to discard them and open the file",
     );
-    let replaced = d.guest.log().get(mark..).unwrap_or("").contains("notes: opened /home/tiger/ux-hello.txt");
+    let replaced = d.guest.log().get(mark..).unwrap_or("").contains("notes: opened /home/stoat/ux-hello.txt");
     d.report.check("E3 the unsaved document was not replaced by the first press", !replaced, "");
     d.qmp.send_key(&["alt", "tab"], 40)?; // leave the dialog state: focus moves away and back
     std::thread::sleep(Duration::from_millis(200));
@@ -997,9 +997,9 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
         t,
         &format!("open files {HOME}"),
         "B1 Files opens from the Terminal",
-        "terminal: exec: open files /home/tiger",
+        "terminal: exec: open files /home/stoat",
     )?;
-    d.expect("B1 Files attaches a window", mark, "files: listed /home/tiger");
+    d.expect("B1 Files attaches a window", mark, "files: listed /home/stoat");
     std::thread::sleep(Duration::from_millis(700));
     let files = latest_window(&d.guest.log(), "Files").ok_or("Files window missing")?;
     app_identity(&mut d, files, "Files")?;
@@ -1007,17 +1007,17 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.qmp.send_key(&["ctrl", "n"], 40)?;
     d.qmp.type_text("ux-dir")?;
     d.qmp.send_key(&["ret"], 40)?;
-    d.expect("B2 Ctrl+N creates a folder", mark, "files: created /home/tiger/ux-dir");
+    d.expect("B2 Ctrl+N creates a folder", mark, "files: created /home/stoat/ux-dir");
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "shift", "n"], 40)?;
     d.qmp.type_text("ux-a.txt")?;
     d.qmp.send_key(&["ret"], 40)?;
-    d.expect("B3 Ctrl+Shift+N creates a text file", mark, "files: created /home/tiger/ux-a.txt");
+    d.expect("B3 Ctrl+Shift+N creates a text file", mark, "files: created /home/stoat/ux-a.txt");
     let mark = d.mark();
     d.qmp.send_key(&["f2"], 40)?;
     d.qmp.type_text("ux-b.txt")?;
     d.qmp.send_key(&["ret"], 40)?;
-    d.expect("B4 F2 renames the selected file", mark, "files: renamed /home/tiger/ux-a.txt to /home/tiger/ux-b.txt");
+    d.expect("B4 F2 renames the selected file", mark, "files: renamed /home/stoat/ux-a.txt to /home/stoat/ux-b.txt");
     // Copy and paste into the same folder never overwrites: it makes a copy.
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "c"], 40)?;
@@ -1025,11 +1025,11 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect(
         "B5 pasting a copy into its own folder creates a renamed copy instead of failing",
         mark,
-        "files: copied /home/tiger/ux-b.txt to /home/tiger/ux-b copy.txt",
+        "files: copied /home/stoat/ux-b.txt to /home/stoat/ux-b copy.txt",
     );
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "d"], 40)?;
-    d.expect("B6 Ctrl+D duplicates the selection", mark, "files: duplicated /home/tiger/ux-b copy.txt to /home/tiger/ux-b copy 2.txt");
+    d.expect("B6 Ctrl+D duplicates the selection", mark, "files: duplicated /home/stoat/ux-b copy.txt to /home/stoat/ux-b copy 2.txt");
     // Name conflicts and invalid names produce explanations.
     let mark = d.mark();
     d.qmp.send_key(&["f2"], 40)?;
@@ -1055,7 +1055,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     };
     d.report.check("B7 the first Delete only asks for confirmation", !deleted_early, "");
     d.qmp.send_key(&["delete"], 40)?;
-    d.expect("B7 the second Delete moves the duplicate to Trash", mark, "files: trashed /home/tiger/ux-b copy 2.txt");
+    d.expect("B7 the second Delete moves the duplicate to Trash", mark, "files: trashed /home/stoat/ux-b copy 2.txt");
     let listing = wait_listing(&mut d, HOME, mark)?;
     d.report.check(
         "B7 Trash removes the item from its original folder",
@@ -1081,16 +1081,16 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.qmp.send_key(&["delete"], 40)?;
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "l"], 40)?;
-    d.qmp.type_text("/home/tiger/.Trash")?;
+    d.qmp.type_text("/home/stoat/.Trash")?;
     d.qmp.send_key(&["ret"], 40)?;
-    d.expect("B7c Trash lists the removed item", mark, "files: listed /home/tiger/.Trash (1 items): ux-b copy 2.txt");
+    d.expect("B7c Trash lists the removed item", mark, "files: listed /home/stoat/.Trash (1 items): ux-b copy 2.txt");
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "z"], 40)?;
-    d.expect("B7d Ctrl+Z restores from the Trash page", mark, "files: undo trash restored /home/tiger/.Trash/ux-b copy 2.txt");
-    d.expect("B7d Trash becomes empty after the restore", mark, "files: listed /home/tiger/.Trash (0 items):");
+    d.expect("B7d Ctrl+Z restores from the Trash page", mark, "files: undo trash restored /home/stoat/.Trash/ux-b copy 2.txt");
+    d.expect("B7d Trash becomes empty after the restore", mark, "files: listed /home/stoat/.Trash (0 items):");
     let mark = d.mark();
     d.qmp.send_key(&["alt", "home"], 40)?;
-    d.expect("B7d the restored item is back in Home", mark, "files: listed /home/tiger ");
+    d.expect("B7d the restored item is back in Home", mark, "files: listed /home/stoat ");
     // Empty Trash on a fresh item: navigation with no selection treats Delete
     // as Empty Trash and still requires confirmation.
     d.qmp.send_key(&["ctrl", "shift", "n"], 40)?;
@@ -1100,16 +1100,16 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.qmp.send_key(&["delete"], 40)?;
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "l"], 40)?;
-    d.qmp.type_text("/home/tiger/.Trash")?;
+    d.qmp.type_text("/home/stoat/.Trash")?;
     d.qmp.send_key(&["ret"], 40)?;
-    d.expect("B7e Trash holds the second test item", mark, "files: listed /home/tiger/.Trash (1 items): trash-me.txt");
+    d.expect("B7e Trash holds the second test item", mark, "files: listed /home/stoat/.Trash (1 items): trash-me.txt");
     let mark = d.mark();
     d.qmp.send_key(&["delete"], 40)?;
     d.qmp.send_key(&["delete"], 40)?;
     d.expect("B7e Empty Trash removes the item permanently", mark, "files: trash emptied 1 items");
     let mark = d.mark();
     d.qmp.send_key(&["alt", "home"], 40)?;
-    d.expect("B7e Home is usable after emptying Trash", mark, "files: listed /home/tiger ");
+    d.expect("B7e Home is usable after emptying Trash", mark, "files: listed /home/stoat ");
     d.shot("04-07-files-ops")?;
     // Select the folder row with the mouse, duplicate it, then try to paste it
     // into itself.
@@ -1119,21 +1119,21 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.click_at(folder_row)?;
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "d"], 40)?;
-    d.expect("B10 Ctrl+D duplicates a folder with its contents", mark, "files: duplicated /home/tiger/ux-dir to /home/tiger/ux-dir copy");
+    d.expect("B10 Ctrl+D duplicates a folder with its contents", mark, "files: duplicated /home/stoat/ux-dir to /home/stoat/ux-dir copy");
     d.click_at(folder_row)?;
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "c"], 40)?;
     d.qmp.send_key(&["ret"], 40)?; // open the folder
-    d.expect("B11 Enter opens the selected folder", mark, "files: listed /home/tiger/ux-dir");
+    d.expect("B11 Enter opens the selected folder", mark, "files: listed /home/stoat/ux-dir");
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "v"], 40)?;
     d.expect("B11 a folder cannot be pasted into itself", mark, "files: error shown: Pasted 0 of 1 item. Can't put ux-dir inside itself");
     let mark = d.mark();
     d.qmp.send_key(&["backspace"], 40)?;
-    d.expect("B11 Backspace goes up one folder", mark, "files: listed /home/tiger ");
+    d.expect("B11 Backspace goes up one folder", mark, "files: listed /home/stoat ");
     let mark = d.mark();
     d.qmp.send_key(&["alt", "home"], 40)?;
-    d.expect("B12 Alt+Home goes to the home folder", mark, "files: listed /home/tiger ");
+    d.expect("B12 Alt+Home goes to the home folder", mark, "files: listed /home/stoat ");
 
     // ======================= H. Archives =============================
     // A known-good ZIP is opened from Files, listed, extracted to a typed
@@ -1319,7 +1319,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let mark = d.mark();
     d.qmp.send_key(&["alt", "f4"], 60)?;
     d.expect("H10 the archive-tested Files window closes", mark, &format!("wm: close window {files}"));
-    run_in_terminal(&mut d, terminal, &format!("open files {HOME}"), "H10 a clean Files window opens", "files: listed /home/tiger")?;
+    run_in_terminal(&mut d, terminal, &format!("open files {HOME}"), "H10 a clean Files window opens", "files: listed /home/stoat")?;
     std::thread::sleep(Duration::from_millis(500));
 
     // ======================= T. Files tabs and mounts ==================
@@ -1345,7 +1345,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
         let listing = wait_listing(&mut d, point, mark)?;
         let expected = match point.as_str() {
             "/" => ["bin", "home", "sys"].iter().all(|name| listing.iter().any(|entry| entry == name)),
-            "/home" => listing.iter().any(|entry| entry == "tiger"),
+            "/home" => listing.iter().any(|entry| entry == "stoat"),
             "/sys" => listing.iter().any(|entry| entry == "mounts"),
             _ => false,
         };
@@ -1372,7 +1372,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
         opened.1 == 2 && opened.2.get(1).is_some_and(|(cwd, ..)| cwd == "/bin"),
         format!("active={} count={} tabs={:?}", opened.0, opened.1, opened.2.iter().map(|(cwd, ..)| cwd).collect::<Vec<_>>()),
     );
-    let documents = files_goto(&mut d, files_now, "/home/tiger/Documents")?;
+    let documents = files_goto(&mut d, files_now, "/home/stoat/Documents")?;
     d.report.check(
         "T3 the second tab navigates independently to Documents",
         documents.iter().any(|name| name == "arc-fixtures"),
@@ -1394,7 +1394,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     );
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "tab"], 40)?;
-    d.expect("T5 Ctrl+Tab returns to the second tab", mark, "files: tab switched active=2 cwd=/home/tiger/Documents");
+    d.expect("T5 Ctrl+Tab returns to the second tab", mark, "files: tab switched active=2 cwd=/home/stoat/Documents");
     let log = d.guest.log();
     let switched = latest_line(&log, "files: tab switched ").ok_or("second tab switch state missing")?;
     let docs_selected: i32 = log_field(switched, "selected").ok_or("selection missing from second switch")?;
@@ -1416,7 +1416,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect("T7 Ctrl+Shift+T reopens the closed tab", mark, "files: tabs reopened");
     let reopened = latest_tabs(&d.guest.log()).ok_or("tab geometry missing after reopen")?;
     let log = d.guest.log();
-    let restored = latest_line(&log, "files: tab switched active=2 cwd=/home/tiger/Documents").unwrap_or("");
+    let restored = latest_line(&log, "files: tab switched active=2 cwd=/home/stoat/Documents").unwrap_or("");
     d.report.check(
         "T7 reopening restored the closed tab's folder and selection",
         reopened.1 == 2 && restored.contains("selected=0"),
@@ -1433,11 +1433,11 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     files_goto(&mut d, files_now, "/sys")?;
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "tab"], 40)?;
-    d.expect("T8 switching back to the second tab", mark, "files: tab switched active=2 cwd=/home/tiger/Documents");
-    files_goto(&mut d, files_now, "/home/tiger")?;
+    d.expect("T8 switching back to the second tab", mark, "files: tab switched active=2 cwd=/home/stoat/Documents");
+    files_goto(&mut d, files_now, "/home/stoat")?;
     let mark = d.mark();
     d.qmp.send_key(&["alt", "left"], 40)?;
-    let docs_back = wait_listing(&mut d, "/home/tiger/Documents", mark)?;
+    let docs_back = wait_listing(&mut d, "/home/stoat/Documents", mark)?;
     d.report.check("T8 the second tab's Back returns to Documents", docs_back.iter().any(|name| name == "arc-fixtures"), format!("{docs_back:?}"));
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "shift", "tab"], 40)?;
@@ -1453,7 +1453,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let target = geometry.2.get(1).ok_or("second tab is missing")?;
     let mark = d.mark();
     d.click_at(local_point(&d, files_now, target.1)?)?;
-    d.expect("T9 clicking a tab label switches tabs", mark, "files: tab switched active=2 cwd=/home/tiger/Documents");
+    d.expect("T9 clicking a tab label switches tabs", mark, "files: tab switched active=2 cwd=/home/stoat/Documents");
     let geometry = latest_tabs(&d.guest.log()).ok_or("tab geometry missing after label click")?;
     let mark = d.mark();
     d.click_at(local_point(&d, files_now, geometry.3)?)?;
@@ -1620,9 +1620,9 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     run_in_terminal(
         &mut d,
         terminal,
-        "open files /home/tiger",
+        "open files /home/stoat",
         "V0 Files reopens for the Image Viewer workflow",
-        "terminal: exec: open files /home/tiger",
+        "terminal: exec: open files /home/stoat",
     )?;
     std::thread::sleep(Duration::from_millis(400));
     let files_pictures = latest_window(&d.guest.log(), "Files").ok_or("Files missing after reopening")?;
@@ -1643,7 +1643,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let mark = d.mark();
     d.double_click_at(files_row_point(&d, files_pictures, alpha_row)?)?;
     d.expect("V1 double-clicking alpha.png launches the Image Viewer through the association", mark, &format!("files: open image {PICTURES}/alpha.png"));
-    d.expect("V1 the real PNG decoder reports the fixture's bytes and dimensions", mark, "viewer: decoded path=/home/tiger/Documents/pictures/alpha.png image=8x8 bytes=");
+    d.expect("V1 the real PNG decoder reports the fixture's bytes and dimensions", mark, "viewer: decoded path=/home/stoat/Documents/pictures/alpha.png image=8x8 bytes=");
     std::thread::sleep(Duration::from_millis(500));
     let alpha_window = latest_window(&d.guest.log(), "alpha.png").ok_or("alpha.png viewer window missing")?;
     app_identity(&mut d, alpha_window, "Image Viewer")?;
@@ -1680,12 +1680,12 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     // A real zoom changes the destination rectangle, and 100% is pixel exact.
     let mark = d.mark();
     tap_key(&mut d, "equal")?;
-    d.expect("V3 '+' zooms in from fit", mark, "viewer: state path=/home/tiger/Documents/pictures/alpha.png image=8x8 mode=zoom");
+    d.expect("V3 '+' zooms in from fit", mark, "viewer: state path=/home/stoat/Documents/pictures/alpha.png image=8x8 mode=zoom");
     let zoomed = latest_viewer_state(&d.guest.log()).ok_or("zoom state missing")?;
     d.report.check("V3 zoom in grows the rendered image", zoomed.mode == "zoom" && zoomed.dest.2 > fit.dest.2, format!("fit={:?} zoomed={:?}", fit.dest, zoomed.dest));
     let mark = d.mark();
     tap_key(&mut d, "1")?;
-    d.expect("V3 '1' selects pixel-accurate 100%", mark, "viewer: state path=/home/tiger/Documents/pictures/alpha.png image=8x8 mode=actual zoom=100");
+    d.expect("V3 '1' selects pixel-accurate 100%", mark, "viewer: state path=/home/stoat/Documents/pictures/alpha.png image=8x8 mode=actual zoom=100");
     let actual = latest_viewer_state(&d.guest.log()).ok_or("actual state missing")?;
     d.report.check("V3 100% renders the 8x8 source at exactly 8x8 pixels", actual.mode == "actual" && actual.zoom == 100 && actual.dest.2 == 8 && actual.dest.3 == 8, format!("mode={} zoom={} dest={:?}", actual.mode, actual.zoom, actual.dest));
     let shot = d.shot("04-11-image-alpha-100")?;
@@ -1694,7 +1694,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.report.check("V3 the 100% framebuffer still shows decoded source pixels", color_near(pixel, (255, 255, 255)), format!("pixel={pixel:?}"));
     let mark = d.mark();
     tap_key(&mut d, "0")?;
-    d.expect("V3 '0' returns to fit", mark, "viewer: state path=/home/tiger/Documents/pictures/alpha.png image=8x8 mode=fit");
+    d.expect("V3 '0' returns to fit", mark, "viewer: state path=/home/stoat/Documents/pictures/alpha.png image=8x8 mode=fit");
 
     // Next and Previous walk the same directory listing Files uses.
     let mark = d.mark();
@@ -1780,7 +1780,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
 
     // A path-based launch uses the same shared association predicate.
     let mark = d.mark();
-    run_in_terminal(&mut d, terminal, &format!("image {PICTURES}/alpha.png"), "V8 the terminal opens an image by path", "terminal: open image /home/tiger/Documents/pictures/alpha.png")?;
+    run_in_terminal(&mut d, terminal, &format!("image {PICTURES}/alpha.png"), "V8 the terminal opens an image by path", "terminal: open image /home/stoat/Documents/pictures/alpha.png")?;
     d.expect("V8 the path launch decodes the same real file", mark, &format!("viewer: decoded path={PICTURES}/alpha.png image=8x8"));
     std::thread::sleep(Duration::from_millis(400));
     let path_window = latest_window(&d.guest.log(), "alpha.png").ok_or("terminal-launched viewer missing")?;
@@ -1799,7 +1799,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
 
     // ======================= P. PDF Reader ==============================
     // The launcher and the .pdf association are separate entry points into the
-    // same unprivileged tiger-image executable. Both open real files from the
+    // same unprivileged stoat-image executable. Both open real files from the
     // user-visible Documents/pdfs folder, never a compiled-in preview.
     let mark = d.mark();
     tap_super(&mut d)?;
@@ -1818,16 +1818,16 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     run_in_terminal(
         &mut d,
         terminal,
-        "open files /home/tiger",
+        "open files /home/stoat",
         "P1 Files opens for the PDF workflow",
-        "terminal: exec: open files /home/tiger",
+        "terminal: exec: open files /home/stoat",
     )?;
     std::thread::sleep(Duration::from_millis(400));
     let pdf_files = latest_window(&d.guest.log(), "Files").ok_or("Files window missing for PDF")?;
     focus_window(&mut d, pdf_files)?;
     app_identity(&mut d, pdf_files, "Files")?;
     let pdfs = files_goto(&mut d, pdf_files, PDFS)?;
-    for name in ["tiger.pdf", "malformed.pdf", "encrypted.pdf", "unsupported-font.pdf"] {
+    for name in ["stoat.pdf", "malformed.pdf", "encrypted.pdf", "unsupported-font.pdf"] {
         d.report.check(
             &format!("P1 Documents/pdfs lists the real PDF fixture {name}"),
             pdfs.iter().any(|entry| entry == name),
@@ -1835,24 +1835,24 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
         );
     }
 
-    let tiger_row = pdfs.iter().position(|entry| entry == "tiger.pdf").ok_or("tiger.pdf missing")?;
+    let stoat_row = pdfs.iter().position(|entry| entry == "stoat.pdf").ok_or("stoat.pdf missing")?;
     focus(&mut d, pdf_files)?;
     let mark = d.mark();
-    d.double_click_at(files_row_point(&d, pdf_files, tiger_row)?)?;
-    d.expect("P2 double-clicking tiger.pdf launches the PDF Reader through the association", mark, &format!("files: open pdf {PDFS}/tiger.pdf"));
-    d.expect("P2 the PDF parser reads the real two-page document from disk", mark, &format!("pdf: opened path={PDFS}/tiger.pdf bytes=2199 pages=2"));
-    d.expect("P2 page 1 is rendered at the fitted scale", mark, &format!("pdf: rendered path={PDFS}/tiger.pdf page=1 scale="));
+    d.double_click_at(files_row_point(&d, pdf_files, stoat_row)?)?;
+    d.expect("P2 double-clicking stoat.pdf launches the PDF Reader through the association", mark, &format!("files: open pdf {PDFS}/stoat.pdf"));
+    d.expect("P2 the PDF parser reads the real two-page document from disk", mark, &format!("pdf: opened path={PDFS}/stoat.pdf bytes=2199 pages=2"));
+    d.expect("P2 page 1 is rendered at the fitted scale", mark, &format!("pdf: rendered path={PDFS}/stoat.pdf page=1 scale="));
     std::thread::sleep(Duration::from_millis(600));
-    let pdf_window = latest_window(&d.guest.log(), "tiger.pdf").ok_or("PDF Reader window missing")?;
+    let pdf_window = latest_window(&d.guest.log(), "stoat.pdf").ok_or("PDF Reader window missing")?;
     app_identity(&mut d, pdf_window, "PDF Reader")?;
     let title_log = d.guest.log();
-    let title_line = title_log.lines().rev().find(|line| line.contains("wm: open window") && line.contains("tiger.pdf")).unwrap_or("");
-    d.report.check("P2 the PDF window title carries the document and page count", title_line.contains("tiger.pdf - 1/2 - PDF Reader"), title_line.to_string());
+    let title_line = title_log.lines().rev().find(|line| line.contains("wm: open window") && line.contains("stoat.pdf")).unwrap_or("");
+    d.report.check("P2 the PDF window title carries the document and page count", title_line.contains("stoat.pdf - 1/2 - PDF Reader"), title_line.to_string());
     focus_window(&mut d, pdf_window)?;
     let page_one = latest_pdf_state(&d.guest.log()).ok_or("PDF page 1 state missing")?;
     d.report.check(
         "P2 the renderer reports two pages and a real fitted surface",
-        page_one.path.ends_with("/tiger.pdf")
+        page_one.path.ends_with("/stoat.pdf")
             && page_one.page == 1
             && page_one.pages == 2
             && page_one.mode == "fit"
@@ -1885,8 +1885,8 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     // title. Page 2 starts with a green block where page 1 has red.
     let mark = d.mark();
     tap_key(&mut d, "right")?;
-    d.expect("P3 Right re-renders the second page", mark, &format!("pdf: rendered path={PDFS}/tiger.pdf page=2 scale="));
-    d.expect("P3 the title follows the page change", mark, &format!("wm: title window {pdf_window} \"tiger.pdf - 2/2 - PDF Reader\""));
+    d.expect("P3 Right re-renders the second page", mark, &format!("pdf: rendered path={PDFS}/stoat.pdf page=2 scale="));
+    d.expect("P3 the title follows the page change", mark, &format!("wm: title window {pdf_window} \"stoat.pdf - 2/2 - PDF Reader\""));
     let page_two = latest_pdf_state(&d.guest.log()).ok_or("PDF page 2 state missing")?;
     d.report.check("P3 navigation reports page 2 of 2", page_two.page == 2 && page_two.pages == 2, format!("page={} pages={}", page_two.page, page_two.pages));
     let page_two_shot = d.shot("04-18-pdf-page2")?;
@@ -1941,10 +1941,10 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
 
     let mark = d.mark();
     tap_key(&mut d, "home")?;
-    d.expect("P6 Home returns to the first page", mark, &format!("wm: title window {pdf_window} \"tiger.pdf - 1/2 - PDF Reader\""));
+    d.expect("P6 Home returns to the first page", mark, &format!("wm: title window {pdf_window} \"stoat.pdf - 1/2 - PDF Reader\""));
     let mark = d.mark();
     tap_key(&mut d, "end")?;
-    d.expect("P6 End selects the last page", mark, &format!("wm: title window {pdf_window} \"tiger.pdf - 2/2 - PDF Reader\""));
+    d.expect("P6 End selects the last page", mark, &format!("wm: title window {pdf_window} \"stoat.pdf - 2/2 - PDF Reader\""));
 
     focus(&mut d, pdf_window)?;
     let mark = d.mark();
@@ -1998,7 +1998,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect("P10 the PDF workflow's Files window closes", mark, &format!("wm: close window {pdf_files}"));
     focus(&mut d, terminal)?;
 
-    // ======================= W. TigerSheet ==============================
+    // ======================= W. StoatSheet ==============================
     // A household spreadsheet workflow: launcher, real cell entry, live
     // formulas, visible error values, CSV save/read-back and a Files
     // double-click that reopens the saved sheet with the same displayed
@@ -2007,27 +2007,27 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     run_in_terminal(
         &mut d,
         terminal,
-        "open files /home/tiger",
+        "open files /home/stoat",
         "W0 Files opens at the home folder for the spreadsheet workflow",
-        "terminal: exec: open files /home/tiger",
+        "terminal: exec: open files /home/stoat",
     )?;
     std::thread::sleep(Duration::from_millis(500));
-    let sheet_files = latest_window(&d.guest.log(), "Files").ok_or("Files window missing for TigerSheet")?;
+    let sheet_files = latest_window(&d.guest.log(), "Files").ok_or("Files window missing for StoatSheet")?;
     focus_window(&mut d, sheet_files)?;
     app_identity(&mut d, sheet_files, "Files")?;
 
     let mark = d.mark();
     tap_super(&mut d)?;
-    d.expect("W1 tapping Super opens the launcher for TigerSheet", mark, "desktop: launcher opened");
+    d.expect("W1 tapping Super opens the launcher for StoatSheet", mark, "desktop: launcher opened");
     d.qmp.type_text("sheet")?;
     d.expect("W1 launcher search finds the spreadsheet application by name", mark, "desktop: launcher search \"sheet\" matches=");
     d.qmp.send_key(&["ret"], 40)?;
-    d.expect("W1 Enter launches TigerSheet from the launcher", mark, "desktop: launcher: open TigerSheet");
-    d.expect("W1 TigerSheet starts with a real 200x26 cell grid", mark, "sheet: new rows=200 cols=26");
-    d.expect("W1 TigerSheet runs as the unprivileged Notes executable in Sheet mode", mark, "gui: launched tiger-notes as isolated");
+    d.expect("W1 Enter launches StoatSheet from the launcher", mark, "desktop: launcher: open StoatSheet");
+    d.expect("W1 StoatSheet starts with a real 200x26 cell grid", mark, "sheet: new rows=200 cols=26");
+    d.expect("W1 StoatSheet runs as the unprivileged Notes executable in Sheet mode", mark, "gui: launched stoat-notes as isolated");
     std::thread::sleep(Duration::from_millis(700));
-    let sheet_window = latest_window(&d.guest.log(), "Untitled - TigerSheet").ok_or("TigerSheet window missing")?;
-    app_identity(&mut d, sheet_window, "TigerSheet")?;
+    let sheet_window = latest_window(&d.guest.log(), "Untitled - StoatSheet").ok_or("StoatSheet window missing")?;
+    app_identity(&mut d, sheet_window, "StoatSheet")?;
     focus_window(&mut d, sheet_window)?;
     let (sheet_x, sheet_y, _, _) = d.frame(sheet_window)?;
 
@@ -2057,7 +2057,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     // Assert the formula's rendered value, not just its log line. The crop is
     // derived from the app's own grid geometry, so it follows the window.
     sheet_select(&mut d, sheet_window, 0, 0)?;
-    let state = latest_sheet_state(&d.guest.log()).ok_or("TigerSheet grid geometry missing before the formula shot")?;
+    let state = latest_sheet_state(&d.guest.log()).ok_or("StoatSheet grid geometry missing before the formula shot")?;
     let d2_rect = sheet_cell_rect(&d, sheet_window, &state, 1, 3)?;
     let before = d.shot("04-13-sheet-formula-15")?;
     let before_digest = cell_digest(&before, d2_rect);
@@ -2069,7 +2069,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
 
     sheet_input(&mut d, sheet_window, 1, 1, "8", "W4 editing the referenced quantity recalculates its dependent", Some("sheet: value cell=D2 result=24"))?;
     sheet_select(&mut d, sheet_window, 0, 0)?;
-    let state = latest_sheet_state(&d.guest.log()).ok_or("TigerSheet grid geometry missing after the formula edit")?;
+    let state = latest_sheet_state(&d.guest.log()).ok_or("StoatSheet grid geometry missing after the formula edit")?;
     let d2_rect_after = sheet_cell_rect(&d, sheet_window, &state, 1, 3)?;
     // Park the pointer on the title bar: the cursor sprite must not become part
     // of the grid pixels compared with the reopened window.
@@ -2092,7 +2092,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     focus_window(&mut d, sheet_window)?;
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "s"], 40)?;
-    d.expect("W5 Ctrl+S opens the real VFS save picker", mark, "sheet: picker opened save=true dir=/home/tiger");
+    d.expect("W5 Ctrl+S opens the real VFS save picker", mark, "sheet: picker opened save=true dir=/home/stoat");
     d.qmp.send_key(&["ctrl", "a"], 40)?;
     d.qmp.type_text("sheet-budget.csv")?;
     d.qmp.send_key(&["ret"], 40)?;
@@ -2118,7 +2118,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     focus(&mut d, sheet_window)?;
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "shift", "s"], 40)?;
-    d.expect("W6 Ctrl+Shift+S opens Save As", mark, "sheet: picker opened save=true dir=/home/tiger");
+    d.expect("W6 Ctrl+Shift+S opens Save As", mark, "sheet: picker opened save=true dir=/home/stoat");
     d.qmp.send_key(&["ctrl", "a"], 40)?;
     d.qmp.type_text("sheet-keep.csv")?;
     d.qmp.send_key(&["ret"], 40)?;
@@ -2128,12 +2128,12 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let after_cancel = d.guest.log().get(mark..).unwrap_or("").to_string();
     d.report.check(
         "W6 cancelling the overwrite never logs a write to the existing file",
-        !after_cancel.contains("sheet: saved path=/home/tiger/sheet-keep.csv"),
+        !after_cancel.contains("sheet: saved path=/home/stoat/sheet-keep.csv"),
         "no saved line after the cancel".to_string(),
     );
     focus(&mut d, terminal)?;
     let mark = d.mark();
-    d.type_line("c-cat /home/tiger/sheet-keep.csv")?;
+    d.type_line("c-cat /home/stoat/sheet-keep.csv")?;
     d.expect("W6 a declined overwrite leaves the existing CSV byte-for-byte intact", mark, "terminal: output: keep,42");
 
     focus(&mut d, sheet_window)?;
@@ -2151,7 +2151,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.double_click_at(files_row_point(&d, sheet_files, sheet_row)?)?;
     d.expect("W8 Files double-click opens a CSV through the association table", mark, &format!("files: open sheet {SHEET}"));
     d.expect(
-        "W8 TigerSheet reopens the same file through the VFS",
+        "W8 StoatSheet reopens the same file through the VFS",
         mark,
         &format!("sheet: opened path={SHEET} bytes={} used=4x9", SHEET_CSV.len()),
     );
@@ -2162,15 +2162,15 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect("W8 the reopened CSV restores the circular-reference error text", mark, "sheet: loaded cell=G4 value=\"#CIRC!\"");
     d.expect("W8 the reopened CSV restores the malformed-formula error text", mark, "sheet: loaded cell=I4 value=\"#ERROR!\"");
     std::thread::sleep(Duration::from_millis(700));
-    let reopened = latest_window(&d.guest.log(), "sheet-budget.csv - TigerSheet").ok_or("reopened TigerSheet window missing")?;
-    app_identity(&mut d, reopened, "TigerSheet")?;
+    let reopened = latest_window(&d.guest.log(), "sheet-budget.csv - StoatSheet").ok_or("reopened StoatSheet window missing")?;
+    app_identity(&mut d, reopened, "StoatSheet")?;
     focus_window(&mut d, reopened)?;
     // A Files-launched window cascades a little to the right. Put it back at
     // the original position so the translucent cell background is sampled from
     // the same wallpaper and the pixel comparison is about the values, not the
     // backdrop.
     d.drag_window_to(reopened, sheet_x, sheet_y)?;
-    let state = latest_sheet_state(&d.guest.log()).ok_or("reopened TigerSheet geometry missing")?;
+    let state = latest_sheet_state(&d.guest.log()).ok_or("reopened StoatSheet geometry missing")?;
     let d2_rect_reopened = sheet_cell_rect(&d, reopened, &state, 1, 3)?;
     let reopened_shot = d.shot("04-15-sheet-reopened")?;
     let reopened_digest = cell_digest(&reopened_shot, d2_rect_reopened);
@@ -2238,9 +2238,9 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let settings = crate::scenario03::open_window(&mut d, terminal, "open settings", "Settings")?;
     focus(&mut d, settings)?;
     let mark = d.mark();
-    // Tab visits every control in reading order: 7 accents, 3 wallpapers, 5
-    // transparency levels, then "Reduce animations" as the 16th stop.
-    for _ in 0..16 {
+    // Tab visits the light switch, seven accents, five wallpapers and five
+    // transparency levels before Reduce animations.
+    for _ in 0..19 {
         d.qmp.send_key(&["tab"], 40)?;
     }
     d.qmp.send_key(&["spc"], 40)?;
@@ -2359,11 +2359,11 @@ pub fn run_persistence(guest: &mut Guest, shots: &Path, report: &mut Report) -> 
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "alt", "t"], 40)?;
     std::thread::sleep(Duration::from_millis(400));
-    d.type_line("c-cat /home/tiger/ux-hello.txt")?;
+    d.type_line("c-cat /home/stoat/ux-hello.txt")?;
     d.expect(
         "B9 a file written by a C program through the Terminal survives",
         mark,
-        "terminal: output: Hello from C on TigerOS! argc=1 argv0=",
+        "terminal: output: Hello from C on StoatOS! argc=1 argv0=",
     );
     let mark = d.mark();
     d.type_line(&format!("open files {HOME}"))?;

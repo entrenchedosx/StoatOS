@@ -10,7 +10,7 @@
  * this image's own, and writing directly means every line is a separate system
  * call whose result can be reported, instead of sitting in a buffer.
  */
-// tiger-stack: 96
+// stoat-stack: 96
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>

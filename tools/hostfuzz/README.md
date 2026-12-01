@@ -1,6 +1,6 @@
 # hostfuzz
 
-Deterministic host-side fuzzing for every TigerOS parser that can receive
+Deterministic host-side fuzzing for every StoatOS parser that can receive
 untrusted bytes. This is the gate-runnable companion to `fuzz/`: it needs only
 stable Rust, so `cargo xtask adversarial` can execute it on every change.
 
@@ -12,13 +12,13 @@ Targets:
 
 | Target | Production code |
 | --- | --- |
-| HTML / CSS / cascade / layout / inline SVG | `kernel/src/apps/browser/{html,css,layout,svg}.rs` (the same source compiled into `/bin/tiger-browser.elf`) |
+| HTML / CSS / cascade / layout / inline SVG | `kernel/src/apps/browser/{html,css,layout,svg}.rs` (the same source compiled into `/bin/stoat-browser.elf`) |
 | PNG decode | `kernel/src/apps/browser/image.rs` |
 | URL and HTTP/1.1 response parser | `kernel/src/apps/browser/{url,http}.rs` |
 | SpiderMonkey bridge protocol | `kernel/src/apps/browser/js.rs` |
 | DNS response/question parser | `kernel/src/net/dns.rs` |
-| ELF, tar, `.tapp`, package icon | `crates/tiger-{elf,vfs,pkg}` |
-| COWFS and snapshot metadata | `crates/tiger-vfs` with checksum-valid mutations |
+| ELF, tar, `.sapp`, package icon | `crates/stoat-{elf,vfs,pkg}` |
+| COWFS and snapshot metadata | `crates/stoat-vfs` with checksum-valid mutations |
 
 `HOSTFUZZ_TRACE=1` writes the current input of each phase to
 `build/hostfuzz-current/`; that is how the SVG close-path hang was minimised to

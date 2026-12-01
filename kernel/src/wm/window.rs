@@ -3,13 +3,13 @@
 use alloc::boxed::Box;
 use alloc::string::String;
 
-use tiger_gfx::canvas::{Canvas, Paint, Surface};
-use tiger_gfx::color::Color;
-use tiger_gfx::font::Align;
-use tiger_gfx::geom::{MAX_PIECES, Point, Rect, Size, subtract_all};
-use tiger_gfx::liquid::Hotspot;
-use tiger_gfx::shadow::BoxShadow;
-use tiger_gfx::spring::{ONE, to_alpha};
+use stoat_gfx::canvas::{Canvas, Paint, Surface};
+use stoat_gfx::color::Color;
+use stoat_gfx::font::Align;
+use stoat_gfx::geom::{MAX_PIECES, Point, Rect, Size, subtract_all};
+use stoat_gfx::liquid::Hotspot;
+use stoat_gfx::shadow::BoxShadow;
+use stoat_gfx::spring::{ONE, to_alpha};
 
 use super::motion::WindowAnim;
 use super::occlusion::{self, Occlusion};
@@ -557,7 +557,7 @@ impl Window {
 
         if paint_client {
             let mut canvas = self.surface.canvas();
-            canvas.fill_rect(client_damage.translate(client.x, client.y), palette::SURFACE);
+            canvas.fill_rect(client_damage.translate(client.x, client.y), palette::surface());
             let mut view = canvas.sub(client);
             self.app.paint(&mut view.clipped(client_damage), &PaintCtx { theme, settings, focused, now_ms });
         }
@@ -984,7 +984,7 @@ fn draw_chrome(c: &mut Canvas, w: &ChromeState<'_>, theme: &Theme) {
     icons::draw_app_icon(c, w.kind.icon(), Rect::new(14, (TITLE_HEIGHT - 20) / 2, 20, 20), theme);
     let buttons_left = button_rect(w.size.w, TitleButton::Minimize).x;
     let text_area = Rect::new(46, 0, (buttons_left - 46 - 10).max(0), TITLE_HEIGHT);
-    let color = if focused { palette::TEXT } else { palette::TEXT_DIM };
+    let color = if focused { palette::text() } else { palette::text_dim() };
     c.draw_text_in(Fonts::BODY_MEDIUM, text_area, Align::Center, w.title, color);
 
     // Controls: round, coloured while the window is active, glyphs on hover.

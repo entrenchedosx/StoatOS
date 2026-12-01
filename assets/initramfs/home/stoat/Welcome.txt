@@ -1,0 +1,19 @@
+Welcome to StoatOS
+==================
+
+Getting started
+---------------
+  * Click StoatOS in the dock, or press the Super key, to open the launcher.
+    Type to search for an app.
+  * Drag a window by its title bar. Double-click the title bar to maximize it.
+  * Files shows your files. Terminal runs commands (type help to list them).
+  * Notes is for writing: type something, give the file a name in the box at
+    the top and press Ctrl+S.
+  * Settings changes the accent color, wallpaper and other options.
+  * Help has the full list of shortcuts and guides.
+
+Your files
+----------
+Your files are in /home/stoat. They are kept after a restart when the computer
+has a data disk. Without one, files are lost when it restarts; Settings says
+which case you are in.

@@ -16,8 +16,8 @@ use alloc::string::String;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use tiger_vfs::snapshot::{BlockDevice, SECTOR_SIZE};
-use tiger_vfs::{Result, VfsError};
+use stoat_vfs::snapshot::{BlockDevice, SECTOR_SIZE};
+use stoat_vfs::{Result, VfsError};
 use x86_64::instructions::port::Port;
 
 use crate::drivers::block::{self, DeviceInfo};
@@ -489,7 +489,7 @@ pub fn init() {
             block::register(DeviceInfo {
                 name: String::from("nvme0n1"),
                 controller: String::from("nvme"),
-                driver: String::from("tiger-nvme"),
+                driver: String::from("stoat-nvme"),
                 address: address.clone(),
                 sectors: disk.sectors,
                 logical_sector: disk.logical_sector,
@@ -523,9 +523,9 @@ pub fn init() {
 fn run_read_test(disk: &mut NvmeDisk) {
     let mut sector = [0u8; SECTOR_SIZE];
     let head = block::inspect_head(disk).ok();
-    let sector0 = disk.read_sector(0, &mut sector).is_ok() && sector.starts_with(b"TIGERNVME-TEST0");
+    let sector0 = disk.read_sector(0, &mut sector).is_ok() && sector.starts_with(b"STOATNVME-TEST0");
     let mut second = [0u8; SECTOR_SIZE];
-    let sector1 = disk.read_sector(34, &mut second).is_ok() && second.starts_with(b"TIGERNVME-TEST1");
+    let sector1 = disk.read_sector(34, &mut second).is_ok() && second.starts_with(b"STOATNVME-TEST1");
     let mut repeats_ok = true;
     for _ in 0..3 {
         let mut again = [0u8; SECTOR_SIZE];

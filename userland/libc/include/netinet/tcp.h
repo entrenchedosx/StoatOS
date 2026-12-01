@@ -1,10 +1,10 @@
 #ifndef _NETINET_TCP_H
 #define _NETINET_TCP_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 __BEGIN_DECLS
 
-/* TCP option numbers understood by the socket-option source. The TigerOS
+/* TCP option numbers understood by the socket-option source. The StoatOS
  * kernel's setsockopt supports only SOL_SOCKET timeouts and SO_REUSEADDR, so
  * setting any TCP option reports ENOPROTOOPT rather than pretending to change
  * transport behaviour. */

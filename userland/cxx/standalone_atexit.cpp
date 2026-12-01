@@ -1,5 +1,5 @@
 // __cxa_atexit/__cxa_finalize for the stock libc++ archive used by external
-// static programs (the SpiderMonkey shell). TigerOS's normal libcxx.a uses
+// static programs (the SpiderMonkey shell). StoatOS's normal libcxx.a uses
 // userland/cxx/cxxrt.cpp; that file also defines __cxa_pure_virtual, which
 // would collide with Mozilla's libpure_virtual, so this archive gets only the
 // exit-registration half.

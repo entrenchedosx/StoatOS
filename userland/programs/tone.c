@@ -1,4 +1,4 @@
-/* tone — play a tone through the TigerOS audio mixer.
+/* tone — play a tone through the StoatOS audio mixer.
  *
  *   tone [seconds] [frequency]
  *
@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <tiger/audio.h>
+#include <stoat/audio.h>
 #include <unistd.h>
 
 #define FRAMES_PER_BLOCK 512
@@ -39,7 +39,7 @@ static void hostile(const char *name, int ok, long detail)
 
 static long raw_audio_info(unsigned long buffer, unsigned long length)
 {
-    return tiger_syscall(TIGER_SYS_AUDIO_INFO, (long)buffer, (long)length, 0, 0);
+    return stoat_syscall(STOAT_SYS_AUDIO_INFO, (long)buffer, (long)length, 0, 0);
 }
 
 static void check_audio_api(void)
@@ -47,7 +47,7 @@ static void check_audio_api(void)
     /* A guarded record: a refused call must not write even one byte. */
     unsigned char guard[64];
     memset(guard, 0xa5, sizeof guard);
-    struct tiger_audio_info *info = (struct tiger_audio_info *)(guard + 8);
+    struct stoat_audio_info *info = (struct stoat_audio_info *)(guard + 8);
     memset(guard + 8, 0, sizeof *info);
 
     hostile("info-short", raw_audio_info((unsigned long)info, 31) == -22, raw_audio_info((unsigned long)info, 31));
@@ -62,37 +62,37 @@ static void check_audio_api(void)
     /* A buffer that is readable but the length is not a whole frame or not a
      * legal request size. */
     static unsigned char samples[16384];
-    hostile("write-zero", tiger_syscall(TIGER_SYS_AUDIO_WRITE, (long)(unsigned long)samples, 0, 0, 0) == -22, 0);
-    hostile("write-odd", tiger_syscall(TIGER_SYS_AUDIO_WRITE, (long)(unsigned long)samples, 6, 0, 0) == -22, 0);
-    hostile("write-big", tiger_syscall(TIGER_SYS_AUDIO_WRITE, (long)(unsigned long)samples, 16388, 0, 0) == -22, 0);
+    hostile("write-zero", stoat_syscall(STOAT_SYS_AUDIO_WRITE, (long)(unsigned long)samples, 0, 0, 0) == -22, 0);
+    hostile("write-odd", stoat_syscall(STOAT_SYS_AUDIO_WRITE, (long)(unsigned long)samples, 6, 0, 0) == -22, 0);
+    hostile("write-big", stoat_syscall(STOAT_SYS_AUDIO_WRITE, (long)(unsigned long)samples, 16388, 0, 0) == -22, 0);
     /* Unmapped user memory and a kernel address are both refusals, not faults. */
-    hostile("write-unmapped", tiger_syscall(TIGER_SYS_AUDIO_WRITE, 0x1000, 4096, 0, 0) == -14, 0);
-    hostile("write-kernel", tiger_syscall(TIGER_SYS_AUDIO_WRITE, (long)0xffff800000000000ULL, 4096, 0, 0) == -14, 0);
+    hostile("write-unmapped", stoat_syscall(STOAT_SYS_AUDIO_WRITE, 0x1000, 4096, 0, 0) == -14, 0);
+    hostile("write-kernel", stoat_syscall(STOAT_SYS_AUDIO_WRITE, (long)0xffff800000000000ULL, 4096, 0, 0) == -14, 0);
 
     /* Control: out-of-range values are refused, and the state does not move.
      * The baseline is taken once and never overwritten, so the comparison is
      * against the state before the call and not against itself. */
-    struct tiger_audio_info before;
-    struct tiger_audio_info after;
+    struct stoat_audio_info before;
+    struct stoat_audio_info after;
     audio_info(&before);
-    long refused = tiger_syscall(TIGER_SYS_AUDIO_CONTROL, 101, -1, 0, 0);
+    long refused = stoat_syscall(STOAT_SYS_AUDIO_CONTROL, 101, -1, 0, 0);
     hostile("control-volume", refused == -22, refused);
     audio_info(&after);
     hostile("control-volume-kept", after.volume == before.volume && after.muted == before.muted, (long)after.volume);
 
-    long bad_mute = tiger_syscall(TIGER_SYS_AUDIO_CONTROL, -1, 2, 0, 0);
+    long bad_mute = stoat_syscall(STOAT_SYS_AUDIO_CONTROL, -1, 2, 0, 0);
     audio_info(&after);
     hostile("control-mute", bad_mute == -22 && after.muted == before.muted, bad_mute);
 
     /* One refused argument must refuse the whole call: a request that sets a
      * legal volume and an illegal mute leaves neither applied. This is the
      * fails-first case for TIG-SEC-033. */
-    long mixed = tiger_syscall(TIGER_SYS_AUDIO_CONTROL, 55, 2, 0, 0);
+    long mixed = stoat_syscall(STOAT_SYS_AUDIO_CONTROL, 55, 2, 0, 0);
     audio_info(&after);
     hostile("control-atomic", mixed == -22 && after.volume == before.volume && after.muted == before.muted, mixed);
 
     /* And a valid call still works afterwards. */
-    long applied = tiger_syscall(TIGER_SYS_AUDIO_CONTROL, 70, 0, 0, 0);
+    long applied = stoat_syscall(STOAT_SYS_AUDIO_CONTROL, 70, 0, 0, 0);
     hostile("control-ok", applied == 70, applied);
 }
 
@@ -115,12 +115,12 @@ int main(int argc, char **argv)
         fprintf(stderr, "tone: seconds must be in 1..30\n");
         return 2;
     }
-    if (frequency <= 0 || frequency >= TIGER_AUDIO_RATE / 2) {
-        fprintf(stderr, "tone: frequency must be in 1..%d\n", TIGER_AUDIO_RATE / 2);
+    if (frequency <= 0 || frequency >= STOAT_AUDIO_RATE / 2) {
+        fprintf(stderr, "tone: frequency must be in 1..%d\n", STOAT_AUDIO_RATE / 2);
         return 2;
     }
 
-    struct tiger_audio_info info;
+    struct stoat_audio_info info;
     if (audio_info(&info) != 0) {
         fprintf(stderr, "tone: no audio device (%s)\n", strerror(errno));
         return 1;
@@ -163,7 +163,7 @@ int main(int argc, char **argv)
             block[frame * 2] = (short)sample;
             block[frame * 2 + 1] = (short)sample;
         }
-        size_t bytes = (size_t)count * TIGER_AUDIO_FRAME_BYTES;
+        size_t bytes = (size_t)count * STOAT_AUDIO_FRAME_BYTES;
         size_t sent = 0;
         while (sent < bytes) {
             long accepted = audio_write((unsigned char *)block + sent, bytes - sent);
@@ -188,7 +188,7 @@ int main(int argc, char **argv)
      * the recording. Two seconds covers the codec's window and the mixer ring at
      * the device's own rate. */
     usleep(2000000);
-    struct tiger_audio_info after;
+    struct stoat_audio_info after;
     /* Let the mixer report what the device actually consumed, which is what
      * /sys/audio shows and what the audio test inspects. */
     if (audio_info(&after) == 0) {

@@ -188,7 +188,7 @@ impl Compiler {
         self.compile_impl(source, object, defines, extra_flags, log_name, true)
     }
 
-    /// Compile TigerOS test/platform code with warnings enabled. Mozilla
+    /// Compile StoatOS test/platform code with warnings enabled. Mozilla
     /// headers are treated as system headers so only our code is held to
     /// `-Werror`.
     pub(crate) fn compile_checked(
@@ -216,7 +216,7 @@ impl Compiler {
         if suppress_warnings {
             command.arg("-w");
         } else {
-            // The TigerOS compiler wrapper adds link-time flags (`-L`,
+            // The StoatOS compiler wrapper adds link-time flags (`-L`,
             // `-stdlib=libc++`) that clang reports as unused for `-c`; that
             // is a wrapper detail, not a defect in the code under test.
             command.args([
@@ -313,7 +313,7 @@ fn clear_cache_dirs(dir: &Path) -> Result<()> {
 /// a changed or added source from status; a pinned-tree hash and a filesystem
 /// walk cannot.
 ///
-/// The checkout is intentionally patched for TigerOS, so only paths recorded
+/// The checkout is intentionally patched for StoatOS, so only paths recorded
 /// in `toolchain/mozilla/*.patch` may differ. Sparse-checkout files that are
 /// absent are not compiled and are skipped.
 pub(crate) fn verify_gecko_integrity(root: &Path, gecko: &Path) -> Result<()> {
@@ -839,7 +839,7 @@ pub(crate) fn build_rust_nsstring(
     reset_dir(&project, "native Rust project")?;
     std::fs::create_dir_all(project.join("src"))?;
     let manifest = format!(
-        "[package]\nname = \"tiger-nsstring\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[lib]\ncrate-type = [\"staticlib\"]\n\n[dependencies]\nnsstring = {{ path = {} }}\n\n[patch.crates-io]\nbitflags = {{ path = {} }}\nencoding_rs = {{ path = {} }}\ncfg-if = {{ path = {} }}\n\n[workspace]\n",
+        "[package]\nname = \"stoat-nsstring\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[lib]\ncrate-type = [\"staticlib\"]\n\n[dependencies]\nnsstring = {{ path = {} }}\n\n[patch.crates-io]\nbitflags = {{ path = {} }}\nencoding_rs = {{ path = {} }}\ncfg-if = {{ path = {} }}\n\n[workspace]\n",
         toml_path(&gecko.join("xpcom/rust/nsstring"))?,
         toml_path(&gecko.join("third_party/rust/bitflags"))?,
         toml_path(&gecko.join("third_party/rust/encoding_rs"))?,
@@ -890,8 +890,8 @@ pub(crate) fn build_rust_nsstring(
     }
     command
         .env("RUSTC", &wrapper)
-        .env("TIGER_REAL_RUSTC", &real_rustc)
-        .env("TIGER_SYSROOT", &sysroot)
+        .env("STOAT_REAL_RUSTC", &real_rustc)
+        .env("STOAT_SYSROOT", &sysroot)
         .env("RUSTC_BOOTSTRAP", "1")
         .env("CARGO_TARGET_DIR", &target_dir)
         .env("CC", cc)
@@ -903,7 +903,7 @@ pub(crate) fn build_rust_nsstring(
         .args(["--target", &target.to_string_lossy()])
         .args(["--config", &libc_arg]);
     run_logged(command, &stage.join("logs/nsstring.log"), "native nsstring build")?;
-    let archive = target_dir.join("x86_64-unknown-tigeros-native/release/libtiger_nsstring.a");
+    let archive = target_dir.join("x86_64-unknown-stoatos-native/release/libstoat_nsstring.a");
     if !archive.is_file() {
         return err(format!("the native nsstring build produced no {}", archive.display()));
     }

@@ -1,6 +1,6 @@
-# Package trust: signed `.tapp` packages
+# Package trust: signed `.sapp` packages
 
-**Purpose:** what a `.tapp` signature covers, where the trusted keys come from, and what the
+**Purpose:** what a `.sapp` signature covers, where the trusted keys come from, and what the
 model does *not* provide.
 **Assumes:** [APPS.md](APPS.md) for the lifecycle and [ABI.md](ABI.md) for the program contract.
 
@@ -9,7 +9,7 @@ model does *not* provide.
 A package is still one file:
 
 ```text
-"TIGERAPP" | u16 format=2 | u16 flags | u32 manifest length | u32 file count
+"STOATAPP" | u16 format=2 | u16 flags | u32 manifest length | u32 file count
 manifest (UTF-8 key = value)
 per file: u16 path length | path | u32 size | SHA-256(content)
 file contents, in table order
@@ -23,7 +23,7 @@ signature and there is nowhere to put one.
 
 ## What the signature covers
 
-The signed message is a domain tag, `TIGEROS-TAPP-SIGNATURE-V2\0`, followed by the SHA-256
+The signed message is a domain tag, `STOATOS-SAPP-SIGNATURE-V2\0`, followed by the SHA-256
 of the package body: header, manifest text, file table and every file's bytes. Because the
 manifest is inside that body, a signature covers the package id, version, display name,
 declared executable, declared permissions, dependency list, system-interface requirement and
@@ -47,7 +47,7 @@ ecdsa-p256 <66 hex characters> <display name>
 ```
 
 Ring 3 cannot write it; only the image builder installs it. Unless the builder supplies its own list (`build/trusted-publishers` from `app-trust`, or the validation harnesses' test publisher), an image gets `assets/trusted-publishers`, which holds the public key of the
-`tiger-packages` repository ([PACKAGES.md](PACKAGES.md)). That key's private half is kept outside both repositories. An absent, unreadable or
+`stoat-packages` repository ([PACKAGES.md](PACKAGES.md)). That key's private half is kept outside both repositories. An absent, unreadable or
 malformed file trusts **nobody** and installation is disabled. The kernel logs
 `trusted publishers: N` at install time, and a malformed file is reported as such.
 
@@ -64,7 +64,7 @@ first non-comment line; the trust file records its 33-byte compressed public key
 not in an image and not in this repository. The validation harnesses use a published test
 seed (`xtask/src/trust.rs`) and install only that seed's public key in their images.
 
-The `.tapp` `publisher = ` field remains a claim: the name shown for a verified package is
+The `.sapp` `publisher = ` field remains a claim: the name shown for a verified package is
 the name in the trust file whose key matched, not the string the package carries.
 
 ## What is refused, and what it costs
@@ -84,10 +84,10 @@ Uninstalling an application that another installed application depends on is ref
 
 ## The Security edition's first-boot provisioning
 
-A TigerOS Security installation carries signed packages in `/usr/share/packages` and
-installs them on its first boot through the same `tiger_pkg::install` path, with the same
+A StoatOS Security installation carries signed packages in `/usr/share/packages` and
+installs them on its first boot through the same `stoat_pkg::install` path, with the same
 trust file and the same refusals. `kernel/src/provision.rs` runs before the desktop,
-requires `/etc/edition` to say `security`, and writes `/home/tiger/.security-provisioned`
+requires `/etc/edition` to say `security`, and writes `/home/stoat/.security-provisioned`
 on the data disk so a later boot never reinstalls a tool the user removed. It has no
 network path and accepts nothing from the host. See
 [SECURITY_PHASE36.md](SECURITY_PHASE36.md).

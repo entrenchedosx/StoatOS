@@ -1,13 +1,13 @@
 /* Linux-ABI compatibility layer used by the Rust standard library build.
  *
  * Rust's `x86_64-unknown-linux-gnu` std PAL calls a handful of libc entry
- * points whose Linux names/layouts TigerOS does not expose directly. These are
- * real implementations over TigerOS libc and kernel calls, not stubs that
+ * points whose Linux names/layouts StoatOS does not expose directly. These are
+ * real implementations over StoatOS libc and kernel calls, not stubs that
  * pretend success:
  *   - the *64 file APIs,
- *   - the Linux stat64 structure (TigerOS's struct stat has a different field
+ *   - the Linux stat64 structure (StoatOS's struct stat has a different field
  *     order, so it is translated field by field),
- *   - gettid and futex through the TigerOS syscall numbers,
+ *   - gettid and futex through the StoatOS syscall numbers,
  *   - errno/strerror, realpath and readlink.
  * Stack-overflow probing reports failure so std falls back to no guard page
  * rather than being handed invented addresses. */
@@ -25,7 +25,7 @@
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
-#include <tiger/syscall.h>
+#include <stoat/syscall.h>
 
 /* x86_64 Linux `struct stat64` layout, as used by the libc crate. */
 struct linux_stat64 {
@@ -70,7 +70,7 @@ static void fill_linux_stat(const struct stat *source, struct linux_stat64 *targ
     target->st_ctime_nsec = source->st_ctim.tv_nsec;
 }
 
-/* The libc headers declare the POSIX TigerOS-layout stat64/fstat64. Rust std
+/* The libc headers declare the POSIX StoatOS-layout stat64/fstat64. Rust std
  * needs the Linux-layout translation under the same symbol, so use an asm
  * label instead of a conflicting C prototype. */
 int linux_stat64(const char *path, void *result) __asm__("stat64");
@@ -118,7 +118,7 @@ long syscall(long number, ...)
 
     switch (number) {
     case 186 /* SYS_gettid */:
-        return tiger_syscall(TIGER_SYS_GETTID_49, 0, 0, 0, 0);
+        return stoat_syscall(STOAT_SYS_GETTID_49, 0, 0, 0, 0);
     case 202 /* SYS_futex */: {
         int operation = (int)a;
         int command = operation & 0x7f;
@@ -128,10 +128,10 @@ long syscall(long number, ...)
                 const struct timespec *timeout = (const struct timespec *)d;
                 timeout_ms = timeout->tv_sec * 1000 + timeout->tv_nsec / 1000000;
             }
-            return tiger_syscall(TIGER_SYS_FUTEX_WAIT_50, (long)b, (long)c, timeout_ms, 0);
+            return stoat_syscall(STOAT_SYS_FUTEX_WAIT_50, (long)b, (long)c, timeout_ms, 0);
         }
         if (command == 1 /* FUTEX_WAKE */ || command == 10 /* FUTEX_WAKE_BITSET */) {
-            return tiger_syscall(TIGER_SYS_FUTEX_WAKE_51, (long)b, (long)c, 0, 0);
+            return stoat_syscall(STOAT_SYS_FUTEX_WAKE_51, (long)b, (long)c, 0, 0);
         }
         errno = ENOSYS;
         return -1;

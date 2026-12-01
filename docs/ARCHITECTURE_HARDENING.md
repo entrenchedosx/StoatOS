@@ -1,11 +1,11 @@
-# TigerOS Architecture Hardening
+# StoatOS Architecture Hardening
 
 Status: **in progress**. This is a working ledger, not a claim that the
 architectural maturity mission is complete. Every closed item below has a
 reproduction or a code-level invariant and a completed check; open items say so
 explicitly.
 
-Baseline commit: `f6a0399` (`tigerwin: give every Windows thread its own TEB and
+Baseline commit: `f6a0399` (`stoatwin: give every Windows thread its own TEB and
 TLS blocks`). Unrelated browser work in the tree is not part of this ledger.
 
 ## Priority key
@@ -139,8 +139,8 @@ required to include unchecked MMIO offsets used by `unsafe` driver code.
 ### Scope and method
 
 The inventory covers `kernel/src` plus every in-tree crate linked into the
-kernel image: `tiger-protocol`, `tiger-elf`, `tiger-fd`, `tiger-gfx`,
-`tiger-input`, `tiger-vfs`, `tiger-pkg` and `tiger-util`. The product build is
+kernel image: `stoat-protocol`, `stoat-elf`, `stoat-fd`, `stoat-gfx`,
+`stoat-input`, `stoat-vfs`, `stoat-pkg` and `stoat-util`. The product build is
 `cargo xtask build`; legacy in-kernel browser files behind `legacy-desktop` are
 listed separately and are not part of that build.
 
@@ -157,7 +157,7 @@ Counts at this HEAD:
 | Reachable from externally controlled input or ordinary user state | **0** | None found after the re-audit. This counts panic macros only; the two MMIO bounds gaps were repaired as unsafe arithmetic findings, not reclassified as panic sites. |
 | Justified fatal invariant | **208** | Boot prerequisites, lock/deadlock detection, scheduler owner checks and explicit API contracts; continuing would violate a memory-safety or lifecycle invariant. One `TRACE_WAIT` `expect` was removed and the new boot bounds assertion was added, keeping the total at 331. |
 | Self-test-only | **116** | Boot self-tests in `memory/selftest.rs`, `process/local.rs::selftest`, `drivers::bounds::selftest` and `kernel_thread_selftest`; failure is intentionally fatal and is itself the test result. |
-| Excluded from the product build | **7** | Legacy in-kernel browser behind `legacy-desktop`; product TigerBrowser is Ring 3. |
+| Excluded from the product build | **7** | Legacy in-kernel browser behind `legacy-desktop`; product StoatBrowser is Ring 3. |
 | **Total** | **331** | |
 
 The sizeable number of justified sites is expected in a kernel: allocation and
@@ -213,13 +213,13 @@ is bounded and can return `Full` or `AlreadyWaiting`; neither is a valid reason
 to abort the kernel. **Fix:** `Full` returns `EAGAIN`, `AlreadyWaiting` returns
 `EBUSY`, and the target/caller state is left unchanged so the tracer observes a
 defined failure. The wait-queue error behavior is covered by the existing host
-tests in `tiger-util`.
+tests in `stoat-util`.
 
 **Regression evidence.** `kernel/src/drivers/bounds.rs` contains pure checked
 layout helpers and `selftest()`; `drivers::bounds::selftest` runs during boot
 before any driver or user process, logs `driver MMIO bounds: PASS`, and the
-hardware gate now fails any variant missing that marker. `tiger-util` includes
-the same source under `#[cfg(test)]`, so `cargo test -p tiger-util` runs three
+hardware gate now fails any variant missing that marker. `stoat-util` includes
+the same source under `#[cfg(test)]`, so `cargo test -p stoat-util` runs three
 host tests including the hostile `DSTRD=15` and out-of-BAR/overlapping xHCI
 windows. The normal NVMe and xHCI paths are still driven by the real QEMU
 `q35-nvme-read`, `q35-xhci` and `q35-usb-hid` hardware variants. There is no
@@ -244,7 +244,7 @@ an unchecked user length or index.
 `munmap`, `madvise`, shared-memory attach/truncate and COW allocation use
 checked addition/multiplication before a range reaches a page-table walk.
 `load_segment`'s `patch_image` assert is reached only after `load_image` maps
-the rounded segment range; `tiger_elf::parse` bounds the file data by the
+the rounded segment range; `stoat_elf::parse` bounds the file data by the
 segment memory size, so a short or overlong segment is rejected with `ENOEXEC`
 rather than reaching the assert. `AddressSpace::drop` refuses to free the
 active CR3; the scheduler switches away before dropping a space. The remaining
@@ -268,7 +268,7 @@ offsets are computed from the driver's own validated layout; the
 `DmaBuffer::ptr` assertion is therefore an API contract, not a device-controlled
 index.
 
-**Filesystem and on-disk input (`tiger-vfs`, `tiger-pkg`).** COW metadata uses a
+**Filesystem and on-disk input (`stoat-vfs`, `stoat-pkg`).** COW metadata uses a
 bounded `Cursor` with `checked_add` before every slice; sector count is
 restricted to a format range and `block` references are bounded by that count.
 Snapshot capacity is checked (TIG-SEC-013). Tar/zlib decompression rejects a
@@ -340,9 +340,9 @@ The driver bounds regression is separate and runs even earlier:
 `drivers::bounds::selftest` executes during boot and logs
 `driver MMIO bounds: PASS`. `xtask/src/hardware.rs` asserts that marker for
 every hardware variant, so a helper regression fails the gate rather than relying
-on a driver-specific run. The `tiger-util` host test target includes the same
+on a driver-specific run. The `stoat-util` host test target includes the same
 source and runs the hostile-stride and out-of-window cases with
-`cargo test -p tiger-util`.
+`cargo test -p stoat-util`.
 
 Final 28 November 2026 evidence: the uninterrupted `cargo xtask build` plus
 `cargo xtask security --tcg --mem 1024` run passed with 70/70 C checks and 7/7
@@ -350,7 +350,7 @@ hardware variants, including `q35-smp2-user`, `q35-smp4-user` and
 `q35-smp8-user`. Every variant printed the `driver MMIO bounds self-test`
 PASS row, all three user variants printed `userspace panic-safety probes`,
 and every hardware summary reported `0 incomplete barrier(s)`. A focused
-`TIGEROS_HW_ONLY=q35-nvme-read,q35-xhci,q35-usb-hid` run passed 3/3; its
+`STOATOS_HW_ONLY=q35-nvme-read,q35-xhci,q35-usb-hid` run passed 3/3; its
 serial logs show `sector0=true`, `repeat_ok=true`, `invalid_lba_rejected=true`,
 `unaligned_rejected=true`, and xHCI `caplength=64 rtsoff=0x1000 dboff=0x2000;
 capability windows validated; running` with a keyboard and mouse enumerated.
@@ -411,42 +411,42 @@ classifier are both reproducible with `python tools/panic_inventory.py`.
 
 | # | Location | Kind | Class | Proof / reason |
 |---:|---|---|---|---|
-| 1 | `crates/tiger-elf/src/lib.rs:133` | `unwrap` | justified-invariant | `bytes(data, offset, 2)` returned exactly two bytes before the conversion. |
-| 2 | `crates/tiger-elf/src/lib.rs:136` | `unwrap` | justified-invariant | `bytes(data, offset, 4)` returned exactly four bytes before the conversion. |
-| 3 | `crates/tiger-elf/src/lib.rs:139` | `unwrap` | justified-invariant | `bytes(data, offset, 8)` returned exactly eight bytes before the conversion. |
-| 4 | `crates/tiger-fd/src/lib.rs:283` | `expect` | justified-invariant | The slot was checked `Some` immediately above the take. |
-| 5 | `crates/tiger-fd/src/stack.rs:102` | `debug_assert` | justified-invariant | The ELF argument-vector writer checks each vector slot against `strings_start` before advancing; this debug assertion verifies the stack-layout contract, not untrusted input. |
-| 6 | `crates/tiger-gfx/src/canvas.rs:147` | `assert` | justified-invariant | `Canvas::new` is an explicit API contract: stride must cover width. Kernel callers pass `Surface`'s own width. |
-| 7 | `crates/tiger-gfx/src/canvas.rs:149` | `assert` | justified-invariant | `Canvas::new` requires a buffer matching the stated geometry; `Surface::canvas` supplies it. |
-| 8 | `crates/tiger-gfx/src/canvas.rs:252` | `debug_assert` | justified-invariant | The clipping path has already clamped `bx0..bx1` to the buffer; debug-only assertion. |
-| 9 | `crates/tiger-protocol/src/abi.rs:709` | `unwrap` | justified-invariant | `AbiInfo::from_bytes` accepts the exact `ABI_INFO_BYTES` array; eight fields occupy bytes 0..64, so every `index * 8..index * 8 + 8` range is in bounds. |
-| 10 | `crates/tiger-protocol/src/abi.rs:797` | `unwrap` | justified-invariant | `SandboxInfo::from_bytes` accepts the exact `SANDBOX_INFO_BYTES` array; every word index is a compile-time field index inside that record. |
-| 11 | `crates/tiger-protocol/src/abi.rs:841` | `unwrap` | justified-invariant | `RandomInfo::from_bytes` accepts the exact `RANDOM_INFO_BYTES` array; four words occupy the whole record. |
-| 12 | `crates/tiger-protocol/src/abi.rs:894` | `unwrap` | justified-invariant | `SpawnSpec::from_bytes` accepts the exact `SPAWN_SPEC_BYTES` array; every word index is a fixed field index inside that record. |
-| 13 | `crates/tiger-protocol/src/lib.rs:45` | `unwrap` | justified-invariant | `MemoryInfo::from_bytes` accepts an exact `[u8; MEMORY_INFO_BYTES]` and every index is 0..=3, so all four eight-byte ranges are in bounds. |
-| 14 | `crates/tiger-protocol/src/lib.rs:396` | `unwrap` | justified-invariant | `SurfaceInfo::from_bytes` accepts an exact `[u8; SURFACE_INFO_BYTES]`; six fields occupy bytes 8..32 and all indices are 0..=5. |
-| 15 | `crates/tiger-protocol/src/lib.rs:398` | `unwrap` | justified-invariant | Same exact `SURFACE_INFO_BYTES` record as line 396; bytes 0..8 hold the address. |
-| 16 | `crates/tiger-protocol/src/lib.rs:443` | `unwrap` | justified-invariant | `SurfacePresent::from_bytes` accepts an exact `[u8; SURFACE_PRESENT_BYTES]`; six fields occupy bytes 0..24 and all indices are 0..=5. |
-| 17 | `crates/tiger-protocol/src/lib.rs:792` | `assert` | justified-invariant | Compile-time layout guard for the ABI `CreateSpec`; a size change must be an intentional ABI revision, not runtime input. |
-| 18 | `crates/tiger-protocol/src/lib.rs:793` | `assert` | justified-invariant | Compile-time layout guard for `PresentSpec`, the exact-size record consumed by the GUI syscall. |
-| 19 | `crates/tiger-protocol/src/lib.rs:794` | `assert` | justified-invariant | Compile-time layout guard for `Event`, the fixed-size event ring record. |
-| 20 | `crates/tiger-protocol/src/lib.rs:795` | `assert` | justified-invariant | Compile-time layout guard for `DirRecord`, the fixed-size directory ABI record. |
-| 21 | `crates/tiger-protocol/src/lib.rs:796` | `assert` | justified-invariant | Compile-time layout guard for `FileInfo`, the fixed-size stat record. |
-| 22 | `crates/tiger-protocol/src/lib.rs:797` | `assert` | justified-invariant | Compile-time layout guard for `FileIo`, the exact 48-byte read/write request record. |
-| 23 | `crates/tiger-protocol/src/lib.rs:798` | `assert` | justified-invariant | Compile-time layout guard tying `MemoryInfo` to its wire length. |
-| 24 | `crates/tiger-util/src/bitmap.rs:39` | `assert` | justified-invariant | `FrameBitmap::new` documents and enforces its allocation precondition: the kernel passes a bitmap sized from the firmware frame count, so a short slice is a boot allocator wiring defect. |
-| 25 | `crates/tiger-util/src/bitmap.rs:106` | `debug_assert` | justified-invariant | Padding bits past `frames` stay set in `new`, so a clear bit found by `alloc` always names a valid frame; the debug assertion catches allocator bitmap corruption. |
-| 26 | `crates/tiger-util/src/cmdline.rs:139` | `unwrap` | justified-invariant | The match arm guard is `env.is_some()`, and the parser is single-threaded on this value; the unwrap cannot observe `None`. |
-| 27 | `crates/tiger-util/src/cmdline.rs:161` | `unwrap` | justified-invariant | The enclosing arm guard is `env.is_some()`; the parser is single-threaded and does not mutate `env` between guard and call. |
-| 28 | `crates/tiger-util/src/cmdline.rs:165` | `unwrap` | justified-invariant | The `~` arm is guarded by `env.is_some()` and then calls the environment accessor; no concurrent mutation is possible in this parser. |
-| 29 | `crates/tiger-util/src/waitqueue.rs:51` | `unwrap` | justified-invariant | `slot.is_some_and(\|entry\| entry.event == event)` proves the same slot is `Some` for the immediately following `take`; no other code runs between them. |
-| 30 | `crates/tiger-vfs/src/cowfs.rs:355` | `unwrap` | justified-invariant | `h` is a fixed 512-byte sector and `n` is one of the fixed header offsets. |
-| 31 | `crates/tiger-vfs/src/cowfs.rs:356` | `unwrap` | justified-invariant | Same fixed 512-byte sector and header offsets as line 355. |
-| 32 | `crates/tiger-vfs/src/cowfs.rs:412` | `unwrap` | justified-invariant | `Cursor::take(4)` just returned exactly four bytes. |
-| 33 | `crates/tiger-vfs/src/cowfs.rs:431` | `unwrap` | justified-invariant | `Cursor::take(2)` just returned exactly two bytes. |
-| 34 | `crates/tiger-vfs/src/cowfs.rs:432` | `unwrap` | justified-invariant | `Cursor::take(8)` just returned exactly eight bytes. |
+| 1 | `crates/stoat-elf/src/lib.rs:133` | `unwrap` | justified-invariant | `bytes(data, offset, 2)` returned exactly two bytes before the conversion. |
+| 2 | `crates/stoat-elf/src/lib.rs:136` | `unwrap` | justified-invariant | `bytes(data, offset, 4)` returned exactly four bytes before the conversion. |
+| 3 | `crates/stoat-elf/src/lib.rs:139` | `unwrap` | justified-invariant | `bytes(data, offset, 8)` returned exactly eight bytes before the conversion. |
+| 4 | `crates/stoat-fd/src/lib.rs:283` | `expect` | justified-invariant | The slot was checked `Some` immediately above the take. |
+| 5 | `crates/stoat-fd/src/stack.rs:102` | `debug_assert` | justified-invariant | The ELF argument-vector writer checks each vector slot against `strings_start` before advancing; this debug assertion verifies the stack-layout contract, not untrusted input. |
+| 6 | `crates/stoat-gfx/src/canvas.rs:147` | `assert` | justified-invariant | `Canvas::new` is an explicit API contract: stride must cover width. Kernel callers pass `Surface`'s own width. |
+| 7 | `crates/stoat-gfx/src/canvas.rs:149` | `assert` | justified-invariant | `Canvas::new` requires a buffer matching the stated geometry; `Surface::canvas` supplies it. |
+| 8 | `crates/stoat-gfx/src/canvas.rs:252` | `debug_assert` | justified-invariant | The clipping path has already clamped `bx0..bx1` to the buffer; debug-only assertion. |
+| 9 | `crates/stoat-protocol/src/abi.rs:709` | `unwrap` | justified-invariant | `AbiInfo::from_bytes` accepts the exact `ABI_INFO_BYTES` array; eight fields occupy bytes 0..64, so every `index * 8..index * 8 + 8` range is in bounds. |
+| 10 | `crates/stoat-protocol/src/abi.rs:797` | `unwrap` | justified-invariant | `SandboxInfo::from_bytes` accepts the exact `SANDBOX_INFO_BYTES` array; every word index is a compile-time field index inside that record. |
+| 11 | `crates/stoat-protocol/src/abi.rs:841` | `unwrap` | justified-invariant | `RandomInfo::from_bytes` accepts the exact `RANDOM_INFO_BYTES` array; four words occupy the whole record. |
+| 12 | `crates/stoat-protocol/src/abi.rs:894` | `unwrap` | justified-invariant | `SpawnSpec::from_bytes` accepts the exact `SPAWN_SPEC_BYTES` array; every word index is a fixed field index inside that record. |
+| 13 | `crates/stoat-protocol/src/lib.rs:45` | `unwrap` | justified-invariant | `MemoryInfo::from_bytes` accepts an exact `[u8; MEMORY_INFO_BYTES]` and every index is 0..=3, so all four eight-byte ranges are in bounds. |
+| 14 | `crates/stoat-protocol/src/lib.rs:396` | `unwrap` | justified-invariant | `SurfaceInfo::from_bytes` accepts an exact `[u8; SURFACE_INFO_BYTES]`; six fields occupy bytes 8..32 and all indices are 0..=5. |
+| 15 | `crates/stoat-protocol/src/lib.rs:398` | `unwrap` | justified-invariant | Same exact `SURFACE_INFO_BYTES` record as line 396; bytes 0..8 hold the address. |
+| 16 | `crates/stoat-protocol/src/lib.rs:443` | `unwrap` | justified-invariant | `SurfacePresent::from_bytes` accepts an exact `[u8; SURFACE_PRESENT_BYTES]`; six fields occupy bytes 0..24 and all indices are 0..=5. |
+| 17 | `crates/stoat-protocol/src/lib.rs:792` | `assert` | justified-invariant | Compile-time layout guard for the ABI `CreateSpec`; a size change must be an intentional ABI revision, not runtime input. |
+| 18 | `crates/stoat-protocol/src/lib.rs:793` | `assert` | justified-invariant | Compile-time layout guard for `PresentSpec`, the exact-size record consumed by the GUI syscall. |
+| 19 | `crates/stoat-protocol/src/lib.rs:794` | `assert` | justified-invariant | Compile-time layout guard for `Event`, the fixed-size event ring record. |
+| 20 | `crates/stoat-protocol/src/lib.rs:795` | `assert` | justified-invariant | Compile-time layout guard for `DirRecord`, the fixed-size directory ABI record. |
+| 21 | `crates/stoat-protocol/src/lib.rs:796` | `assert` | justified-invariant | Compile-time layout guard for `FileInfo`, the fixed-size stat record. |
+| 22 | `crates/stoat-protocol/src/lib.rs:797` | `assert` | justified-invariant | Compile-time layout guard for `FileIo`, the exact 48-byte read/write request record. |
+| 23 | `crates/stoat-protocol/src/lib.rs:798` | `assert` | justified-invariant | Compile-time layout guard tying `MemoryInfo` to its wire length. |
+| 24 | `crates/stoat-util/src/bitmap.rs:39` | `assert` | justified-invariant | `FrameBitmap::new` documents and enforces its allocation precondition: the kernel passes a bitmap sized from the firmware frame count, so a short slice is a boot allocator wiring defect. |
+| 25 | `crates/stoat-util/src/bitmap.rs:106` | `debug_assert` | justified-invariant | Padding bits past `frames` stay set in `new`, so a clear bit found by `alloc` always names a valid frame; the debug assertion catches allocator bitmap corruption. |
+| 26 | `crates/stoat-util/src/cmdline.rs:139` | `unwrap` | justified-invariant | The match arm guard is `env.is_some()`, and the parser is single-threaded on this value; the unwrap cannot observe `None`. |
+| 27 | `crates/stoat-util/src/cmdline.rs:161` | `unwrap` | justified-invariant | The enclosing arm guard is `env.is_some()`; the parser is single-threaded and does not mutate `env` between guard and call. |
+| 28 | `crates/stoat-util/src/cmdline.rs:165` | `unwrap` | justified-invariant | The `~` arm is guarded by `env.is_some()` and then calls the environment accessor; no concurrent mutation is possible in this parser. |
+| 29 | `crates/stoat-util/src/waitqueue.rs:51` | `unwrap` | justified-invariant | `slot.is_some_and(\|entry\| entry.event == event)` proves the same slot is `Some` for the immediately following `take`; no other code runs between them. |
+| 30 | `crates/stoat-vfs/src/cowfs.rs:355` | `unwrap` | justified-invariant | `h` is a fixed 512-byte sector and `n` is one of the fixed header offsets. |
+| 31 | `crates/stoat-vfs/src/cowfs.rs:356` | `unwrap` | justified-invariant | Same fixed 512-byte sector and header offsets as line 355. |
+| 32 | `crates/stoat-vfs/src/cowfs.rs:412` | `unwrap` | justified-invariant | `Cursor::take(4)` just returned exactly four bytes. |
+| 33 | `crates/stoat-vfs/src/cowfs.rs:431` | `unwrap` | justified-invariant | `Cursor::take(2)` just returned exactly two bytes. |
+| 34 | `crates/stoat-vfs/src/cowfs.rs:432` | `unwrap` | justified-invariant | `Cursor::take(8)` just returned exactly eight bytes. |
 | 35 | `kernel/src/apps/files.rs:1612` | `expect` | justified-invariant | The drag was assigned in the immediately preceding branch; the reference is taken after that assignment. |
-| 36 | `kernel/src/apps/mod.rs:288` | `unreachable` | justified-invariant | Product builds launch TigerBrowser in Ring 3; `Wm::open` never calls this fallback without `legacy-desktop`. |
+| 36 | `kernel/src/apps/mod.rs:288` | `unreachable` | justified-invariant | Product builds launch StoatBrowser in Ring 3; `Wm::open` never calls this fallback without `legacy-desktop`. |
 | 37 | `kernel/src/apps/os_installer_live.rs:299` | `expect` | justified-invariant | `job` is checked for `Some` immediately above the borrow. |
 | 38 | `kernel/src/apps/terminal/mod.rs:72` | `expect` | justified-invariant | `wrap` starts with one row and appends a fresh row before every wrap, so `last_mut` is always `Some`. |
 | 39 | `kernel/src/apps/terminal/mod.rs:82` | `expect` | justified-invariant | `wrap` starts with one row and only takes this path without pushing, so `last_mut` is always `Some`. |
@@ -744,8 +744,8 @@ classifier are both reproducible with `python tools/panic_inventory.py`.
 | 331 | `kernel/src/apps/browser/svg.rs:415` | `unwrap` | excluded-from-product | Compiled only behind `legacy-desktop`; product browser is Ring 3. |
 ## P1 — privilege isolation
 
-Verified: the product TigerBrowser is a Ring 3 `/bin/tiger-browser.elf`
-(`userspace/src/tiger_browser.rs`) using the shared client applications crate.
+Verified: the product StoatBrowser is a Ring 3 `/bin/stoat-browser.elf`
+(`userspace/src/stoat_browser.rs`) using the shared client applications crate.
 It is not the legacy in-kernel browser, which is compiled only under
 `legacy-desktop`.
 
@@ -783,12 +783,12 @@ and runtime mitigation verification remain open.
 | Check | Result |
 | --- | --- |
 | `cargo xtask build` | pass |
-| `TIGEROS_HW_ONLY=q35-smp2-user,q35-smp4-user cargo xtask hardware --tcg --mem 1024` | 2/2 variants pass |
-| `TIGEROS_HW_ONLY=q35-smp8-user cargo xtask hardware --tcg --mem 1024` | 1/1 pass; 8 CPUs, 7/7 TLB acknowledgements, workload used 6 CPUs |
-| `TIGEROS_HW_ONLY=q35-smp2-user cargo xtask hardware --mem 1024` (WHPX) | 1/1 pass; `0 incomplete barrier(s)` |
-| `TIGEROS_HW_ONLY=q35-smp8-user cargo xtask hardware --mem 1024` (WHPX) | 1/1 pass; `0 incomplete barrier(s)` |
+| `STOATOS_HW_ONLY=q35-smp2-user,q35-smp4-user cargo xtask hardware --tcg --mem 1024` | 2/2 variants pass |
+| `STOATOS_HW_ONLY=q35-smp8-user cargo xtask hardware --tcg --mem 1024` | 1/1 pass; 8 CPUs, 7/7 TLB acknowledgements, workload used 6 CPUs |
+| `STOATOS_HW_ONLY=q35-smp2-user cargo xtask hardware --mem 1024` (WHPX) | 1/1 pass; `0 incomplete barrier(s)` |
+| `STOATOS_HW_ONLY=q35-smp8-user cargo xtask hardware --mem 1024` (WHPX) | 1/1 pass; `0 incomplete barrier(s)` |
 | `cargo xtask smp --tcg --mem 1024` | **7/7 variants pass** |
-| `TIGEROS_HW_ONLY=q35-smp2-user cargo xtask hardware --tcg --mem 1024` after panic probes | **28/28 checks**; `panic-safety probes PASS` and `0 incomplete barrier(s)` |
+| `STOATOS_HW_ONLY=q35-smp2-user cargo xtask hardware --tcg --mem 1024` after panic probes | **28/28 checks**; `panic-safety probes PASS` and `0 incomplete barrier(s)` |
 | `cargo xtask build` after panic probes | pass |
 | `cargo xtask security --tcg --mem 1024` | **PASS: host tests, C suite 70/70, all 7 hardware variants, 0 failures**; user variants report `panic-safety probes PASS` and `0 incomplete barrier(s)` |
 

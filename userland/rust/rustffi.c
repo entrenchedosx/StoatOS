@@ -9,15 +9,15 @@
 #include <sys/uio.h>
 #include <time.h>
 
-int tiger_c_add(int a, int b)
+int stoat_c_add(int a, int b)
 {
     return a + b;
 }
 
 /* ABI values are produced by the same C compiler and headers that build the
- * TigerOS libc. Rust compares these with size_of/offset_of! at runtime, so a
+ * StoatOS libc. Rust compares these with size_of/offset_of! at runtime, so a
  * Rust struct that silently copies a Linux layout fails the guest test. */
-size_t tiger_abi_value(int which)
+size_t stoat_abi_value(int which)
 {
     switch (which) {
     case 1:

@@ -1,8 +1,8 @@
 /*
- * In-OS C development acceptance test (Project TigerForge, phase 37).
+ * In-OS C development acceptance test (Project StoatForge, phase 37).
  *
  * Started by the kernel at boot from /etc/startup-apps in a dedicated
- * validation image. It performs the whole developer workflow *inside TigerOS*:
+ * validation image. It performs the whole developer workflow *inside StoatOS*:
  *
  *   boot 1: create a C source under /home, compile it with /usr/bin/cc (the
  *           genuine TinyCC port), inspect the ELF, run it as a separate Ring 3
@@ -16,7 +16,7 @@
  * The host harness (`cargo xtask devflow`) reads the serial log; it does not
  * compile anything for these checks.
  */
-// tiger-stack: 384
+// stoat-stack: 384
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -25,10 +25,10 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
-#include <tiger/tiger.h>
+#include <stoat/stoat.h>
 #include <unistd.h>
 
-#define PROJECT "/home/tiger/Projects/hello"
+#define PROJECT "/home/stoat/Projects/hello"
 #define COMPILER "/usr/bin/cc"
 #define MARKER PROJECT "/.boot1"
 
@@ -81,9 +81,9 @@ static int run(const char *path, char *const arguments[], const char *cwd, Captu
         capture->spawn_errno = errno;
         return -1;
     }
-    struct tiger_fd_map map[2] = {{.child = 1, .parent = out[1]}, {.child = 2, .parent = out[1]}};
+    struct stoat_fd_map map[2] = {{.child = 1, .parent = out[1]}, {.child = 2, .parent = out[1]}};
     char *const environment[] = {NULL};
-    pid_t pid = tiger_spawnv(path, arguments, environment, cwd, map, 2);
+    pid_t pid = stoat_spawnv(path, arguments, environment, cwd, map, 2);
     int saved = errno;
     close(out[1]);
     if (pid < 0) {
@@ -313,7 +313,7 @@ static void describe_elf(const char *path)
     if (symtab_offset == 0 || strtab_offset == 0 || symtab_entsize == 0) {
         return;
     }
-    static const char *wanted[] = {"_start",       "__tiger_start",     "main",           "printf",
+    static const char *wanted[] = {"_start",       "__stoat_start",     "main",           "printf",
                                    "exit",         "__init_array_start", "__init_array_end", "__fini_array_start",
                                    "__fini_array_end"};
     for (unsigned long long i = 1; i * symtab_entsize < symtab_size; i++) {
@@ -348,17 +348,17 @@ static const char HELLO_V1[] =
     "\n"
     "int main(void)\n"
     "{\n"
-    "    printf(\"hello from tigeros c v1\\n\");\n"
+    "    printf(\"hello from stoatos c v1\\n\");\n"
     "    return 7;\n"
     "}\n";
 
 static const char HELLO_V2[] =
     "#include <stdio.h>\n"
     "\n"
-    "/* Edited inside TigerOS after a reboot. */\n"
+    "/* Edited inside StoatOS after a reboot. */\n"
     "int main(void)\n"
     "{\n"
-    "    printf(\"hello from tigeros c v2\\n\");\n"
+    "    printf(\"hello from stoatos c v2\\n\");\n"
     "    return 3;\n"
     "}\n";
 
@@ -371,12 +371,12 @@ static const char BROKEN_C[] =
     "}\n";
 
 static const char MATHLIB_C[] =
-    "int tiger_add(int a, int b)\n"
+    "int stoat_add(int a, int b)\n"
     "{\n"
     "    return a + b;\n"
     "}\n"
     "\n"
-    "int tiger_mul(int a, int b)\n"
+    "int stoat_mul(int a, int b)\n"
     "{\n"
     "    return a * b;\n"
     "}\n";
@@ -384,12 +384,12 @@ static const char MATHLIB_C[] =
 static const char MULTI_MAIN_C[] =
     "#include <stdio.h>\n"
     "\n"
-    "extern int tiger_add(int a, int b);\n"
-    "extern int tiger_mul(int a, int b);\n"
+    "extern int stoat_add(int a, int b);\n"
+    "extern int stoat_mul(int a, int b);\n"
     "\n"
     "int main(void)\n"
     "{\n"
-    "    printf(\"multi %d %d\\n\", tiger_add(20, 22), tiger_mul(6, 7));\n"
+    "    printf(\"multi %d %d\\n\", stoat_add(20, 22), stoat_mul(6, 7));\n"
     "    return 0;\n"
     "}\n";
 
@@ -409,14 +409,14 @@ static const char LAB_C[] =
     "        return 3;\n"
     "    memset(block, 'A', 4095);\n"
     "    block[4095] = '\\0';\n"
-    "    FILE *file = fopen(\"/home/tiger/Projects/hello/lab.txt\", \"w\");\n"
+    "    FILE *file = fopen(\"/home/stoat/Projects/hello/lab.txt\", \"w\");\n"
     "    if (file == NULL) {\n"
     "        free(block);\n"
     "        return 4;\n"
     "    }\n"
     "    fprintf(file, \"argv=%s len=%d\\n\", argv[1], (int)strlen(block));\n"
     "    fclose(file);\n"
-    "    file = fopen(\"/home/tiger/Projects/hello/lab.txt\", \"r\");\n"
+    "    file = fopen(\"/home/stoat/Projects/hello/lab.txt\", \"r\");\n"
     "    if (file == NULL) {\n"
     "        free(block);\n"
     "        return 5;\n"
@@ -475,7 +475,7 @@ static int compile(const char *cwd, Capture *capture, char *const arguments[])
 
 static void prepare_project(void)
 {
-    mkdir("/home/tiger/Projects", 0755);
+    mkdir("/home/stoat/Projects", 0755);
     mkdir(PROJECT, 0755);
 }
 
@@ -518,7 +518,7 @@ static void test_hello(void)
         describe_elf(PROJECT "/hello.elf");
     }
     report("hello-executed", ran, "the new ELF could not be started: %s", why);
-    report("hello-stdout", ran && strcmp(program.text, "hello from tigeros c v1\n") == 0, "stdout was [%s]", program.text);
+    report("hello-stdout", ran && strcmp(program.text, "hello from stoatos c v1\n") == 0, "stdout was [%s]", program.text);
     report("hello-exit-status", ran && program.status == 7, "the program exited %d, wanted 7", program.status);
 }
 
@@ -632,7 +632,7 @@ static void test_source_persistence(void)
     report("source-persisted", size == (long)strlen(HELLO_V1) && strcmp(text, HELLO_V1) == 0,
            "hello.c did not read back exactly (%ld bytes)", size);
     /* Flush the filesystem before the host powers the machine off hard. */
-    tiger_syscall(TIGER_SYS_SYNC_38, 0, 0, 0, 0);
+    stoat_syscall(STOAT_SYS_SYNC_38, 0, 0, 0, 0);
 }
 
 static void phase_one(void)
@@ -674,15 +674,15 @@ static void phase_two(void)
     int ran = run(PROJECT "/hello2.elf", program_argv, PROJECT, &program) == 0;
     explain(&program, why, sizeof why);
     report("new-binary-executed", ran, "%s", why);
-    report("new-behaviour", ran && program.status == 3 && strcmp(program.text, "hello from tigeros c v2\n") == 0,
+    report("new-behaviour", ran && program.status == 3 && strcmp(program.text, "hello from stoatos c v2\n") == 0,
            "status=%d output=[%s]", program.status, program.text);
 
     Capture old;
     char *old_argv[] = {PROJECT "/hello.elf", NULL};
     int old_ran = run(PROJECT "/hello.elf", old_argv, PROJECT, &old) == 0;
-    report("old-binary-retained", old_ran && old.status == 7 && strcmp(old.text, "hello from tigeros c v1\n") == 0,
+    report("old-binary-retained", old_ran && old.status == 7 && strcmp(old.text, "hello from stoatos c v1\n") == 0,
            "the binary from boot 1 changed or vanished: status=%d output=[%s]", old.status, old.text);
-    tiger_syscall(TIGER_SYS_SYNC_38, 0, 0, 0, 0);
+    stoat_syscall(STOAT_SYS_SYNC_38, 0, 0, 0, 0);
 }
 
 int main(void)

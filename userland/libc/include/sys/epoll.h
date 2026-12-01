@@ -1,7 +1,7 @@
 #ifndef _SYS_EPOLL_H
 #define _SYS_EPOLL_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 __BEGIN_DECLS
 
 #include <stdint.h>

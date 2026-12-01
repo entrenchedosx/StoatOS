@@ -1,4 +1,4 @@
-//! Rust `std` acceptance test for TigerOS: four threads synchronize shared
+//! Rust `std` acceptance test for StoatOS: four threads synchronize shared
 //! data, files persist across a guest reboot, a C function and a C++ object are
 //! called through FFI, real TCP sockets are exercised, and the process exits
 //! normally. Every check is printed by the guest itself.
@@ -14,13 +14,13 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 extern "C" {
-    fn tiger_c_add(a: i32, b: i32) -> i32;
-    fn tiger_cxx_roundtrip(a: i32, b: i32) -> i32;
-    fn tiger_abi_value(which: i32) -> usize;
+    fn stoat_c_add(a: i32, b: i32) -> i32;
+    fn stoat_cxx_roundtrip(a: i32, b: i32) -> i32;
+    fn stoat_abi_value(which: i32) -> usize;
 }
 
 #[no_mangle]
-pub extern "C" fn tiger_rust_add(a: i32, b: i32) -> i32 {
+pub extern "C" fn stoat_rust_add(a: i32, b: i32) -> i32 {
     a + b
 }
 
@@ -35,12 +35,12 @@ fn rt_check(name: &str, ok: bool) {
 static FAILURES: AtomicUsize = AtomicUsize::new(0);
 
 fn main() {
-    #[cfg(not(target_os = "tigeros"))]
-    compile_error!("rt-rust must be compiled for the native TigerOS target");
-    println!("rt: target_os=tigeros={}", cfg!(target_os = "tigeros"));
+    #[cfg(not(target_os = "stoatos"))]
+    compile_error!("rt-rust must be compiled for the native StoatOS target");
+    println!("rt: target_os=stoatos={}", cfg!(target_os = "stoatos"));
     println!("rt: args={}", std::env::args().count());
-    std::env::set_var("TIGEROS_RUST_ENV", "ok");
-    rt_check("rust-environment", std::env::var("TIGEROS_RUST_ENV").is_ok_and(|v| v == "ok"));
+    std::env::set_var("STOATOS_RUST_ENV", "ok");
+    rt_check("rust-environment", std::env::var("STOATOS_RUST_ENV").is_ok_and(|v| v == "ok"));
     let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
     use std::hash::{BuildHasher, Hasher};
     hasher.write_u8(1);
@@ -102,13 +102,13 @@ fn main() {
         ("sockaddr.size", size_of::<libc::sockaddr>(), 15),
     ];
     for (name, rust, c_id) in &mut abi {
-        let c = unsafe { tiger_abi_value(*c_id) };
+        let c = unsafe { stoat_abi_value(*c_id) };
         rt_check(&format!("rust-abi-{name}"), *rust == c);
     }
 
     // /home is the writable data disk; /tmp is per-boot ramfs.
     let path = "/home/rt-rust-persistent.txt";
-    let expected = "tigeros-rust-std";
+    let expected = "stoatos-rust-std";
     if fs::metadata(path).is_ok() {
         let mut text = String::new();
         File::open(path)
@@ -150,14 +150,14 @@ fn main() {
     })().unwrap_or(false);
     rt_check("rust-filesystem-directories-seek", filesystem_ops);
 
-    let sum = unsafe { tiger_c_add(19, 23) };
+    let sum = unsafe { stoat_c_add(19, 23) };
     rt_check("rust-c-ffi", sum == 42);
-    let cxx = unsafe { tiger_cxx_roundtrip(19, 23) };
+    let cxx = unsafe { stoat_cxx_roundtrip(19, 23) };
     rt_check("rust-cxx-ffi-roundtrip", cxx == 84);
 
     let child = Command::new("/bin/c-hello.elf").arg("rust-spawn").output();
     let process_ok = child.is_ok_and(|output| {
-        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("Hello from C on TigerOS")
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("Hello from C on StoatOS")
     });
     rt_check("rust-process-spawn-wait", process_ok);
 

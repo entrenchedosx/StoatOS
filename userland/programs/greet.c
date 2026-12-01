@@ -19,7 +19,7 @@ int main(void)
             printf("Please type a name.\n");
             continue;
         }
-        printf("Hello, %s! Welcome to TigerOS.\n", name);
+        printf("Hello, %s! Welcome to StoatOS.\n", name);
         greeted++;
         if (strcmp(name, "quit") == 0) {
             return 3;

@@ -11,10 +11,10 @@
  * followed by `ctest: SUMMARY pass=N fail=M`. The host harness (`cargo xtask
  * ctest`) reads that log from the serial port.
  *
- * Phase: if /home/tiger/ctest/persist.dat exists the machine has been
+ * Phase: if /home/stoat/ctest/persist.dat exists the machine has been
  * restarted since the previous run wrote it, and only the persistence check runs.
  */
-// tiger-stack: 128
+// stoat-stack: 128
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -24,10 +24,10 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
-#include <tiger/tiger.h>
+#include <stoat/stoat.h>
 #include <unistd.h>
 
-#define PERSIST_FILE "/home/tiger/ctest/persist.dat"
+#define PERSIST_FILE "/home/stoat/ctest/persist.dat"
 
 static int passed, failed;
 
@@ -97,9 +97,9 @@ static int run(const char *name, char *const arguments[], char *const environmen
         capture->spawn_errno = errno;
         return -1;
     }
-    struct tiger_fd_map map[2] = {{.child = 1, .parent = out[1]}, {.child = 0, .parent = stdin_fd}};
+    struct stoat_fd_map map[2] = {{.child = 1, .parent = out[1]}, {.child = 0, .parent = stdin_fd}};
     char *const no_environment[] = {NULL};
-    pid_t pid = tiger_spawnv(program_path(name), argv, environment ? environment : no_environment, cwd, map,
+    pid_t pid = stoat_spawnv(program_path(name), argv, environment ? environment : no_environment, cwd, map,
                              stdin_fd >= 0 ? 2 : 1);
     int saved = errno;
     close(out[1]);
@@ -142,7 +142,7 @@ static void test_hello_on_the_console(void)
      * its text reaches the serial log directly. */
     char *argv[] = {(char *)program_path("hello"), "console", NULL};
     char *environment[] = {NULL};
-    pid_t pid = tiger_spawnv(program_path("hello"), argv, environment, NULL, NULL, 0);
+    pid_t pid = stoat_spawnv(program_path("hello"), argv, environment, NULL, NULL, 0);
     int status = -1;
     int ok = pid > 0 && waitpid(pid, &status, 0) == pid && WEXITSTATUS(status) == 0;
     report("hello-console", ok, "pid=%d status=%d errno=%d", (int)pid, status, errno);
@@ -152,7 +152,7 @@ static void test_hello_captured(void)
 {
     Capture c;
     int ran = run("hello", NULL, NULL, NULL, -1, &c) == 0;
-    int ok = ran && c.status == 0 && strcmp(c.text, "Hello from C on TigerOS! argc=1 argv0=/bin/c-hello.elf\n") == 0;
+    int ok = ran && c.status == 0 && strcmp(c.text, "Hello from C on StoatOS! argc=1 argv0=/bin/c-hello.elf\n") == 0;
     char why[300];
     explain(&c, why, sizeof why);
     report("hello-output", ok, "%s", why);
@@ -162,11 +162,11 @@ static void test_arguments_environment_cwd(void)
 {
     Capture c;
     char *arguments[] = {"one", "two words", "", "last", NULL};
-    char *environment[] = {"TIGER_TEST=hello env", "OTHER=1", NULL};
+    char *environment[] = {"STOAT_TEST=hello env", "OTHER=1", NULL};
     int ran = run("args", arguments, environment, "/tmp", -1, &c) == 0;
     int ok = ran && c.status == 0 && contains(&c, "argc=5\n") && contains(&c, "argv[0]=[/bin/c-args.elf]\n") &&
              contains(&c, "argv[1]=[one]\n") && contains(&c, "argv[2]=[two words]\n") && contains(&c, "argv[3]=[]\n") &&
-             contains(&c, "argv[4]=[last]\n") && contains(&c, "argv[argc]=NULL\n") && contains(&c, "TIGER_TEST=[hello env]\n") &&
+             contains(&c, "argv[4]=[last]\n") && contains(&c, "argv[argc]=NULL\n") && contains(&c, "STOAT_TEST=[hello env]\n") &&
              contains(&c, "environ=2\n") && contains(&c, "cwd=[/tmp]\n") && contains(&c, "abi=1.21 features=0x7fffffff\n");
     char why[300];
     explain(&c, why, sizeof why);
@@ -174,7 +174,7 @@ static void test_arguments_environment_cwd(void)
 
     /* The working directory is inherited when none is given. */
     int ran2 = run("args", NULL, NULL, NULL, -1, &c) == 0;
-    report("cwd-inherited", ran2 && contains(&c, "cwd=[/home/tiger]\n") && contains(&c, "TIGER_TEST=[(unset)]\n") && contains(&c, "environ=0\n"),
+    report("cwd-inherited", ran2 && contains(&c, "cwd=[/home/stoat]\n") && contains(&c, "STOAT_TEST=[(unset)]\n") && contains(&c, "environ=0\n"),
            "output=[%s]", c.text);
 }
 
@@ -254,10 +254,10 @@ static void test_isolation(void)
     char *env[] = {NULL};
     char *argv_a[] = {(char *)program_path("isolation"), "17", "40", NULL};
     char *argv_b[] = {(char *)program_path("isolation"), "200", "40", NULL};
-    struct tiger_fd_map map_a = {.child = 1, .parent = out_a[1]};
-    struct tiger_fd_map map_b = {.child = 1, .parent = out_b[1]};
-    pid_t pa = tiger_spawnv(program_path("isolation"), argv_a, env, NULL, &map_a, 1);
-    pid_t pb = tiger_spawnv(program_path("isolation"), argv_b, env, NULL, &map_b, 1);
+    struct stoat_fd_map map_a = {.child = 1, .parent = out_a[1]};
+    struct stoat_fd_map map_b = {.child = 1, .parent = out_b[1]};
+    pid_t pa = stoat_spawnv(program_path("isolation"), argv_a, env, NULL, &map_a, 1);
+    pid_t pb = stoat_spawnv(program_path("isolation"), argv_b, env, NULL, &map_b, 1);
     close(out_a[1]);
     close(out_b[1]);
     if (pa < 0 || pb < 0) {
@@ -369,8 +369,8 @@ static void test_descriptor_cleanup(void)
     if (pipe(out) == 0) {
         char *wait_argv[] = {(char *)program_path("fdleak"), "wait", NULL};
         char *env[] = {NULL};
-        struct tiger_fd_map map = {.child = 1, .parent = out[1]};
-        pid_t pid = tiger_spawnv(program_path("fdleak"), wait_argv, env, NULL, &map, 1);
+        struct stoat_fd_map map = {.child = 1, .parent = out[1]};
+        pid_t pid = stoat_spawnv(program_path("fdleak"), wait_argv, env, NULL, &map, 1);
         close(out[1]);
         if (pid > 0) {
             char line[64] = {0};
@@ -378,7 +378,7 @@ static void test_descriptor_cleanup(void)
             long mid_d, mid_p;
             read_counts(&mid_d, &mid_p);
             int holding = n > 0 && mid_d > d0 + 30 && mid_p >= p0 + 4;
-            tiger_syscall(TIGER_SYS_KILL_28, pid, 0, 0, 0);
+            stoat_syscall(STOAT_SYS_KILL_28, pid, 0, 0, 0);
             int status = 0;
             killed_ok = holding && waitpid(pid, &status, 0) == pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL;
         }
@@ -402,10 +402,10 @@ static void test_pipeline_between_processes(void)
     char *env[] = {NULL};
     char *gen_argv[] = {(char *)program_path("gen"), "20000", NULL};
     char *count_argv[] = {(char *)program_path("count"), NULL};
-    struct tiger_fd_map gen_map = {.child = 1, .parent = link[1]};
-    struct tiger_fd_map count_map[2] = {{.child = 0, .parent = link[0]}, {.child = 1, .parent = out[1]}};
-    pid_t gen = tiger_spawnv(program_path("gen"), gen_argv, env, NULL, &gen_map, 1);
-    pid_t count = tiger_spawnv(program_path("count"), count_argv, env, NULL, count_map, 2);
+    struct stoat_fd_map gen_map = {.child = 1, .parent = link[1]};
+    struct stoat_fd_map count_map[2] = {{.child = 0, .parent = link[0]}, {.child = 1, .parent = out[1]}};
+    pid_t gen = stoat_spawnv(program_path("gen"), gen_argv, env, NULL, &gen_map, 1);
+    pid_t count = stoat_spawnv(program_path("count"), count_argv, env, NULL, count_map, 2);
     close(link[0]);
     close(link[1]);
     close(out[1]);
@@ -455,8 +455,8 @@ static void test_stdin_redirection(void)
     long matched = 0;
     int mismatch = 0, status = -1;
     if (written && input >= 0 && pipe(out) == 0) {
-        struct tiger_fd_map map[2] = {{.child = 0, .parent = input}, {.child = 1, .parent = out[1]}};
-        pid_t pid = tiger_spawnv(program_path("upper"), argv, env, NULL, map, 2);
+        struct stoat_fd_map map[2] = {{.child = 0, .parent = input}, {.child = 1, .parent = out[1]}};
+        pid_t pid = stoat_spawnv(program_path("upper"), argv, env, NULL, map, 2);
         close(out[1]);
         char chunk[700];
         ssize_t n;
@@ -485,8 +485,8 @@ static void test_stdout_redirected_to_a_file(void)
     int file = open("/tmp/ctest-gen.out", O_WRONLY | O_CREAT | O_TRUNC);
     char *env[] = {NULL};
     char *argv[] = {(char *)program_path("gen"), "123456", NULL};
-    struct tiger_fd_map map = {.child = 1, .parent = file};
-    pid_t pid = file >= 0 ? tiger_spawnv(program_path("gen"), argv, env, NULL, &map, 1) : -1;
+    struct stoat_fd_map map = {.child = 1, .parent = file};
+    pid_t pid = file >= 0 ? stoat_spawnv(program_path("gen"), argv, env, NULL, &map, 1) : -1;
     if (file >= 0) {
         close(file); /* the child holds its own reference */
     }
@@ -521,8 +521,8 @@ static void test_console_input(void)
     }
     char *argv[] = {(char *)program_path("readline"), NULL};
     char *env[] = {NULL};
-    struct tiger_fd_map map = {.child = 1, .parent = out[1]};
-    pid_t pid = tiger_spawnv(program_path("readline"), argv, env, NULL, &map, 1);
+    struct stoat_fd_map map = {.child = 1, .parent = out[1]};
+    pid_t pid = stoat_spawnv(program_path("readline"), argv, env, NULL, &map, 1);
     close(out[1]);
     if (pid < 0) {
         close(out[0]);
@@ -531,7 +531,7 @@ static void test_console_input(void)
     }
     usleep(60000); /* let the child block in its read first */
     const char line[] = "hello console\n";
-    long sent = tiger_syscall(TIGER_SYS_SEND_INPUT_29, pid, (long)line, sizeof line - 1, 0);
+    long sent = stoat_syscall(STOAT_SYS_SEND_INPUT_29, pid, (long)line, sizeof line - 1, 0);
     Capture c;
     memset(&c, 0, sizeof c);
     drain(out[0], &c);
@@ -551,17 +551,17 @@ static void test_spawn_failures(void)
     struct {
         const char *path;
         int error;
-    } cases[] = {{"/bin/missing-program.elf", ENOENT}, {"/bin", EISDIR}, {"/etc/motd", ENOEXEC}, {"/home/tiger/no-such-dir/x", ENOENT}};
+    } cases[] = {{"/bin/missing-program.elf", ENOENT}, {"/bin", EISDIR}, {"/etc/motd", ENOEXEC}, {"/home/stoat/no-such-dir/x", ENOENT}};
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         errno = 0;
-        if (tiger_spawnv(cases[i].path, argv, env, NULL, NULL, 0) != -1 || errno != cases[i].error) {
+        if (stoat_spawnv(cases[i].path, argv, env, NULL, NULL, 0) != -1 || errno != cases[i].error) {
             ok = 0;
             snprintf(why, sizeof why, "%s: errno %d, wanted %d", cases[i].path, errno, cases[i].error);
             break;
         }
     }
     errno = 0;
-    if (ok && (tiger_spawnv(program_path("hello"), argv, env, "/no/such/dir", NULL, 0) != -1 || errno != ENOENT)) {
+    if (ok && (stoat_spawnv(program_path("hello"), argv, env, "/no/such/dir", NULL, 0) != -1 || errno != ENOENT)) {
         ok = 0;
         snprintf(why, sizeof why, "bad cwd: errno %d", errno);
     }
@@ -570,7 +570,7 @@ static void test_spawn_failures(void)
         many[i] = "arg";
     }
     errno = 0;
-    if (ok && (tiger_spawnv(program_path("hello"), many, env, NULL, NULL, 0) != -1 || errno != E2BIG)) {
+    if (ok && (stoat_spawnv(program_path("hello"), many, env, NULL, NULL, 0) != -1 || errno != E2BIG)) {
         ok = 0;
         snprintf(why, sizeof why, "299 arguments: errno %d, wanted E2BIG", errno);
     }
@@ -605,7 +605,7 @@ static void test_malformed_executables(void)
         fwrite(image, 1, cuts[i], out);
         fclose(out);
         errno = 0;
-        pid_t pid = tiger_spawnv("/tmp/damaged.elf", argv, env, NULL, NULL, 0);
+        pid_t pid = stoat_spawnv("/tmp/damaged.elf", argv, env, NULL, NULL, 0);
         tested++;
         if (pid < 0) {
             rejected++;
@@ -628,7 +628,7 @@ static void test_malformed_executables(void)
             }
             fwrite(copy, 1, size, out);
             fclose(out);
-            pid_t pid = tiger_spawnv("/tmp/damaged.elf", argv, env, NULL, NULL, 0);
+            pid_t pid = stoat_spawnv("/tmp/damaged.elf", argv, env, NULL, NULL, 0);
             tested++;
             if (pid < 0) {
                 rejected++;
@@ -649,7 +649,7 @@ static void test_malformed_executables(void)
 static long process_frames(pid_t pid)
 {
     char text[4096];
-    long n = tiger_syscall(TIGER_SYS_PROCESS_INFO_27, (long)text, sizeof text - 1, 0, 0);
+    long n = stoat_syscall(STOAT_SYS_PROCESS_INFO_27, (long)text, sizeof text - 1, 0, 0);
     if (n <= 0) {
         return -1;
     }
@@ -677,9 +677,9 @@ static void test_process_memory(void)
     char small_path[64];
     snprintf(small_path, sizeof small_path, "%s", "/bin/c-sleeper_small.elf");
     char *small[] = {small_path, "400", NULL};
-    pid_t a = tiger_spawnv(program_path("sleeper"), plain, env, NULL, NULL, 0);
-    pid_t b = tiger_spawnv(program_path("sleeper"), with_heap, env, NULL, NULL, 0);
-    pid_t c = tiger_spawnv(small_path, small, env, NULL, NULL, 0);
+    pid_t a = stoat_spawnv(program_path("sleeper"), plain, env, NULL, NULL, 0);
+    pid_t b = stoat_spawnv(program_path("sleeper"), with_heap, env, NULL, NULL, 0);
+    pid_t c = stoat_spawnv(small_path, small, env, NULL, NULL, 0);
     usleep(80000);
     long frames_plain = a > 0 ? process_frames(a) : -1;
     long frames_heap = b > 0 ? process_frames(b) : -1;
@@ -727,14 +727,14 @@ static void test_many_processes(void)
     int started = 0;
     errno = 0;
     for (; started < 129; started++) {
-        pids[started] = tiger_spawnv(program_path("sleeper"), argv, env, NULL, NULL, 0);
+        pids[started] = stoat_spawnv(program_path("sleeper"), argv, env, NULL, NULL, 0);
         if (pids[started] < 0) {
             break;
         }
     }
     int refused = started < 129 && errno == ENOMEM;
     for (int i = 0; i < started; i++) {
-        tiger_syscall(TIGER_SYS_KILL_28, pids[i], 0, 0, 0);
+        stoat_syscall(STOAT_SYS_KILL_28, pids[i], 0, 0, 0);
     }
     int reaped = 1;
     for (int i = 0; i < started; i++) {
@@ -786,7 +786,7 @@ static void test_zlib_example(void)
 static void make_text_file(const char *path, long length)
 {
     FILE *f = fopen(path, "wb");
-    static const char *words[] = {"tiger", "kernel", "descriptor", "pipe", "process", "memory", "scheduler", "filesystem"};
+    static const char *words[] = {"stoat", "kernel", "descriptor", "pipe", "process", "memory", "scheduler", "filesystem"};
     long written = 0;
     for (unsigned i = 0; f && written < length; i++) {
         written += fprintf(f, "%s-%u %s\n", words[(i * 5) % 8], i % 97, words[(i * 3 + 1) % 8]);
@@ -835,8 +835,8 @@ static void test_minigzip_streams(void)
     int packed = open("/tmp/ctest-zin2.gz", O_WRONLY | O_CREAT | O_TRUNC);
     char *env[] = {NULL};
     char *pack_argv[] = {(char *)program_path("minigzip"), NULL};
-    struct tiger_fd_map pack_map[2] = {{.child = 0, .parent = source}, {.child = 1, .parent = packed}};
-    pid_t pack = source >= 0 && packed >= 0 ? tiger_spawnv(program_path("minigzip"), pack_argv, env, NULL, pack_map, 2) : -1;
+    struct stoat_fd_map pack_map[2] = {{.child = 0, .parent = source}, {.child = 1, .parent = packed}};
+    pid_t pack = source >= 0 && packed >= 0 ? stoat_spawnv(program_path("minigzip"), pack_argv, env, NULL, pack_map, 2) : -1;
     if (source >= 0) {
         close(source);
     }
@@ -855,8 +855,8 @@ static void test_minigzip_streams(void)
     int unpack_status = -1;
     if (pack_ok && input >= 0 && pipe(out) == 0) {
         char *unpack_argv[] = {(char *)program_path("minigzip"), "-d", NULL};
-        struct tiger_fd_map map[2] = {{.child = 0, .parent = input}, {.child = 1, .parent = out[1]}};
-        pid_t unpack = tiger_spawnv(program_path("minigzip"), unpack_argv, env, NULL, map, 2);
+        struct stoat_fd_map map[2] = {{.child = 0, .parent = input}, {.child = 1, .parent = out[1]}};
+        pid_t unpack = stoat_spawnv(program_path("minigzip"), unpack_argv, env, NULL, map, 2);
         close(out[1]);
         unsigned char chunk[900];
         ssize_t n;
@@ -1013,7 +1013,7 @@ static void test_orphan_exec(void)
     Capture c;
     int ran = run("orphantest", NULL, NULL, NULL, -1, &c) == 0;
     int ok = ran && c.status == 0 && contains(&c, "orphantest: parent ") && contains(&c, "exits before child ") &&
-             contains(&c, "Hello from C on TigerOS! argc=2 argv0=/bin/c-hello.elf");
+             contains(&c, "Hello from C on StoatOS! argc=2 argv0=/bin/c-hello.elf");
     char why[300];
     explain(&c, why, sizeof why);
     if (!ok) {
@@ -1060,10 +1060,10 @@ static void test_signal_termination(void)
 int main(void)
 {
     printf("ctest: START pid=%d\n", getpid());
-    struct tiger_abi_info info;
-    report("abi-info", tiger_abi_info(&info) == 0 && info.major == 1 && info.minor == 21 && info.features == 0x7fffffff,
+    struct stoat_abi_info info;
+    report("abi-info", stoat_abi_info(&info) == 0 && info.major == 1 && info.minor == 21 && info.features == 0x7fffffff,
            "major=%lu minor=%lu features=%#lx", (unsigned long)info.major, (unsigned long)info.minor, (unsigned long)info.features);
-    mkdir("/home/tiger/ctest", 0755);
+    mkdir("/home/stoat/ctest", 0755);
     if (access(PERSIST_FILE, F_OK) == 0) {
         test_persistence();
     } else {

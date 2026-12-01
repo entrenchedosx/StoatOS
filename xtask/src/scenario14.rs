@@ -12,7 +12,7 @@
 //! * otherwise: the marker is missing from a log that is still advancing.
 //!
 //! The serial log of every failing boot is kept under `build/failures/`. The number of boots is a
-//! bounded sample (`TIGEROS_BOOTS`, default 10); a clean run proves nothing beyond those boots.
+//! bounded sample (`STOATOS_BOOTS`, default 10); a clean run proves nothing beyond those boots.
 use std::time::{Duration, Instant};
 
 use crate::smoke::Report;
@@ -46,8 +46,8 @@ struct Outcome {
 fn boot_once(image: &std::path::Path, memory_mib: u32, tcg: bool, evidence: &std::path::Path, n: usize) -> Result<(Outcome, String)> {
     let data = evidence.join(format!("boot{n}.img"));
     // The size of the persistent disk is part of what the boot does (the filesystem is mounted before
-    // the workers' self-test window), so it is selectable: TIGEROS_BOOT_DATA_MIB, default 16.
-    let data_mib: u32 = std::env::var("TIGEROS_BOOT_DATA_MIB").ok().and_then(|v| v.parse().ok()).unwrap_or(16);
+    // the workers' self-test window), so it is selectable: STOATOS_BOOT_DATA_MIB, default 16.
+    let data_mib: u32 = std::env::var("STOATOS_BOOT_DATA_MIB").ok().and_then(|v| v.parse().ok()).unwrap_or(16);
     crate::image::ensure_data_image_mib(&data, data_mib)?;
     let serial = evidence.join(format!("boot{n}.log"));
     let started = Instant::now();
@@ -79,7 +79,7 @@ fn boot_once(image: &std::path::Path, memory_mib: u32, tcg: bool, evidence: &std
     let class = if verified {
         let (a, b) = (preemptions(&log, "worker-a"), preemptions(&log, "worker-b"));
         format!("verified; worker preemptions a={a:?} b={b:?}")
-    } else if !log.contains("kernel: TigerOS") {
+    } else if !log.contains("kernel: StoatOS") {
         String::from("FIRMWARE/BOOTLOADER: the kernel never started")
     } else if !log.contains("desktop ready") {
         format!("KERNEL INIT: no 'desktop ready'; last guest stamp {:?}", last_stamp(&log))
@@ -98,13 +98,13 @@ fn boot_once(image: &std::path::Path, memory_mib: u32, tcg: bool, evidence: &std
 
 pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     let _lock = util::ValidationLock::acquire()?;
-    let boots: usize = std::env::var("TIGEROS_BOOTS").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
+    let boots: usize = std::env::var("STOATOS_BOOTS").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
     let evidence = util::build_dir().join("validation").join("bootstress");
     let failures = util::build_dir().join("failures");
     let _ = std::fs::remove_dir_all(&evidence);
     std::fs::create_dir_all(&evidence)?;
     std::fs::create_dir_all(&failures)?;
-    let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("tigeros-bootstress.img"), &[])?;
+    let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("stoatos-bootstress.img"), &[])?;
     let mut report = Report { rows: Vec::new() };
     let mut lines = Vec::new();
     for n in 0..boots {
@@ -135,6 +135,6 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     }
     std::fs::write(evidence.join("results.txt"), lines.join("\n") + "\n")?;
     println!("\n{} boots, {} not verified", boots, report.failures());
-    let _ = std::fs::remove_file(util::build_dir().join("tigeros-bootstress.img"));
+    let _ = std::fs::remove_file(util::build_dir().join("stoatos-bootstress.img"));
     if report.failures() > 0 { util::err("some boots did not reach userspace: verified (logs in build/failures)") } else { Ok(()) }
 }

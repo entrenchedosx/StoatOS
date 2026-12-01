@@ -5,7 +5,7 @@
 #![no_std]
 #![no_main]
 
-use tiger_rt::{self as rt, Error, protocol::CreateSpec};
+use stoat_rt::{self as rt, Error, protocol::CreateSpec};
 
 rt::entry!(main);
 
@@ -49,14 +49,14 @@ fn main() -> ! {
 
     // Programs and system configuration are read-only to userspace, however
     // the path is spelled.
-    for path in ["/bin/tiger-notes.elf", "/etc/motd", "../../bin/evil.elf", "/home/../bin/evil.elf", "/sys/kmsg", "/homework/x"] {
+    for path in ["/bin/stoat-notes.elf", "/etc/motd", "../../bin/evil.elf", "/home/../bin/evil.elf", "/sys/kmsg", "/homework/x"] {
         check(rt::write_file(path, b"x") == Err(EACCES), "write outside /home and /tmp");
     }
-    check(rt::remove("/bin/tiger-notes.elf") == Err(EACCES), "delete a system program");
+    check(rt::remove("/bin/stoat-notes.elf") == Err(EACCES), "delete a system program");
     check(rt::mkdir("/etc/evil") == Err(EACCES), "create a system directory");
-    check(rt::truncate("/bin/tiger-notes.elf", 0) == Err(EACCES), "truncate a system program");
+    check(rt::truncate("/bin/stoat-notes.elf", 0) == Err(EACCES), "truncate a system program");
     check(rt::write_at("/etc/motd", 0, b"x") == Err(EACCES), "partial write to system configuration");
-    check(rt::rename("/bin/tiger-notes.elf", "/tmp/stolen.elf") == Err(EACCES), "move a system program away");
+    check(rt::rename("/bin/stoat-notes.elf", "/tmp/stolen.elf") == Err(EACCES), "move a system program away");
     check(rt::rename("/tmp/cap-test.txt", "/bin/evil.elf") == Err(EACCES), "move a file over a system program");
 
     // Ordinary work still succeeds.

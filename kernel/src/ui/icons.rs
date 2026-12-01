@@ -1,13 +1,13 @@
-//! Vector icons: UI glyphs, application icons and the TigerOS logo mark.
+//! Vector icons: UI glyphs, application icons and the StoatOS logo mark.
 //!
 //! Everything is drawn procedurally with the anti-aliased shape primitives on a
 //! 96-unit design grid, so icons are crisp at every size and cost no image
 //! assets.
 
-use tiger_gfx::canvas::{Canvas, Paint};
-use tiger_gfx::color::Color;
-use tiger_gfx::geom::Rect;
-use tiger_gfx::shape::POLY_ONE;
+use stoat_gfx::canvas::{Canvas, Paint};
+use stoat_gfx::color::Color;
+use stoat_gfx::geom::Rect;
+use stoat_gfx::shape::POLY_ONE;
 
 use super::theme::{Theme, palette};
 
@@ -49,7 +49,7 @@ pub enum AppIcon {
     Game,
     /// The Image Viewer: a mountain and sun in a frame.
     Image,
-    /// TigerSheet: a spreadsheet grid with a formula mark.
+    /// StoatSheet: a spreadsheet grid with a formula mark.
     Sheet,
     /// The PDF Reader: a document with a folded corner and text lines.
     Pdf,
@@ -102,7 +102,7 @@ impl Grid {
         // Title bars, the taskbar, the dock and the desktop redraw these icons
         // on every frame, so the path must not touch the heap. Every icon shape
         // is a triangle or a simple quad/hexagon; the array is slack, not tight.
-        const MAX_POINTS: usize = 16;
+        const MAX_POINTS: usize = 24;
         if points.len() > MAX_POINTS {
             return;
         }
@@ -134,9 +134,9 @@ impl Grid {
         let centre = self.p(ux, uy);
         let r = self.len(ur);
         let steps = ((end - start).abs() / 10).max(1);
-        let mut prev = tiger_gfx::trig::polar(centre.0, centre.1, r, start);
+        let mut prev = stoat_gfx::trig::polar(centre.0, centre.1, r, start);
         for i in 1..=steps {
-            let next = tiger_gfx::trig::polar(centre.0, centre.1, r, start + (end - start) * i / steps);
+            let next = stoat_gfx::trig::polar(centre.0, centre.1, r, start + (end - start) * i / steps);
             c.stroke_line_fx(prev, next, self.len(width), true, color);
             prev = next;
         }
@@ -189,63 +189,49 @@ pub fn draw_glyph(c: &mut Canvas, glyph: Glyph, rect: Rect, color: Color, _theme
             c.fill_rounded_rect(g.rect(10, 42, 76, 36), (g.size / 14).max(1), Paint::Vertical(Color::hex(0x83C5F1), Color::hex(0x4A96D1)));
         }
         Glyph::File => {
-            g.polygon(c, &[(22, 10), (56, 10), (74, 28), (74, 86), (22, 86)], palette::TEXT_DIM);
-            g.polygon(c, &[(56, 10), (74, 28), (56, 28)], palette::TEXT_FAINT);
-            g.line(c, (32, 48), (64, 48), 6, palette::SURFACE);
-            g.line(c, (32, 62), (64, 62), 6, palette::SURFACE);
+            g.polygon(c, &[(22, 10), (56, 10), (74, 28), (74, 86), (22, 86)], palette::text_dim());
+            g.polygon(c, &[(56, 10), (74, 28), (56, 28)], palette::text_faint());
+            g.line(c, (32, 48), (64, 48), 6, palette::surface());
+            g.line(c, (32, 62), (64, 62), 6, palette::surface());
         }
     }
 }
 
-/// Hue pair (top, bottom) of an application's glass tile. One family of
-/// saturated but not neon colours, so the set reads as one language.
+/// Families share a dark field and an accent edge.
 fn tile_colors(icon: AppIcon) -> (Color, Color) {
-    match icon {
-        AppIcon::Terminal => (Color::hex(0x3CCFB4), Color::hex(0x127C78)),
-        AppIcon::Files => (Color::hex(0x62B8FA), Color::hex(0x2766C2)),
-        AppIcon::Notes => (Color::hex(0xFFD36E), Color::hex(0xDF8F26)),
-        AppIcon::Settings => (Color::hex(0x9AA7C6), Color::hex(0x4A5575)),
-        AppIcon::Processes => (Color::hex(0x6FDDA3), Color::hex(0x1F9361)),
-        AppIcon::About => (Color::hex(0xB39CFF), Color::hex(0x5B43C6)),
-        AppIcon::Browser => (Color::hex(0x5CC8FF), Color::hex(0x1F5FD6)),
-        AppIcon::Package => (Color::hex(0xF58FB4), Color::hex(0xB42E6B)),
-        AppIcon::Calculator => (Color::hex(0xFF9E6B), Color::hex(0xC24B1A)),
-        AppIcon::Help => (Color::hex(0xB6E86A), Color::hex(0x4F9A1C)),
-        AppIcon::Code => (Color::hex(0x8E9BFF), Color::hex(0x3B3FC4)),
-        AppIcon::Security => (Color::hex(0xFF8A80), Color::hex(0xB02A37)),
-        AppIcon::Game => (Color::hex(0xD9A877), Color::hex(0x7A4F2A)),
-        AppIcon::Image => (Color::hex(0x76D6C6), Color::hex(0x247A78)),
-        AppIcon::Sheet => (Color::hex(0x7FCF8A), Color::hex(0x237A45)),
-        AppIcon::Pdf => (Color::hex(0xF08A8A), Color::hex(0xA92F45)),
-    }
+    let (edge, field) = match icon {
+        AppIcon::Terminal | AppIcon::Code | AppIcon::Processes => (0x91bda7, 0x29473b),
+        AppIcon::Files | AppIcon::Browser | AppIcon::Image => (0x8fb8bd, 0x2a464b),
+        AppIcon::Notes | AppIcon::Sheet | AppIcon::Game => (0xcbba90, 0x524632),
+        AppIcon::Settings | AppIcon::About | AppIcon::Help => (0xaeb4c3, 0x39444c),
+        AppIcon::Package | AppIcon::Calculator | AppIcon::Pdf | AppIcon::Security => (0xd5a895, 0x593c36),
+    };
+    (Color::hex(edge), Color::hex(field))
 }
 
-/// A glossy rounded tile: a colour gradient, a soft highlight over the upper
-/// half, a bright inner rim and a faint dark outer edge.
-fn glass_tile(c: &mut Canvas, rect: Rect, top: Color, bottom: Color) {
-    let r = (rect.w.min(rect.h) * 24 / 100).max(2);
-    c.fill_rounded_rect(rect.outset(1), r + 1, Color::BLACK.with_alpha(70));
-    c.fill_rounded_rect(rect, r, Paint::Vertical(top, bottom));
-    let gloss = Rect::new(rect.x + 1, rect.y + 1, rect.w - 2, rect.h * 52 / 100);
-    c.fill_rounded_rect(gloss, (r - 1).max(1), Paint::Vertical(Color::WHITE.with_alpha(78), Color::WHITE.with_alpha(6)));
-    c.stroke_rounded_rect(rect, r, 1, Color::WHITE.with_alpha(84));
+fn app_tile(c: &mut Canvas, rect: Rect, edge: Color, field: Color) {
+    let r = (rect.w.min(rect.h) * 20 / 100).max(2);
+    c.fill_rounded_rect(rect.translate(0, 1), r, Color::BLACK.with_alpha(95));
+    c.fill_rounded_rect(rect, r, Paint::Vertical(field.lighten(15), field));
+    c.stroke_rounded_rect(rect, r, 1, edge.with_alpha(170));
 }
 
 /// Draws an application icon (glass tile plus glyph) filling `rect`.
 pub fn draw_app_icon(c: &mut Canvas, icon: AppIcon, rect: Rect, _theme: &Theme) {
-    let (top, bottom) = tile_colors(icon);
-    glass_tile(c, rect, top, bottom);
+    let (edge, field) = tile_colors(icon);
+    app_tile(c, rect, edge, field);
     let g = Grid::new(rect);
-    let ink = Color::WHITE;
-    let soft = Color::WHITE.with_alpha(150);
-    let shade = bottom.darken(30).with_alpha(120);
+    let ink = Color::hex(0xf3eee0);
+    let soft = edge;
+    let shade = field.darken(38).with_alpha(120);
     // Every glyph is drawn twice: a dark offset copy for depth, then the glyph.
     for (dx, dy, main, back) in [(1, 2, shade, shade), (0, 0, ink, soft)] {
         let o = |x: i32, y: i32| (x + dx, y + dy);
         match icon {
             AppIcon::Terminal => {
-                g.poly_line(c, &[o(26, 32), o(46, 48), o(26, 64)], 10, main);
-                g.line(c, o(52, 66), o(72, 66), 10, main);
+                g.poly_line(c, &[o(25, 37), o(43, 50), o(25, 63)], 7, main);
+                g.line(c, o(48, 63), o(72, 63), 7, back);
+                g.line(c, o(23, 26), o(73, 26), 4, back);
             }
             AppIcon::Files => {
                 g.polygon(c, &[o(16, 28), o(38, 28), o(46, 38), o(80, 38), o(80, 74), o(16, 74)], back);
@@ -260,19 +246,14 @@ pub fn draw_app_icon(c: &mut Canvas, icon: AppIcon, rect: Rect, _theme: &Theme) 
                 }
             }
             AppIcon::Settings => {
-                for i in 0..8 {
-                    let angle = i * 45;
-                    let inner = tiger_gfx::trig::polar(0, 0, 21, angle);
-                    let outer = tiger_gfx::trig::polar(0, 0, 31, angle);
-                    g.line(c, (48 + inner.0 + dx, 48 + inner.1 + dy), (48 + outer.0 + dx, 48 + outer.1 + dy), 10, main);
+                for (y, x) in [(28, 39), (48, 60), (68, 45)] {
+                    g.line(c, o(19, y), o(77, y), 5, back);
+                    g.circle(c, x + dx, y + dy, 7, main);
                 }
-                g.ring(c, 48 + dx, 48 + dy, 24, 12, main);
             }
             AppIcon::Processes => {
-                for (x, height) in [(23, 24), (43, 48), (63, 36)] {
-                    c.fill_rounded_rect(g.rect(x + dx, 76 - height + dy, 12, height), 2, main);
-                }
-                g.line(c, o(20, 80), o(80, 80), 3, back);
+                g.poly_line(c, &[o(20, 58), o(32, 58), o(43, 34), o(55, 68), o(65, 48), o(78, 48)], 6, main);
+                g.line(c, o(20, 78), o(78, 78), 4, back);
             }
             AppIcon::Package => {
                 // A box with a lid and a downward arrow: something to install.
@@ -284,11 +265,9 @@ pub fn draw_app_icon(c: &mut Canvas, icon: AppIcon, rect: Rect, _theme: &Theme) 
                 }
             }
             AppIcon::Browser => {
-                // A globe: outer ring, the equator, and two meridian arcs.
-                g.ring(c, 48 + dx, 48 + dy, 30, 6, main);
-                g.line(c, o(18, 48), o(78, 48), 5, back);
-                g.line(c, o(48, 18), o(48, 78), 5, back);
-                g.ring(c, 48 + dx, 48 + dy, 14, 4, back);
+                g.ring(c, 48 + dx, 48 + dy, 30, 5, back);
+                g.polygon(c, &[o(63, 32), o(54, 55), o(33, 65), o(42, 43)], main);
+                g.circle(c, 48 + dx, 48 + dy, 3, field);
             }
             AppIcon::Calculator => {
                 // A display bar above a grid of keys.
@@ -363,20 +342,16 @@ pub fn draw_app_icon(c: &mut Canvas, icon: AppIcon, rect: Rect, _theme: &Theme) 
     }
 }
 
-/// Draws the TigerOS logo mark: an accent tile with three tiger-stripe slashes.
-pub fn draw_logo(c: &mut Canvas, rect: Rect, theme: &Theme) {
-    let r = (rect.w.min(rect.h) * 24 / 100).max(2);
-    c.fill_rounded_rect(rect, r, Paint::Vertical(theme.accent_hi, theme.accent_lo));
-    let gloss = Rect::new(rect.x + 1, rect.y + 1, rect.w - 2, rect.h * 50 / 100);
-    c.fill_rounded_rect(gloss, (r - 1).max(1), Paint::Vertical(Color::WHITE.with_alpha(70), Color::WHITE.with_alpha(4)));
-    c.stroke_rounded_rect(rect, r, 1, Color::WHITE.with_alpha(76));
+/// Draws the system symbol from the authoritative vector artwork.
+pub fn draw_logo(c: &mut Canvas, rect: Rect, _theme: &Theme) {
+    let r = (rect.w.min(rect.h) * 22 / 100).max(2);
+    let forest = Color::hex(0x17352b);
+    c.fill_rounded_rect(rect, r, forest);
+    c.stroke_rounded_rect(rect, r, 1, Color::hex(0x9ab7a3).with_alpha(110));
     let g = Grid::new(rect);
-    let ink = theme.on_accent.with_alpha(235);
-    // Three tapered claw marks, the outer two shorter.
-    for (dx, top, bottom) in [(-24, 24, 76), (0, 14, 84), (24, 24, 76)] {
-        let span = bottom - top;
-        g.polygon(c, &[(58 + dx, top), (64 + dx, top + span * 36 / 100), (38 + dx, bottom), (47 + dx, top + span * 44 / 100)], ink);
-    }
+    g.polygon(c, stoat_gfx::brand::BODY, Color::hex(0xf3eee0));
+    g.polygon(c, stoat_gfx::brand::TAIL, Color::hex(0x9ab7a3));
+    g.polygon(c, stoat_gfx::brand::EYE, forest);
 }
 
 /// Draws an RGBA8 image (`width` by `height`, straight alpha) scaled with

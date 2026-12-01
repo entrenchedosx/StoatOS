@@ -2,8 +2,8 @@
 //! logic, layout, editing and rasterization all run in the owner's Ring 3 ELF.
 
 use alloc::string::String;
-use tiger_gfx::canvas::Canvas;
-use tiger_protocol::Event;
+use stoat_gfx::canvas::Canvas;
+use stoat_protocol::Event;
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx, Request};
 
@@ -44,7 +44,7 @@ impl App for RemoteApp {
     fn background_ticks(&self) -> bool {
         true
     }
-    fn take_paint_damage(&mut self) -> Option<tiger_gfx::geom::Rect> {
+    fn take_paint_damage(&mut self) -> Option<stoat_gfx::geom::Rect> {
         crate::gui::take_damage(self.handle)
     }
     fn tick_interval_ms(&self) -> Option<u64> {

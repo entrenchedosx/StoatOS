@@ -1,19 +1,19 @@
-# Mozilla NSPR on TigerOS
+# Mozilla NSPR on StoatOS
 
 > **Related claims — keep these separate.** This page owns NSPR 4.35. NSS is
 > [NSS.md](NSS.md); the broader Mozilla record and matrix are
 > [FIREFOX_PORT.md](FIREFOX_PORT.md) and [FIREFOX_REQUIREMENTS.md](FIREFOX_REQUIREMENTS.md).
-> NSPR running is not a browser; the Tiger Browser is [BROWSER.md](BROWSER.md), and
+> NSPR running is not a browser; the Stoat Browser is [BROWSER.md](BROWSER.md), and
 > the Chromium port is [BROWSER_PORT.md](BROWSER_PORT.md). The canonical claim
 > index is [docs/README.md](README.md#browser-and-mozilla-which-document-answers-what).
 
-This document covers **NSPR (Netscape Portable Runtime) 4.35** as a TigerOS
+This document covers **NSPR (Netscape Portable Runtime) 4.35** as a StoatOS
 userspace port: where the source comes from, exactly what was changed to make it
 build for this platform, which of its APIs have been exercised by a program
 running inside the QEMU guest, and what is still missing.
 
 It is deliberately specific about the difference between *source that compiles*,
-*code that links for TigerOS*, and *Mozilla code that executes on TigerOS*.
+*code that links for StoatOS*, and *Mozilla code that executes on StoatOS*.
 Only the last one is evidence of a platform port.
 
 ## 1. Provenance
@@ -26,15 +26,15 @@ Only the last one is evidence of a platform port.
 | Archive SHA-256 (checked on every build) | `7ea3297ea5969b5d25a5dd8d47f2443cda88e9ee746301f6e1e1426f8a6abc8f` |
 | Licence | Mozilla Public License 2.0 (`build/ext/nspr-4.35/nspr/LICENSE`) |
 | Extracted tree | `build/ext/nspr-4.35/nspr/` (pristine, never edited) |
-| Staged build tree | `build/ext/nspr-4.35/tiger-src/` (patched copy, regenerated on revision change) |
-| Port files | `userland/ports/nspr/` (`_tiger.h`, `_tiger.cfg`, `nsprtest.c`, `nsprmoz.c`) |
+| Staged build tree | `build/ext/nspr-4.35/stoat-src/` (patched copy, regenerated on revision change) |
+| Port files | `userland/ports/nspr/` (`_stoat.h`, `_stoat.cfg`, `nsprtest.c`, `nsprmoz.c`) |
 | Build driver | `xtask/src/nspr.rs` |
 | Gate | `cargo xtask nspr --tcg --mem 512` |
 
 The tarball is downloaded once, its SHA-256 verified before extraction, and the
 verified tree copied to a separate staging directory. Mozilla's sources are
 never edited in place: the pristine tree stays available for comparison, and the
-staging tree records which patch revision it holds (`.tiger-patch-revision`).
+staging tree records which patch revision it holds (`.stoat-patch-revision`).
 Changing a patch bumps `PATCH_REVISION`, which discards and re-stages the copy.
 
 `libnspr4.a` is built from **71 translation units** — the module list NSPR
@@ -45,15 +45,15 @@ about 517 KiB.
 ## 2. Platform adaptation
 
 NSPR already has a generic Unix implementation plus a pthread thread model; the
-TigerOS work is a platform layer and four platform-dispatch edits, not a
+StoatOS work is a platform layer and four platform-dispatch edits, not a
 reimplementation.
 
-### 2.1 `pr/include/md/_tiger.h` (TigerOS platform header)
+### 2.1 `pr/include/md/_stoat.h` (StoatOS platform header)
 
-Declares what TigerOS actually provides and selects NSPR's generic Unix +
+Declares what StoatOS actually provides and selects NSPR's generic Unix +
 pthreads code paths:
 
-* `_PR_SI_SYSNAME "TIGEROS"`, `_PR_SI_ARCHITECTURE "x86-64"`, `PR_LINKER_ARCH "tiger"`.
+* `_PR_SI_SYSNAME "STOATOS"`, `_PR_SI_ARCHITECTURE "x86-64"`, `PR_LINKER_ARCH "stoat"`.
 * `_MD_DEFAULT_STACK_SIZE 65536`, `_MD_MMAP_FLAGS MAP_PRIVATE`.
 * `_PR_HAVE_LARGE_OFF_T`, `_PR_STAT_HAS_ST_ATIM` (the libc `struct stat` carries
   `st_atim`/`st_mtim`/`st_ctim`), `_PR_HAVE_O_APPEND`, `HAVE_FCNTL_FILE_LOCKING`,
@@ -71,22 +71,22 @@ pthreads code paths:
 * `_PR_PTHREADS` includes NSPR's own `_nspr_pthread.h` data structures (the ones
   its AIX and HP-UX pthread ports use).
 
-### 2.2 `pr/include/md/_tiger.cfg` (processor/OS data model)
+### 2.2 `pr/include/md/_stoat.cfg` (processor/OS data model)
 
-LP64 little-endian x86-64 byte/bit/alignment constants, the TigerOS counterpart
-of `_linux.cfg`. It does **not** define `__linux__`: TigerOS is its own platform.
+LP64 little-endian x86-64 byte/bit/alignment constants, the StoatOS counterpart
+of `_linux.cfg`. It does **not** define `__linux__`: StoatOS is its own platform.
 `PR_AF_INET6` is defined for source compatibility because NSPR's headers use it,
-but the TigerOS socket layer is IPv4-only and no IPv6 address can be created.
+but the StoatOS socket layer is IPv4-only and no IPv6 address can be created.
 
 ### 2.3 Source dispatch patches
 
 | File | Change | Why |
 | --- | --- | --- |
-| `pr/include/md/prosdep.h` | `#elif defined(TIGER) #include "md/_tiger.h"` before the Linux branch | select the platform header |
-| `pr/include/md/_pth.h` | add `TIGER` to the invalid-handle check, the `sigtimedwait` list and the `sched_yield` list | the pthread implementation needs these branches |
-| `pr/include/md/_pth.h` | a `TIGER` priority branch with `PT_PRIO_MIN/MAX 0` | TigerOS runs one scheduling policy at one priority; the Linux branch would call `sched_get_priority_min` |
-| `pr/src/pthreads/ptio.c` | add `TIGER` to the `fd_set` argument-type platform list and to the `O_NONBLOCK` branch | `ptio.c` chooses these before NSPR's platform header is visible; `select()` itself is not used because `_PR_USE_POLL` is in effect |
-| `pr/src/md/unix/uxrng.c` | a `TIGER` branch whose noise source is the real ABI 1.12 `getrandom` syscall | no `/dev/urandom` assumption and no clock-only fallback |
+| `pr/include/md/prosdep.h` | `#elif defined(STOAT) #include "md/_stoat.h"` before the Linux branch | select the platform header |
+| `pr/include/md/_pth.h` | add `STOAT` to the invalid-handle check, the `sigtimedwait` list and the `sched_yield` list | the pthread implementation needs these branches |
+| `pr/include/md/_pth.h` | a `STOAT` priority branch with `PT_PRIO_MIN/MAX 0` | StoatOS runs one scheduling policy at one priority; the Linux branch would call `sched_get_priority_min` |
+| `pr/src/pthreads/ptio.c` | add `STOAT` to the `fd_set` argument-type platform list and to the `O_NONBLOCK` branch | `ptio.c` chooses these before NSPR's platform header is visible; `select()` itself is not used because `_PR_USE_POLL` is in effect |
+| `pr/src/md/unix/uxrng.c` | a `STOAT` branch whose noise source is the real ABI 1.12 `getrandom` syscall | no `/dev/urandom` assumption and no clock-only fallback |
 
 No NSPR algorithm, API signature or data structure was changed.
 
@@ -95,7 +95,7 @@ No NSPR algorithm, API signature or data structure was changed.
 NSPR's makefiles generate `_pl_bld.h` and `_pr_bld.h` in the object directory.
 The manual cross-build emits the same small headers (build date, number,
 version) so the version modules compile without a make step. The public
-`pr/include/prcpucfg.h` is the staged `_tiger.cfg`, exactly as NSPR's configure
+`pr/include/prcpucfg.h` is the staged `_stoat.cfg`, exactly as NSPR's configure
 step would copy the selected `md/*.cfg`.
 
 ## 3. How it is built
@@ -108,13 +108,13 @@ cargo xtask nspr --tcg --mem 512
    stages a patched copy.
 2. Every module in NSPR's own Unix/pthreads source list is compiled with the
    repository's freestanding Clang target, `-isystem userland/libc/include`,
-   and the defines `XP_UNIX TIGER _PR_PTHREADS _NSPR_BUILD_ _PR_POLL_AVAILABLE
+   and the defines `XP_UNIX STOAT _PR_PTHREADS _NSPR_BUILD_ _PR_POLL_AVAILABLE
    _PR_USE_POLL HAVE_SOCKLEN_T`.
 3. `llvm-ar` produces `build/c/ports/nspr/libnspr4.a`.
 4. `userland/ports/nspr/nsprtest.c` and `nsprmoz.c` are compiled and linked
    against that archive with a 384 KiB stack bound.
 5. A 512 MiB validation image is built with both executables and a
-   `/usr/share/tiger/nspr-mozilla.conf` fixture; `c-nsprtest` runs at boot.
+   `/usr/share/stoat/nspr-mozilla.conf` fixture; `c-nsprtest` runs at boot.
 6. The harness starts two host fixtures — an HTTP server on `127.0.0.1:8080` and
    a UDP echo server on `127.0.0.1:8091` — and boots QEMU with
    `-netdev user,id=net0` and the legacy virtio-net device. The guest reaches
@@ -162,7 +162,7 @@ See `docs/VALIDATION.md` for the recorded counts of the current run.
 subsystems together, the way a browser runtime does at start-up:
 
 1. `PR_Init` and thread-private storage;
-2. reads `/usr/share/tiger/nspr-mozilla.conf` with `PR_Open`/`PR_Read`/`PR_GetFileInfo`;
+2. reads `/usr/share/stoat/nspr-mozilla.conf` with `PR_Open`/`PR_Read`/`PR_GetFileInfo`;
 3. starts a worker with `PR_CreateThread`; the worker writes its own file with
    `PR_Write` and publishes the byte count under a lock;
 4. waits for it with `PR_WaitCondVar` and a five-second timeout;
@@ -184,7 +184,7 @@ error; `UNVERIFIED` means the code is built but no test covers it.
 
 | NSPR area | API family | Status | Notes |
 | --- | --- | --- | --- |
-| Runtime init | `PR_Init`, `PR_Initialized`, `PR_GetVersion`, `PR_GetSystemInfo` | GUEST-VERIFIED | sysname `TIGEROS`, architecture `x86-64` |
+| Runtime init | `PR_Init`, `PR_Initialized`, `PR_GetVersion`, `PR_GetSystemInfo` | GUEST-VERIFIED | sysname `STOATOS`, architecture `x86-64` |
 | Threads | `PR_CreateThread`, `PR_JoinThread`, thread-private index | GUEST-VERIFIED | 64 live threads per process is the kernel limit; NSPR reports it |
 | Synchronisation | locks, condition variables, `PR_WaitCondVar` timeouts | GUEST-VERIFIED | ETIMEDOUT is mapped to success by NSPR itself (documented upstream behaviour) |
 | Atomics | `PR_AtomicIncrement`/`Decrement`/`Add`/`Set` | GUEST-VERIFIED | exercised by the timer callback and counters |
@@ -201,7 +201,7 @@ error; `UNVERIFIED` means the code is built but no test covers it.
 | Polling | `PR_Poll` on pipes, sockets, listeners, timeouts | GUEST-VERIFIED | `poll()` underneath |
 | Error reporting | `PR_GetError`, `PR_SetError`, NSPR error table | GUEST-VERIFIED | errno → NSPR code mapping |
 | Memory | `PR_Malloc`/`PR_Calloc`/`PR_Realloc`/`PR_Free` | PARTIAL | malloc/free exercised; calloc/realloc built but untested |
-| Shared memory | `PR_ShmAlloc`/`PR_ShmMap`/`PR_Shmdt` | UNSUPPORTED | TigerOS has no SysV shared-memory segment API; NSPR's `uxshm.c` is compiled in its unsupported form |
+| Shared memory | `PR_ShmAlloc`/`PR_ShmMap`/`PR_Shmdt` | UNSUPPORTED | StoatOS has no SysV shared-memory segment API; NSPR's `uxshm.c` is compiled in its unsupported form |
 | Dynamic loading | `PR_LoadLibrary`/`PR_FindSymbol` | UNSUPPORTED | no `dlopen` path for NSPR; reports the documented error |
 | IPv6 | `PR_AF_INET6` addresses | UNSUPPORTED | the kernel socket layer is IPv4-only |
 | Process creation | `PR_CreateProcess`/`PR_WaitProcess` | UNVERIFIED | `uxproces.c` is compiled; the guest uses `fork`/`execve` directly |
@@ -224,7 +224,7 @@ error; `UNVERIFIED` means the code is built but no test covers it.
   port, which this fixture does not configure. The kernel itself implements
   `listen`/`accept` (ABI 1.2) and the application platform exercises them.
 
-## 5.2 TigerOS interfaces this port needed
+## 5.2 StoatOS interfaces this port needed
 
 Running genuine NSPR exposed two gaps that were real kernel/libc defects, not
 NSPR quirks. Both are now implemented and guest-verified.
@@ -243,7 +243,7 @@ NSPR quirks. Both are now implemented and guest-verified.
 
 One remaining platform limit is recorded rather than worked around:
 
-* **`PR_SYNC` / `O_SYNC`.** TigerOS's `open` refuses `O_SYNC` (durability is
+* **`PR_SYNC` / `O_SYNC`.** StoatOS's `open` refuses `O_SYNC` (durability is
   `fsync`/`msync`), so NSPR's `PR_SYNC` flag fails as documented. NSPR's other
   open flags map directly.
 
@@ -282,7 +282,7 @@ first, and it is now real. The concrete gaps are recorded in
 `docs/FIREFOX_REQUIREMENTS.md` (MOZ-002 and MOZ-004) rather than papered over
 with stubs.
 
-For NSS the shortest honest path is: add a `coreconf` TigerOS target, build
+For NSS the shortest honest path is: add a `coreconf` StoatOS target, build
 `lib/freebl` (portable MPI plus the x86-64 assembly paths), then `lib/nss` and
 the softoken PKCS#11 module, and only then a certificate/trust test. NSS also
 needs a trust store, hostname verification policy and secure randomness with a

@@ -1,4 +1,4 @@
-//! Deterministic, dependency-light host fuzzing for TigerOS attack surfaces.
+//! Deterministic, dependency-light host fuzzing for StoatOS attack surfaces.
 //!
 //! This is the always-runnable companion to the `cargo fuzz` targets in
 //! `fuzz/`. It needs no nightly toolchain and no libFuzzer, so the security
@@ -7,7 +7,7 @@
 //!
 //! * HTML, CSS, layout, URL, HTTP and the SpiderMonkey bridge protocol;
 //! * PNG decoding and inline SVG path flattening/rasterisation;
-//! * DNS, ELF, tar, `.tapp` packages and package icons;
+//! * DNS, ELF, tar, `.sapp` packages and package icons;
 //! * COWFS and snapshot on-disk metadata, including checksum-valid mutations.
 //!
 //! A panic is a failure: the exact bytes are written to
@@ -17,9 +17,9 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
-use tiger_client_apps::apps::browser::{css, html, http, image, js, layout, svg, url};
-use tiger_vfs::FileSystem;
-use tiger_vfs::snapshot::{BlockDevice, SECTOR_SIZE, crc32};
+use stoat_client_apps::apps::browser::{css, html, http, image, js, layout, svg, url};
+use stoat_vfs::FileSystem;
+use stoat_vfs::snapshot::{BlockDevice, SECTOR_SIZE, crc32};
 
 struct Rng(u64);
 
@@ -92,15 +92,15 @@ impl BlockDevice for Disk {
     fn sector_count(&self) -> u64 {
         self.bytes.lock().unwrap().len() as u64
     }
-    fn read_sector(&mut self, sector: u64, data: &mut [u8; SECTOR_SIZE]) -> tiger_vfs::Result<()> {
-        *data = *self.bytes.lock().unwrap().get(sector as usize).ok_or(tiger_vfs::VfsError::Io)?;
+    fn read_sector(&mut self, sector: u64, data: &mut [u8; SECTOR_SIZE]) -> stoat_vfs::Result<()> {
+        *data = *self.bytes.lock().unwrap().get(sector as usize).ok_or(stoat_vfs::VfsError::Io)?;
         Ok(())
     }
-    fn write_sector(&mut self, sector: u64, data: &[u8; SECTOR_SIZE]) -> tiger_vfs::Result<()> {
-        *self.bytes.lock().unwrap().get_mut(sector as usize).ok_or(tiger_vfs::VfsError::Io)? = *data;
+    fn write_sector(&mut self, sector: u64, data: &[u8; SECTOR_SIZE]) -> stoat_vfs::Result<()> {
+        *self.bytes.lock().unwrap().get_mut(sector as usize).ok_or(stoat_vfs::VfsError::Io)? = *data;
         Ok(())
     }
-    fn flush(&mut self) -> tiger_vfs::Result<()> {
+    fn flush(&mut self) -> stoat_vfs::Result<()> {
         Ok(())
     }
 }
@@ -197,8 +197,8 @@ fn exercise_html(css_in: &str, html_in: &str) {
         if doc.tag(i) == Some("svg") {
             let drawing = svg::drawing(&doc, i, &styles);
             let mut pixels = vec![0u32; 200 * 200];
-            let mut canvas = tiger_gfx::canvas::Canvas::new(&mut pixels, 200, 200, 200);
-            svg::paint(&mut canvas, tiger_gfx::geom::Rect::new(0, 0, 200, 200), &drawing, 0, 0);
+            let mut canvas = stoat_gfx::canvas::Canvas::new(&mut pixels, 200, 200, 200);
+            svg::paint(&mut canvas, stoat_gfx::geom::Rect::new(0, 0, 200, 200), &drawing, 0, 0);
         }
     }
 }
@@ -306,7 +306,7 @@ fn fuzz_cowfs_mutated(rng: &mut Rng, base: &[u8], rounds: u64) -> Result<(), Vec
         let input = bytes.clone();
         let outcome = catch_unwind(AssertUnwindSafe(move || {
             let disk = Disk::from_bytes(bytes);
-            if let Ok(fs) = tiger_vfs::cowfs::CowFs::mount(disk, tiger_vfs::ramfs::RamFs::new()) {
+            if let Ok(fs) = stoat_vfs::cowfs::CowFs::mount(disk, stoat_vfs::ramfs::RamFs::new()) {
                 let _ = fs.read_dir("/");
                 for path in ["/top", "/a", "/a/b", "/a/b/c", "/a/b/c/../../top"] {
                     let _ = fs.read_file(path);
@@ -346,7 +346,7 @@ fn fuzz_cowfs(rng: &mut Rng, rounds: u64) -> Result<(), Vec<u8>> {
         metadata.clear();
         let input = disk.snapshot();
         let outcome = catch_unwind(AssertUnwindSafe(move || {
-            if let Ok(fs) = tiger_vfs::cowfs::CowFs::mount(disk, tiger_vfs::ramfs::RamFs::new()) {
+            if let Ok(fs) = stoat_vfs::cowfs::CowFs::mount(disk, stoat_vfs::ramfs::RamFs::new()) {
                 let _ = fs.read_dir("/");
                 for path in ["/a", "/a/b", "/etc", "/home"] {
                     let _ = fs.read_file(path);
@@ -379,7 +379,7 @@ fn fuzz_snapshot(rng: &mut Rng, rounds: u64) -> Result<(), Vec<u8>> {
         disk.write_u32(36, header_crc);
         let input = disk.snapshot();
         let outcome = catch_unwind(AssertUnwindSafe(move || {
-            if let Ok(fs) = tiger_vfs::snapshot::SnapshotFs::mount(disk, tiger_vfs::ramfs::RamFs::new()) {
+            if let Ok(fs) = stoat_vfs::snapshot::SnapshotFs::mount(disk, stoat_vfs::ramfs::RamFs::new()) {
                 let _ = fs.read_dir("/");
             }
         }));
@@ -392,7 +392,7 @@ fn fuzz_snapshot(rng: &mut Rng, rounds: u64) -> Result<(), Vec<u8>> {
 
 fn build_cowfs_image() -> Vec<u8> {
     let disk = Disk::zeroed(4096);
-    let mut fs = tiger_vfs::cowfs::CowFs::mount(disk.clone(), tiger_vfs::ramfs::RamFs::new()).expect("format cowfs");
+    let mut fs = stoat_vfs::cowfs::CowFs::mount(disk.clone(), stoat_vfs::ramfs::RamFs::new()).expect("format cowfs");
     fs.create_dir("/a").unwrap();
     fs.create_dir("/a/b").unwrap();
     fs.write_file("/a/b/c", &(0..9000u32).map(|i| (i * 7 % 251) as u8).collect::<Vec<_>>()).unwrap();
@@ -466,18 +466,18 @@ fn replay(path: &Path) -> Result<(), String> {
             Box::new({
                 let bytes = bytes.clone();
                 move || {
-                    let _ = tiger_elf::parse(&bytes);
-                    let _ = tiger_vfs::tar::entries(&bytes);
-                    let _ = tiger_vfs::tar::unpack(&bytes, &mut tiger_vfs::ramfs::RamFs::new());
-                    let _ = tiger_pkg::parse(&bytes, (1, 99));
-                    let _ = tiger_pkg::icon::Icon::parse(&bytes);
+                    let _ = stoat_elf::parse(&bytes);
+                    let _ = stoat_vfs::tar::entries(&bytes);
+                    let _ = stoat_vfs::tar::unpack(&bytes, &mut stoat_vfs::ramfs::RamFs::new());
+                    let _ = stoat_pkg::parse(&bytes, (1, 99));
+                    let _ = stoat_pkg::icon::Icon::parse(&bytes);
                 }
             }),
         ),
         (
             "cowfs",
             Box::new(move || {
-                if let Ok(fs) = tiger_vfs::cowfs::CowFs::mount(Disk::from_bytes(bytes), tiger_vfs::ramfs::RamFs::new()) {
+                if let Ok(fs) = stoat_vfs::cowfs::CowFs::mount(Disk::from_bytes(bytes), stoat_vfs::ramfs::RamFs::new()) {
                     let _ = fs.read_dir("/");
                 }
             }),
@@ -569,9 +569,9 @@ fn main() {
                 })
             } else {
                 check("corpus-binary", bytes.clone(), move || {
-                    let _ = tiger_elf::parse(&bytes);
-                    let _ = tiger_vfs::tar::entries(&bytes);
-                    let _ = tiger_pkg::parse(&bytes, (1, 99));
+                    let _ = stoat_elf::parse(&bytes);
+                    let _ = stoat_vfs::tar::entries(&bytes);
+                    let _ = stoat_pkg::parse(&bytes, (1, 99));
                 })
             };
             if let Err(crash) = outcome {
@@ -665,18 +665,18 @@ fn main() {
         let bytes = rng.bytes(len);
         executed += 1;
         if let Err(crash) = check("binary-parsers", bytes.clone(), || {
-            let _ = tiger_elf::parse(&bytes);
-            let _ = tiger_vfs::tar::entries(&bytes);
-            let _ = tiger_vfs::tar::unpack(&bytes, &mut tiger_vfs::ramfs::RamFs::new());
-            let _ = tiger_pkg::parse(&bytes, (1, 99));
-            let _ = tiger_pkg::icon::Icon::parse(&bytes);
+            let _ = stoat_elf::parse(&bytes);
+            let _ = stoat_vfs::tar::entries(&bytes);
+            let _ = stoat_vfs::tar::unpack(&bytes, &mut stoat_vfs::ramfs::RamFs::new());
+            let _ = stoat_pkg::parse(&bytes, (1, 99));
+            let _ = stoat_pkg::icon::Icon::parse(&bytes);
         }) {
             fail(crash);
         }
     }
 
     // DNS has no kernel dependency; the host harness includes the production
-    // codec directly, as `tiger-util` does for its unit tests.
+    // codec directly, as `stoat-util` does for its unit tests.
     for _ in 0..rounds / 4 {
         let packet_len = rng.below(2048);
         let packet = rng.bytes(packet_len);

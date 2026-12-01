@@ -4,7 +4,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use tiger_protocol::file_transfer;
+use stoat_protocol::file_transfer;
 
 use crate::sync::SpinLock;
 

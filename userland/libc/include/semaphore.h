@@ -3,7 +3,7 @@
 #ifndef _SEMAPHORE_H
 #define _SEMAPHORE_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 __BEGIN_DECLS
 
 #include <time.h>

@@ -88,7 +88,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let root = util::repo_root();
     let mut resources = Vec::new();
     for name in ["Inter-Regular.ttf", "Inter-SemiBold.ttf", "NotoNaskhArabic-Regular.ttf"] {
-        resources.push((format!("/usr/share/fonts/tiger/{name}"), std::fs::read(root.join("assets/fonts").join(name))?));
+        resources.push((format!("/usr/share/fonts/stoat/{name}"), std::fs::read(root.join("assets/fonts").join(name))?));
     }
     let programs = vec![("fontdemo".to_string(), elf)];
     // The startup list is read from the trusted initramfs by the kernel. It is
@@ -100,7 +100,7 @@ pub fn run(opts: &Options) -> Result<()> {
     // and are unaffected.
     crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
     let image =
-        crate::build_image_with_resources(opts.release, &[], None, &programs, &startup, Some("tigeros-typography.img"), &resources)?;
+        crate::build_image_with_resources(opts.release, &[], None, &programs, &startup, Some("stoatos-typography.img"), &resources)?;
 
     let evidence = evidence_dir();
     std::fs::create_dir_all(&evidence)?;
@@ -205,7 +205,7 @@ pub fn run(opts: &Options) -> Result<()> {
 
     let failures = report.failures();
     let verdict = format!(
-        "TigerOS typography suite: {}\nchecks={} failures={}\nmemory={} MiB\naccel={}\nserial={}\nscreenshot={}\n",
+        "StoatOS typography suite: {}\nchecks={} failures={}\nmemory={} MiB\naccel={}\nserial={}\nscreenshot={}\n",
         if failures == 0 { "PASS" } else { "FAIL" },
         report.rows.len(),
         failures,

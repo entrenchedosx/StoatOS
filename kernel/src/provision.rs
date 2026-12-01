@@ -1,8 +1,8 @@
-//! First-boot provisioning for the TigerOS Security edition.
+//! First-boot provisioning for the StoatOS Security edition.
 //!
 //! The installed image carries `/etc/edition` and a directory of signed
-//! `.tapp` packages. On the first boot of a Security installation, before the
-//! desktop opens, this pass installs those packages through the normal TigerPKG
+//! `.sapp` packages. On the first boot of a Security installation, before the
+//! desktop opens, this pass installs those packages through the normal StoatPKG
 //! path: each one is parsed, its publisher must be in the trusted-publisher
 //! list, and only then are its files committed. It is offline (nothing is
 //! downloaded), it is the same authenticated installation mechanism a user
@@ -19,14 +19,14 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use tiger_vfs::NodeKind;
+use stoat_vfs::NodeKind;
 
 const EDITION: &str = "/etc/edition";
 const PACKAGES: &str = "/usr/share/packages";
-const MARKER: &str = "/home/tiger/.security-provisioned";
+const MARKER: &str = "/home/stoat/.security-provisioned";
 
 fn abi() -> (u32, u32) {
-    (tiger_protocol::abi::ABI_MAJOR, tiger_protocol::abi::ABI_MINOR)
+    (stoat_protocol::abi::ABI_MAJOR, stoat_protocol::abi::ABI_MINOR)
 }
 
 /// Runs the edition's provisioning pass if this boot is its first.
@@ -48,16 +48,16 @@ pub fn first_boot() -> u32 {
         }
     };
     entries.sort_by(|left, right| left.name.cmp(&right.name));
-    let mut summary = String::from("# TigerOS Security edition provisioning\n");
+    let mut summary = String::from("# StoatOS Security edition provisioning\n");
     let mut installed = 0u32;
     let mut failed = 0u32;
-    for entry in entries.iter().filter(|entry| entry.kind == NodeKind::File && entry.name.ends_with(".tapp")) {
+    for entry in entries.iter().filter(|entry| entry.kind == NodeKind::File && entry.name.ends_with(".sapp")) {
         let path = format!("{PACKAGES}/{}", entry.name);
         let outcome = crate::fs::with(|fs| -> Result<String, String> {
             let bytes = fs.read_file(&path).map_err(|error| format!("{error}"))?;
-            let package = tiger_pkg::parse(&bytes, abi()).map_err(|error| format!("{error}"))?;
+            let package = stoat_pkg::parse(&bytes, abi()).map_err(|error| format!("{error}"))?;
             let publisher = package.publisher(&trust).map_err(|error| format!("{error}"))?.name.clone();
-            let report = tiger_pkg::install(fs, &package, tiger_pkg::Replace::Newer, crate::time::uptime_ms(), &trust)
+            let report = stoat_pkg::install(fs, &package, stoat_pkg::Replace::Newer, crate::time::uptime_ms(), &trust)
                 .map_err(|error| format!("{error}"))?;
             Ok(format!("{} {} signed by {publisher}", report.id, report.version))
         });

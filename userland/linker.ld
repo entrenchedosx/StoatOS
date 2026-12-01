@@ -1,5 +1,5 @@
 /*
- * Linker script for statically linked TigerOS C programs.
+ * Linker script for statically linked StoatOS C programs.
  *
  * It follows the contract of the kernel's ELF loader (docs/ABI.md): ET_EXEC at
  * 0x400000, every LOAD segment page aligned with a congruent file offset, no

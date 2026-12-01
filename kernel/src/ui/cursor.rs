@@ -1,9 +1,9 @@
 //! Mouse cursor sprites, rendered once at start-up with anti-aliased outlines.
 
-use tiger_gfx::canvas::Surface;
-use tiger_gfx::color::Color;
-use tiger_gfx::geom::{Point, Rect};
-use tiger_gfx::shape::px;
+use stoat_gfx::canvas::Surface;
+use stoat_gfx::color::Color;
+use stoat_gfx::geom::{Point, Rect};
+use stoat_gfx::shape::px;
 
 /// Which cursor shape to show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,7 +120,7 @@ fn build_arrow() -> CursorSprite {
     CursorSprite { image: s, hotspot: Point::new(origin.0, origin.1) }
 }
 
-fn outlined_line(c: &mut tiger_gfx::canvas::Canvas<'_>, a: Point, b: Point) {
+fn outlined_line(c: &mut stoat_gfx::canvas::Canvas<'_>, a: Point, b: Point) {
     for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
         c.line(Point::new(a.x + dx, a.y + dy), Point::new(b.x + dx, b.y + dy), OUTLINE);
     }
@@ -128,7 +128,7 @@ fn outlined_line(c: &mut tiger_gfx::canvas::Canvas<'_>, a: Point, b: Point) {
 }
 
 /// Draws a filled polygon with a one-pixel dark outline, in whole-pixel points.
-fn outlined_polygon(c: &mut tiger_gfx::canvas::Canvas<'_>, points: &[(i32, i32)]) {
+fn outlined_polygon(c: &mut stoat_gfx::canvas::Canvas<'_>, points: &[(i32, i32)]) {
     let shape =
         |dx: i32, dy: i32| -> alloc::vec::Vec<(i32, i32)> { points.iter().map(|&(x, y)| (px(x + dx) + 64, px(y + dy) + 64)).collect() };
     for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)] {

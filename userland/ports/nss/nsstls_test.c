@@ -1,17 +1,17 @@
 /*
- * A real NSS TLS client on TigerOS.
+ * A real NSS TLS client on StoatOS.
  *
  * The certificate is verified by NSS against a test CA imported into NSS's
  * SQLite trust database. The TCP socket is NSPR's, the TLS protocol and
  * certificate checks are NSS's libssl, and the application data crosses that
- * encrypted channel. This is not a TigerOS TLS implementation.
+ * encrypted channel. This is not a StoatOS TLS implementation.
  */
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <tiger/syscall.h>
-#include <tiger/tiger.h>
+#include <stoat/syscall.h>
+#include <stoat/stoat.h>
 #include <unistd.h>
 
 #include "cert.h"
@@ -32,8 +32,8 @@
 
 #define TLS_PORT 8443
 #define GATEWAY_IP 0x0a000202u
-#define CA_PATH "/etc/ssl/certs/tiger-test-ca.der"
-#define FUTURE_CA_PATH "/etc/ssl/certs/tiger-test-future-ca.der"
+#define CA_PATH "/etc/ssl/certs/stoat-test-ca.der"
+#define FUTURE_CA_PATH "/etc/ssl/certs/stoat-test-future-ca.der"
 
 static int failures;
 
@@ -52,7 +52,7 @@ static int strong_entropy(void)
 {
     struct random_report report;
     memset(&report, 0, sizeof report);
-    long status = tiger_syscall(TIGER_SYS_RANDOM_INFO, (long)&report, sizeof report, 0, 0);
+    long status = stoat_syscall(STOAT_SYS_RANDOM_INFO, (long)&report, sizeof report, 0, 0);
     printf("nsstls: entropy ready=%llu strong=%llu quality_bits=%llu rdrand_words=%llu\n",
            report.ready, report.strong, report.quality_bits, report.rdrand_words);
     return status == 0 && report.ready == 1 && report.strong == 1;
@@ -94,7 +94,7 @@ static int expect_tls_rejection(int port, const char *what, PRErrorCode expected
     }
     PRFileDesc *tls = SSL_ImportFD(NULL, socket);
     if (!tls || SSL_ResetHandshake(tls, PR_FALSE) != SECSuccess ||
-        SSL_SetURL(tls, "tiger.test") != SECSuccess) {
+        SSL_SetURL(tls, "stoat.test") != SECSuccess) {
         printf("nsstls: %s: SSL setup failed: %s\n", what, error_text());
         if (tls) {
             PR_Close(tls);
@@ -285,7 +285,7 @@ static int expect_http_truncation(int port, const char *what)
     }
     PRFileDesc *tls = SSL_ImportFD(NULL, socket);
     if (!tls || SSL_ResetHandshake(tls, PR_FALSE) != SECSuccess ||
-        SSL_SetURL(tls, "tiger.test") != SECSuccess) {
+        SSL_SetURL(tls, "stoat.test") != SECSuccess) {
         printf("nsstls: %s: SSL setup failed: %s\n", what, error_text());
         if (tls) {
             PR_Close(tls);
@@ -304,7 +304,7 @@ static int expect_http_truncation(int port, const char *what)
         return 0;
     }
     static const char request[] =
-        "GET / HTTP/1.1\r\nHost: tiger.test\r\nConnection: close\r\n\r\n";
+        "GET / HTTP/1.1\r\nHost: stoat.test\r\nConnection: close\r\n\r\n";
     int sent = send_all(tls, request, (int)sizeof request - 1);
     check(sent, "the truncated request is written before the peer closes");
     char response[1024];
@@ -342,20 +342,20 @@ int main(void)
     // This is a fail-closed prerequisite, not a diagnostic that can be ignored.
     if (!strong_entropy()) {
         check(0, "TLS requires a strong hardware-seeded kernel CSPRNG");
-        printf("nsstls: TLS not attempted without strong entropy; use TIGEROS_QEMU_CPU=max\n");
+        printf("nsstls: TLS not attempted without strong entropy; use STOATOS_QEMU_CPU=max\n");
         printf("nsstls: SUMMARY fail=%d\n", failures);
         printf("nsstls: DONE\n");
         return 1;
     }
     PR_Init(PR_USER_THREAD, PR_PRIORITY_NORMAL, 0);
-    mkdir("/home/tiger", 0755);
-    mkdir("/home/tiger/nssdb-tls", 0700);
-    unlink("/home/tiger/nssdb-tls/cert9.db");
-    unlink("/home/tiger/nssdb-tls/key4.db");
-    unlink("/home/tiger/nssdb-tls/pkcs11.txt");
-    unlink("/home/tiger/nssdb-tls/plain.txt");
+    mkdir("/home/stoat", 0755);
+    mkdir("/home/stoat/nssdb-tls", 0700);
+    unlink("/home/stoat/nssdb-tls/cert9.db");
+    unlink("/home/stoat/nssdb-tls/key4.db");
+    unlink("/home/stoat/nssdb-tls/pkcs11.txt");
+    unlink("/home/stoat/nssdb-tls/plain.txt");
 
-    SECStatus rv = NSS_InitReadWrite("sql:/home/tiger/nssdb-tls");
+    SECStatus rv = NSS_InitReadWrite("sql:/home/stoat/nssdb-tls");
     check(rv == SECSuccess, "NSS_InitReadWrite creates the TLS certificate DB");
     if (rv != SECSuccess) {
         printf("nsstls: init failed: %s\n", error_text());
@@ -383,8 +383,8 @@ int main(void)
         PK11_FreeSlot(slot);
     }
 
-    CERTCertificate *ca = import_ca(db, CA_PATH, "Tiger TLS Test CA");
-    CERTCertificate *future_ca = import_ca(db, FUTURE_CA_PATH, "Tiger TLS Test Future CA");
+    CERTCertificate *ca = import_ca(db, CA_PATH, "Stoat TLS Test CA");
+    CERTCertificate *future_ca = import_ca(db, FUTURE_CA_PATH, "Stoat TLS Test Future CA");
     if (!ca || !future_ca) {
         CERT_DestroyCertificate(ca);
         CERT_DestroyCertificate(future_ca);
@@ -433,7 +433,7 @@ int main(void)
         return 1;
     }
     check(SSL_ResetHandshake(tls, PR_FALSE) == SECSuccess, "NSS client handshake is initialized");
-    check(SSL_SetURL(tls, "tiger.test") == SECSuccess, "expected server hostname is configured");
+    check(SSL_SetURL(tls, "stoat.test") == SECSuccess, "expected server hostname is configured");
     SECStatus handshake = SSL_ForceHandshake(tls);
     check(handshake == SECSuccess, "NSS TLS handshake completes with a verified server certificate");
     if (handshake != SECSuccess) {
@@ -466,7 +466,7 @@ int main(void)
     }
 
     static const char request[] =
-        "GET / HTTP/1.1\r\nHost: tiger.test\r\nConnection: close\r\n\r\n";
+        "GET / HTTP/1.1\r\nHost: stoat.test\r\nConnection: close\r\n\r\n";
     check(send_all(tls, request, (int)sizeof request - 1),
           "encrypted HTTP request is written completely through partial sends");
 
@@ -476,7 +476,7 @@ int main(void)
     int body_length = 0;
     int complete = recv_http(tls, response, sizeof response, &status, &body_offset, &body_length);
     check(complete && status == 200, "HTTP/1.1 response is fully framed over the NSS TLS channel");
-    check(complete && body_length > 0 && strstr(response + body_offset, "Tiger fixture") != NULL,
+    check(complete && body_length > 0 && strstr(response + body_offset, "Stoat fixture") != NULL,
           "application body was decrypted correctly");
     printf("nsstls: response status=%d body_bytes=%d total_bytes=%d\n", status, body_length,
            body_offset + body_length);

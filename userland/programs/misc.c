@@ -7,7 +7,7 @@
 #include <limits.h>
 #include <setjmp.h>
 #include <stdint.h>
-#include <tiger/tiger.h>
+#include <stoat/stoat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -138,17 +138,17 @@ static void sorting_and_searching(void)
 
 static void environment(void)
 {
-    CHECK(getenv("TIGER_NO_SUCH_VARIABLE") == NULL);
-    CHECK(setenv("TIGER_X", "one", 1) == 0);
-    CHECK(strcmp(getenv("TIGER_X"), "one") == 0);
-    CHECK(setenv("TIGER_X", "two", 0) == 0 && strcmp(getenv("TIGER_X"), "one") == 0);
-    CHECK(setenv("TIGER_X", "two", 1) == 0 && strcmp(getenv("TIGER_X"), "two") == 0);
-    CHECK(setenv("TIGER_Y", "yy", 1) == 0 && strcmp(getenv("TIGER_Y"), "yy") == 0);
-    CHECK(unsetenv("TIGER_X") == 0 && getenv("TIGER_X") == NULL && strcmp(getenv("TIGER_Y"), "yy") == 0);
+    CHECK(getenv("STOAT_NO_SUCH_VARIABLE") == NULL);
+    CHECK(setenv("STOAT_X", "one", 1) == 0);
+    CHECK(strcmp(getenv("STOAT_X"), "one") == 0);
+    CHECK(setenv("STOAT_X", "two", 0) == 0 && strcmp(getenv("STOAT_X"), "one") == 0);
+    CHECK(setenv("STOAT_X", "two", 1) == 0 && strcmp(getenv("STOAT_X"), "two") == 0);
+    CHECK(setenv("STOAT_Y", "yy", 1) == 0 && strcmp(getenv("STOAT_Y"), "yy") == 0);
+    CHECK(unsetenv("STOAT_X") == 0 && getenv("STOAT_X") == NULL && strcmp(getenv("STOAT_Y"), "yy") == 0);
     CHECK(setenv("", "v", 1) == -1 && errno == EINVAL);
     CHECK(setenv("A=B", "v", 1) == -1 && errno == EINVAL);
-    static char entry[] = "TIGER_Z=zz";
-    CHECK(putenv(entry) == 0 && strcmp(getenv("TIGER_Z"), "zz") == 0);
+    static char entry[] = "STOAT_Z=zz";
+    CHECK(putenv(entry) == 0 && strcmp(getenv("STOAT_Z"), "zz") == 0);
 }
 
 static void calendar(void)
@@ -198,9 +198,9 @@ static void clocks(void)
     clock_t c1 = clock();
     usleep(5000);
     CHECK(clock() >= c1);
-    uint64_t u1 = tiger_monotonic_us();
+    uint64_t u1 = stoat_monotonic_us();
     usleep(2000);
-    CHECK(tiger_monotonic_us() > u1);
+    CHECK(stoat_monotonic_us() > u1);
 }
 
 static jmp_buf environment_buffer;

@@ -14,7 +14,7 @@ pub const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 /// small response into millions of allocated header strings.
 const MAX_HEAD: usize = 64 * 1024;
 const MAX_HEADERS: usize = 256;
-const USER_AGENT: &str = "Mozilla/5.0 (TigerOS; x86_64) TigerBrowser/1.0";
+const USER_AGENT: &str = "Mozilla/5.0 (StoatOS; x86_64) StoatBrowser/1.0";
 
 /// Request-side cache validators for a conditional GET.
 #[derive(Clone, Copy, Debug, Default)]
@@ -884,13 +884,13 @@ mod tests {
             &url,
             "http://a.example",
             "POST",
-            &[String::from("x-tiger"), String::from("x-other")],
+            &[String::from("x-stoat"), String::from("x-other")],
         ))
         .expect("text");
         assert!(preflight.starts_with("OPTIONS /api HTTP/1.1\r\nHost: h:81\r\n"));
         assert!(preflight.contains("Origin: http://a.example\r\n"));
         assert!(preflight.contains("Access-Control-Request-Method: POST\r\n"));
-        assert!(preflight.contains("Access-Control-Request-Headers: x-tiger, x-other\r\n"));
+        assert!(preflight.contains("Access-Control-Request-Headers: x-stoat, x-other\r\n"));
         assert!(!preflight.contains("Cookie:"));
         // A method containing a request line cannot produce a second request.
         let hostile = build_preflight_request(&url, "http://a.example", "POST\r\nX: y", &[]);

@@ -347,8 +347,8 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     );
     let (lbx, lby) = d.layout.launcher_button;
     d.report.check(
-        "amber brand accent visible in the taskbar",
-        boot.contains_color((lbx - 50) as usize, (lby - 14) as usize, (lbx + 50) as usize, (lby + 14) as usize, [0xF5, 0xA5, 0x24], 45),
+        "Stoat mark visible in the taskbar",
+        boot.contains_color((lbx - 50) as usize, (lby - 14) as usize, (lbx + 50) as usize, (lby + 14) as usize, [0xF3, 0xEE, 0xE0], 25),
         "",
     );
     d.report.check("taskbar is dark", boot.pixel((d.layout.screen_w - 20) as usize, 10).iter().all(|&c| c < 80), "");
@@ -357,7 +357,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let mark = d.mark();
     d.type_line("help")?;
     d.expect("keyboard: typed command reaches the terminal (help)", mark, "terminal: exec: help");
-    for cmd in ["mem", "uptime", "echo tiger > /tmp/smoke.txt", "ls /sys", "cat /sys/version"] {
+    for cmd in ["mem", "uptime", "echo stoat > /tmp/smoke.txt", "ls /sys", "cat /sys/version"] {
         let mark = d.mark();
         d.type_line(cmd)?;
         d.expect(&format!("terminal executes `{cmd}`"), mark, &format!("terminal: exec: {cmd}"));
@@ -406,13 +406,13 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.qmp.send_key(&["down"], 20)?;
     d.qmp.send_key(&["down"], 20)?;
     d.qmp.send_key(&["ret"], 20)?;
-    d.expect("Files: keyboard selection + Enter opens the file in Notes", mark, "files: open /home/tiger/scratch.txt in Notes");
-    d.expect("Notes loads the file through the VFS", mark, "notes: opened /home/tiger/scratch.txt");
+    d.expect("Files: keyboard selection + Enter opens the file in Notes", mark, "files: open /home/stoat/scratch.txt in Notes");
+    d.expect("Notes loads the file through the VFS", mark, "notes: opened /home/stoat/scratch.txt");
 
     // ---- Notes: typing and saving ----
-    let original = std::fs::metadata(crate::util::repo_root().join("assets/initramfs/home/tiger/scratch.txt"))?.len() as usize;
+    let original = std::fs::metadata(crate::util::repo_root().join("assets/initramfs/home/stoat/scratch.txt"))?.len() as usize;
     let mark = d.mark();
-    d.qmp.type_text("TIGER ")?;
+    d.qmp.type_text("STOAT ")?;
     d.qmp.send_key(&["ctrl", "z"], 40)?;
     d.expect("Notes: Ctrl+Z undoes an edit", mark, "notes: undo:");
     d.qmp.send_key(&["ctrl", "y"], 40)?;
@@ -421,7 +421,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect(
         "Notes: typed text is saved to the file system",
         mark,
-        &format!("notes: saved /home/tiger/scratch.txt ({} bytes)", original + 6),
+        &format!("notes: saved /home/stoat/scratch.txt ({} bytes)", original + 6),
     );
     let notes = d.shot("04-notes")?;
     d.report.check("multiple windows on screen", launcher.diff_pixels(&notes) > 50_000, "");
@@ -451,12 +451,12 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.qmp.send_key(&["ctrl", "n"], 20)?;
     d.qmp.type_text("tmpdir")?;
     d.qmp.send_key(&["ret"], 20)?;
-    d.expect("Files: Ctrl+N + name + Enter creates a folder", mark, "files: created /home/tiger/tmpdir");
+    d.expect("Files: Ctrl+N + name + Enter creates a folder", mark, "files: created /home/stoat/tmpdir");
     let mark = d.mark();
     d.qmp.send_key(&["delete"], 20)?;
     std::thread::sleep(Duration::from_millis(100));
     d.qmp.send_key(&["delete"], 20)?;
-    d.expect("Files: Delete moves the selected folder to Trash", mark, "files: trashed /home/tiger/tmpdir");
+    d.expect("Files: Delete moves the selected folder to Trash", mark, "files: trashed /home/stoat/tmpdir");
 
     // ---- Alt+Tab: the window that gets focus is on top, so its controls are reachable ----
     let mark = d.mark();
@@ -545,7 +545,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.type_line("pkg verify")?;
     d.expect("terminal verifies installed packages", mark, "terminal: pkg verify:");
     let mark = d.mark();
-    d.type_line("run /bin/tiger-status.elf")?;
+    d.type_line("run /bin/stoat-status.elf")?;
     d.expect("terminal launches an external Rust ELF", mark, "terminal: started PID ");
     // Expected from the same mark as the spawn: the kernel may write the exec
     // line into the log in the same poll batch as the launcher's own line, so a
@@ -558,7 +558,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let launched = log
         .lines()
         .rev()
-        .filter(|line| line.contains("process: exec pid=") && line.contains("image=tiger-status"))
+        .filter(|line| line.contains("process: exec pid=") && line.contains("image=stoat-status"))
         .find_map(|line| {
             let start = "process: exec pid=".len() + line.find("process: exec pid=")?;
             line[start..].split_whitespace().next()?.parse::<u32>().ok()
@@ -573,7 +573,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let mark = d.mark();
     d.type_line(&format!("send {launched} Hello from Terminal"))?;
     d.expect("terminal routes standard input to a userspace process", mark, &format!("terminal: queued input PID {launched}"));
-    d.expect("userspace runtime consumes actual standard input", mark, "tiger-status stdin received");
+    d.expect("userspace runtime consumes actual standard input", mark, "stoat-status stdin received");
     let mark = d.mark();
     d.type_line("open processes")?;
     d.expect("desktop opens the native application monitor", mark, "Processes");
@@ -649,8 +649,8 @@ pub(crate) fn verify_userspace(guest: &mut Guest, report: &mut Report) -> Result
             .find_map(|line| line.split(&format!("{name} status=0 preemptions=")).nth(1)?.split_whitespace().next()?.parse::<u64>().ok())
     };
     let (a, b) = (preemptions("worker-a").unwrap_or(0), preemptions("worker-b").unwrap_or(0));
-    // The same criterion the kernel applies (tiger_util::selftest); see docs/BOOT_SELFTEST.md.
-    let verdict = tiger_util::selftest::preemption_verdict(a, b);
+    // The same criterion the kernel applies (stoat_util::selftest); see docs/BOOT_SELFTEST.md.
+    let verdict = stoat_util::selftest::preemption_verdict(a, b);
     report.check(
         "both workers receive fair timer preemption",
         verdict.passed(),
@@ -674,14 +674,14 @@ pub fn run_persistence(guest: &mut Guest, shots: &Path, report: &mut Report) -> 
     let layout = parse_layout(&log)?;
     let qmp = Qmp::from_child(&mut guest.child)?;
     let mut d = Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
-    let original = std::fs::read_to_string(util::repo_root().join("assets/initramfs/home/tiger/scratch.txt"))?;
-    let expected = format!("TIGER {}", original.replace("\r\n", "\n").replace('\r', "\n"));
+    let original = std::fs::read_to_string(util::repo_root().join("assets/initramfs/home/stoat/scratch.txt"))?;
+    let expected = format!("STOAT {}", original.replace("\r\n", "\n").replace('\r', "\n"));
     let mark = d.mark();
-    d.type_line("open notes /home/tiger/scratch.txt")?;
+    d.type_line("open notes /home/stoat/scratch.txt")?;
     d.expect(
         "Notes reopens the document after a complete reboot",
         mark,
-        &format!("notes: opened /home/tiger/scratch.txt ({} bytes)", expected.len()),
+        &format!("notes: opened /home/stoat/scratch.txt ({} bytes)", expected.len()),
     );
     d.expect("reopened document has exactly the saved content", mark, &format!("hash={:#x}", note_fingerprint(expected.as_bytes())));
     let screenshot = d.shot("10-persisted-notes")?;

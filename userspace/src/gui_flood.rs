@@ -4,7 +4,7 @@
 #![no_std]
 #![no_main]
 
-use tiger_rt::{
+use stoat_rt::{
     self as rt,
     protocol::{CreateSpec, event_kind},
 };

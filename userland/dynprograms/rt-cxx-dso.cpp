@@ -1,8 +1,8 @@
 /* Cross-shared-object C++ exceptions: the library throws std::runtime_error,
  * the executable catches it through std::exception, and the library's own
  * catch/rethrow frames are interleaved with the executable's unwinder. */
-// tiger-link: libcxxthrow.so
-// tiger-stack: 256
+// stoat-link: libcxxthrow.so
+// stoat-stack: 256
 #include <dlfcn.h>
 #include <stdexcept>
 #include <string>

@@ -132,8 +132,8 @@ def main() -> int:
  * Unicode data is Copyright (c) 1991-2023 Unicode, Inc. and is used under the
  * Unicode License v3 (https://www.unicode.org/license.txt).
  */
-#ifndef TIGER_WCWIDTH_TABLE_H
-#define TIGER_WCWIDTH_TABLE_H
+#ifndef STOAT_WCWIDTH_TABLE_H
+#define STOAT_WCWIDTH_TABLE_H
 
 struct __wcwidth_interval {{
     unsigned int first;

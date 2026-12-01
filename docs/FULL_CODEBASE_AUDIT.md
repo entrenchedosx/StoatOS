@@ -1,4 +1,4 @@
-# TigerOS 1.2 full-codebase audit
+# StoatOS 1.2 full-codebase audit
 
 Status: **partial, verified repair checkpoint.** This is not a claim that the
 operating system is bug-free or that the whole tree was reviewed. Coverage is
@@ -6,12 +6,12 @@ recorded below, file by file and subsystem by subsystem.
 
 * Starting commit: `9376a0a` — *Implement page cache, shared file mappings, fork and AF_UNIX (1.1)*
 * Branch: `main` (no branches, worktrees or history rewrites were created)
-* Working tree preserved: `TigerMC/` untracked, pre-existing `.gitignore` and
+* Working tree preserved: `horizon-source/` untracked, pre-existing `.gitignore` and
   `kernel/src/desktop/shortcuts.rs` modifications left untouched and uncommitted.
 
 ## 1. Inventory
 
-Generated output (`build/`, `target/`), Git internals and `TigerMC/` are excluded
+Generated output (`build/`, `target/`), Git internals and `horizon-source/` are excluded
 from source auditing. There are no in-tree `.c`, `.cc`, `.h`, `.S` sources: the C
 and C++ runtime is fetched and built by `xtask` from the pinned port manifests in
 `ports/`, and all assembly is inline `asm!`.
@@ -42,16 +42,16 @@ seen.
 | Shared memory | `kernel/src/memory/shm.rs` (full) | 1 | 1 | build + boot | no OOM fault injection for `shm` |
 | Paging / W^X | `kernel/src/memory/paging.rs` (full) | 0 | 0 | boot self-test (`paging`, `protections`) | — |
 | User address space | `kernel/src/memory/user.rs` (map/fork/unmap/drop regions) | 0 confirmed (1 suspected) | 0 | `smoke` fork/fault checks | COW stress under pressure not run |
-| Descriptors / pipes | `crates/tiger-fd/src/lib.rs` (full) | 0 | 0 | host unit tests | — |
+| Descriptors / pipes | `crates/stoat-fd/src/lib.rs` (full) | 0 | 0 | host unit tests | — |
 | POSIX file syscalls | `kernel/src/process/posix.rs` (open/read/write/lseek/fstat/readdir/spawnv/pipe/fcntl) | 1 suspected | 0 | `smoke` | `mmap`/`msync`/`fork`/`wait` ends not fully read |
 | Process lifecycle | `kernel/src/process.rs` (scheduler teardown, socket reaping, spawn) | 0 | 0 | `smoke` lifecycle checks | fork-failure cleanup not fully traced |
 | Networking (IPv4/TCP/UDP/DNS) | `kernel/src/net/mod.rs` (socket ids, wrappers) | 1 suspected (id space) | 0 | `smoke` | packet parsing, retransmit, timeout paths not read |
 | Window manager | `kernel/src/wm/mod.rs` (close, grab, drag, resize, paint) | 0 confirmed (1 suspected) | 0 | `smoke` desktop phase | close-during-drag not reproduced |
 | Drag payload | `kernel/src/drag.rs` (full) | 0 | 0 | `smoke` | — |
-| VFS paths | `crates/tiger-vfs/src/path.rs` | 0 | 0 | host unit tests | — |
-| CoW filesystem | `crates/tiger-vfs/src/cowfs.rs` (metadata decode, write path) | 0 | 0 | host unit tests | commit/rollback ordering not fully read |
+| VFS paths | `crates/stoat-vfs/src/path.rs` | 0 | 0 | host unit tests | — |
+| CoW filesystem | `crates/stoat-vfs/src/cowfs.rs` (metadata decode, write path) | 0 | 0 | host unit tests | commit/rollback ordering not fully read |
 | virtio-blk | `kernel/src/drivers/virtio_blk.rs` (request/timeout/reset regions) | 0 | 0 | `smoke` boot | DMA/ring audit incomplete |
-| C runtime wrappers | `crates/tiger-rt/src/lib.rs` (syscall surface) | 0 | 0 | `xtask users` build | errno/partial-I/O semantics not exhaustively checked |
+| C runtime wrappers | `crates/stoat-rt/src/lib.rs` (syscall surface) | 0 | 0 | `xtask users` build | errno/partial-I/O semantics not exhaustively checked |
 | Boot | `kernel/src/main.rs`, `kernel/Cargo.toml` | 1 (dead kernel tests) | 0 | `smoke` | — |
 | Drivers / arch / boot / desktop / apps / ui | **not reviewed this pass** | — | — | `smoke` exercises them end to end | see §6 |
 | Portable crates (gfx, input, ui, elf, game, util) | **not reviewed this pass** | — | — | host unit tests | see §6 |
@@ -169,9 +169,9 @@ exercised only end to end by `smoke`:
   `apps/mod.rs` and `apps/remote.rs` close paths
 * `kernel/src/net/{dns,tcp,udp,icmp}` packet parsing, retransmission and timers
 * `kernel/src/process/{ksched,signal}.rs`, and `process.rs` beyond the regions read
-* `crates/tiger-gfx`, `tiger-input`, `tiger-ui`, `tiger-elf`, `tiger-game`,
-  `tiger-util`, `tiger-client-apps`
-* `crates/tiger-vfs` beyond `path.rs` and the `cowfs.rs` decode/write region
+* `crates/stoat-gfx`, `stoat-input`, `stoat-ui`, `stoat-elf`, `stoat-game`,
+  `stoat-util`, `stoat-client-apps`
+* `crates/stoat-vfs` beyond `path.rs` and the `cowfs.rs` decode/write region
 * `userspace/**`, `examples/**`, `xtask/**` beyond the drag/close scenario
 * The C/C++ runtime (sources are fetched by `xtask cbuild`; not in the tree)
 
@@ -180,7 +180,7 @@ exercised only end to end by `smoke`:
 | Check | Result |
 | --- | --- |
 | `cargo fmt --all -- --check` | pass |
-| `cargo clippy -p tiger-kernel --target x86_64-unknown-none -- -D warnings` | pass |
+| `cargo clippy -p stoat-kernel --target x86_64-unknown-none -- -D warnings` | pass |
 | `cargo xtask test` (host unit tests, all portable crates + tooling) | pass |
 | `cargo xtask build` (dev, `overflow-checks = true`) | pass |
 | `cargo xtask build --release` | pass |
@@ -201,7 +201,7 @@ the supported userspace build and it passes.
 * One CPU, QEMU only. No physical-hardware, SMP, or crash-consistency claim.
 * No fuzzing was run; no unbounded workloads were started. Validation artifacts
   were pruned by the existing retention policy (bounded to ~4 GiB) and no
-  `TigerMC/` file was read or modified.
+  `horizon-source/` file was read or modified.
 * A clean Clippy run is not evidence of kernel memory safety.
 * The repairs above are verified only to the depth stated per bug; TOS-1202 and
   TOS-1205 still lack a dedicated failure-injection reproducer.
@@ -226,7 +226,7 @@ substantially, 14 partially).
 | F3 | Medium | failed recvmsg left descriptors installed | `fdpass` |
 | F1 | Medium | descriptor cycles through socket queues never freed | `fdpass` |
 | N2 | Medium | MSG_NOSIGNAL / MSG_DONTWAIT ignored | `fdtest` (fails on old kernel) |
-| S2 | Low | net socket generation reaches bit 31 (AF_UNIX flag) | host test in `tiger-protocol` |
+| S2 | Low | net socket generation reaches bit 31 (AF_UNIX flag) | host test in `stoat-protocol` |
 | S1 | Medium | truncate/remove/rename check-then-act race with mmap | `cachetest` stress (probabilistic) |
 | E2 | Medium | eventfd read did not wake a blocked writer | `iowait` (fails on old kernel) |
 
@@ -300,7 +300,7 @@ free of defects.
 
 # Pass 4 (stack, allocation and request-injection sweep)
 
-Starting commit `f406c8e`. The in-kernel Tiger Browser fetches HTTP itself, so
+Starting commit `f406c8e`. The in-kernel Stoat Browser fetches HTTP itself, so
 its HTML/CSS/HTTP parsers are remote attack surface. This pass targeted
 unbounded recursion, allocation amplification, response-header injection and
 allocation failure on corrupt disk images. It remains a partial review, not a
@@ -321,11 +321,11 @@ proof of zero vulnerabilities.
 
 ## Test improvements
 
-* The browser parser tests already ran through the host `tiger-client-apps`
+* The browser parser tests already ran through the host `stoat-client-apps`
   target (the kernel binary itself has `test = false`). This pass adds three
   hostile-input tests there: 2,000 mutated/random HTML+CSS+layout pages, 20,000
   nested elements, and 2,000 random URL/HTTP messages plus injected CR/LF.
-  `cargo test -p tiger-client-apps apps::browser` runs 37 tests.
+  `cargo test -p stoat-client-apps apps::browser` runs 37 tests.
 * New CSS regressions cover 20,000-level `@media`/`repeat()` nesting, a
   20,000-part selector, declaration and selector floods, and over-long colours.
 * HTTP regressions cover bare-CR cookies, header-count/size limits and the
@@ -341,7 +341,7 @@ proof of zero vulnerabilities.
 | `cargo xtask cbuild` | pass |
 | `cargo xtask lint` (formatting, host, kernel, legacy desktop, userspace) | pass |
 | `cargo xtask test` (all default members) | pass |
-| `cargo test -p tiger-client-apps apps::browser` | pass, 37 tests |
+| `cargo test -p stoat-client-apps apps::browser` | pass, 37 tests |
 | `cargo xtask ctest` (two QEMU boots) | pass, 63 checks, 0 failures |
 | Host fuzz harness | 62,000 rounds, no panic |
 
@@ -356,7 +356,7 @@ proof of zero vulnerabilities.
 * No SMP, KPTI/Meltdown-class isolation, syscall filtering or native Rust `std`
   PAL work was done. Network-stack and TLS internals were not fuzzed here.
 * The 128 MiB base-boot configuration was not rerun; CTest used 512 MiB.
-* `TigerWeb/` retains its pre-existing uncommitted changes and was not touched.
+* `StoatWeb/` retains its pre-existing uncommitted changes and was not touched.
 
 ## Per-file ledger
 Inventory method: `*.rs` under kernel, crates, userspace, examples, xtask, tools
@@ -365,84 +365,84 @@ Inventory method: `*.rs` under kernel, crates, userspace, examples, xtask, tools
 
 | File | Status | Note |
 | --- | --- | --- |
-| `crates/tiger-client-apps/src/apps/mod.rs` | NOT REVIEWED |  |
-| `crates/tiger-client-apps/src/apps/processes.rs` | NOT REVIEWED |  |
-| `crates/tiger-client-apps/src/clipboard.rs` | NOT REVIEWED |  |
-| `crates/tiger-client-apps/src/desktop/mod.rs` | NOT REVIEWED |  |
-| `crates/tiger-client-apps/src/drag.rs` | NOT REVIEWED |  |
-| `crates/tiger-client-apps/src/fs.rs` | NOT REVIEWED |  |
-| `crates/tiger-client-apps/src/lib.rs` | NOT REVIEWED |  |
-| `crates/tiger-client-apps/src/process.rs` | NOT REVIEWED |  |
-| `crates/tiger-client-apps/src/runner.rs` | NOT REVIEWED |  |
-| `crates/tiger-client-apps/src/sysinfo.rs` | NOT REVIEWED |  |
-| `crates/tiger-client-apps/src/time.rs` | NOT REVIEWED |  |
-| `crates/tiger-elf/src/lib.rs` | NOT REVIEWED |  |
-| `crates/tiger-fd/src/lib.rs` | FULLY REVIEWED | prev pass full; this pass: bind/release/retain ownership, find_socket added |
-| `crates/tiger-fd/src/stack.rs` | NOT REVIEWED |  |
-| `crates/tiger-game/src/fs.rs` | NOT REVIEWED |  |
-| `crates/tiger-game/src/input.rs` | NOT REVIEWED |  |
-| `crates/tiger-game/src/lib.rs` | NOT REVIEWED |  |
-| `crates/tiger-game/src/time.rs` | NOT REVIEWED |  |
-| `crates/tiger-game/src/window.rs` | NOT REVIEWED |  |
-| `crates/tiger-gfx/build.rs` | NOT REVIEWED |  |
-| `crates/tiger-gfx/src/canvas.rs` | NOT REVIEWED |  |
-| `crates/tiger-gfx/src/color.rs` | NOT REVIEWED |  |
-| `crates/tiger-gfx/src/font.rs` | NOT REVIEWED |  |
-| `crates/tiger-gfx/src/geom.rs` | NOT REVIEWED |  |
-| `crates/tiger-gfx/src/glass.rs` | NOT REVIEWED |  |
-| `crates/tiger-gfx/src/lib.rs` | NOT REVIEWED |  |
-| `crates/tiger-gfx/src/pixel.rs` | NOT REVIEWED |  |
-| `crates/tiger-gfx/src/shadow.rs` | NOT REVIEWED |  |
-| `crates/tiger-gfx/src/shape.rs` | NOT REVIEWED |  |
-| `crates/tiger-gfx/src/trig.rs` | NOT REVIEWED |  |
-| `crates/tiger-input/src/event.rs` | NOT REVIEWED |  |
-| `crates/tiger-input/src/key.rs` | NOT REVIEWED |  |
-| `crates/tiger-input/src/keyboard.rs` | NOT REVIEWED |  |
-| `crates/tiger-input/src/keymap.rs` | NOT REVIEWED |  |
-| `crates/tiger-input/src/lib.rs` | NOT REVIEWED |  |
-| `crates/tiger-input/src/mouse.rs` | NOT REVIEWED |  |
-| `crates/tiger-input/src/scancode.rs` | NOT REVIEWED |  |
-| `crates/tiger-input/src/vmmouse.rs` | NOT REVIEWED |  |
-| `crates/tiger-protocol/src/abi.rs` | PARTIALLY REVIEWED | this pass: net/event constants, MSG flags; found S2 mask |
-| `crates/tiger-protocol/src/lib.rs` | NOT REVIEWED |  |
-| `crates/tiger-rt/src/allocator.rs` | NOT REVIEWED |  |
-| `crates/tiger-rt/src/lib.rs` | PARTIALLY REVIEWED | prev pass: syscall surface |
-| `crates/tiger-ui/src/controls.rs` | NOT REVIEWED |  |
-| `crates/tiger-ui/src/lib.rs` | NOT REVIEWED |  |
-| `crates/tiger-ui/src/ui/mod.rs` | NOT REVIEWED |  |
-| `crates/tiger-util/src/acpi.rs` | NOT REVIEWED |  |
-| `crates/tiger-util/src/align.rs` | NOT REVIEWED |  |
-| `crates/tiger-util/src/assoc.rs` | NOT REVIEWED |  |
-| `crates/tiger-util/src/bitmap.rs` | NOT REVIEWED |  |
-| `crates/tiger-util/src/clock.rs` | NOT REVIEWED |  |
-| `crates/tiger-util/src/cmdline.rs` | NOT REVIEWED |  |
-| `crates/tiger-util/src/datetime.rs` | NOT REVIEWED |  |
-| `crates/tiger-util/src/exec.rs` | NOT REVIEWED |  |
-| `crates/tiger-util/src/fixedstr.rs` | NOT REVIEWED |  |
-| `crates/tiger-util/src/human.rs` | NOT REVIEWED |  |
-| `crates/tiger-util/src/kv.rs` | NOT REVIEWED |  |
-| `crates/tiger-util/src/lib.rs` | NOT REVIEWED |  |
-| `crates/tiger-util/src/lineedit.rs` | NOT REVIEWED |  |
-| `crates/tiger-util/src/notices.rs` | NOT REVIEWED |  |
-| `crates/tiger-util/src/ringlog.rs` | NOT REVIEWED |  |
-| `crates/tiger-util/src/scroll.rs` | NOT REVIEWED |  |
-| `crates/tiger-util/src/textbuf.rs` | NOT REVIEWED |  |
-| `crates/tiger-util/src/waitqueue.rs` | NOT REVIEWED |  |
-| `crates/tiger-vfs/src/cowfs.rs` | PARTIALLY REVIEWED | prev pass: decode and write path |
-| `crates/tiger-vfs/src/error.rs` | NOT REVIEWED |  |
-| `crates/tiger-vfs/src/fs.rs` | NOT REVIEWED |  |
-| `crates/tiger-vfs/src/genfs.rs` | NOT REVIEWED |  |
-| `crates/tiger-vfs/src/lib.rs` | NOT REVIEWED |  |
-| `crates/tiger-vfs/src/path.rs` | FULLY REVIEWED | prev pass |
-| `crates/tiger-vfs/src/ramfs.rs` | NOT REVIEWED |  |
-| `crates/tiger-vfs/src/snapshot.rs` | NOT REVIEWED |  |
-| `crates/tiger-vfs/src/tar.rs` | NOT REVIEWED |  |
-| `crates/tiger-vfs/src/vfs.rs` | NOT REVIEWED |  |
+| `crates/stoat-client-apps/src/apps/mod.rs` | NOT REVIEWED |  |
+| `crates/stoat-client-apps/src/apps/processes.rs` | NOT REVIEWED |  |
+| `crates/stoat-client-apps/src/clipboard.rs` | NOT REVIEWED |  |
+| `crates/stoat-client-apps/src/desktop/mod.rs` | NOT REVIEWED |  |
+| `crates/stoat-client-apps/src/drag.rs` | NOT REVIEWED |  |
+| `crates/stoat-client-apps/src/fs.rs` | NOT REVIEWED |  |
+| `crates/stoat-client-apps/src/lib.rs` | NOT REVIEWED |  |
+| `crates/stoat-client-apps/src/process.rs` | NOT REVIEWED |  |
+| `crates/stoat-client-apps/src/runner.rs` | NOT REVIEWED |  |
+| `crates/stoat-client-apps/src/sysinfo.rs` | NOT REVIEWED |  |
+| `crates/stoat-client-apps/src/time.rs` | NOT REVIEWED |  |
+| `crates/stoat-elf/src/lib.rs` | NOT REVIEWED |  |
+| `crates/stoat-fd/src/lib.rs` | FULLY REVIEWED | prev pass full; this pass: bind/release/retain ownership, find_socket added |
+| `crates/stoat-fd/src/stack.rs` | NOT REVIEWED |  |
+| `crates/stoat-game/src/fs.rs` | NOT REVIEWED |  |
+| `crates/stoat-game/src/input.rs` | NOT REVIEWED |  |
+| `crates/stoat-game/src/lib.rs` | NOT REVIEWED |  |
+| `crates/stoat-game/src/time.rs` | NOT REVIEWED |  |
+| `crates/stoat-game/src/window.rs` | NOT REVIEWED |  |
+| `crates/stoat-gfx/build.rs` | NOT REVIEWED |  |
+| `crates/stoat-gfx/src/canvas.rs` | NOT REVIEWED |  |
+| `crates/stoat-gfx/src/color.rs` | NOT REVIEWED |  |
+| `crates/stoat-gfx/src/font.rs` | NOT REVIEWED |  |
+| `crates/stoat-gfx/src/geom.rs` | NOT REVIEWED |  |
+| `crates/stoat-gfx/src/glass.rs` | NOT REVIEWED |  |
+| `crates/stoat-gfx/src/lib.rs` | NOT REVIEWED |  |
+| `crates/stoat-gfx/src/pixel.rs` | NOT REVIEWED |  |
+| `crates/stoat-gfx/src/shadow.rs` | NOT REVIEWED |  |
+| `crates/stoat-gfx/src/shape.rs` | NOT REVIEWED |  |
+| `crates/stoat-gfx/src/trig.rs` | NOT REVIEWED |  |
+| `crates/stoat-input/src/event.rs` | NOT REVIEWED |  |
+| `crates/stoat-input/src/key.rs` | NOT REVIEWED |  |
+| `crates/stoat-input/src/keyboard.rs` | NOT REVIEWED |  |
+| `crates/stoat-input/src/keymap.rs` | NOT REVIEWED |  |
+| `crates/stoat-input/src/lib.rs` | NOT REVIEWED |  |
+| `crates/stoat-input/src/mouse.rs` | NOT REVIEWED |  |
+| `crates/stoat-input/src/scancode.rs` | NOT REVIEWED |  |
+| `crates/stoat-input/src/vmmouse.rs` | NOT REVIEWED |  |
+| `crates/stoat-protocol/src/abi.rs` | PARTIALLY REVIEWED | this pass: net/event constants, MSG flags; found S2 mask |
+| `crates/stoat-protocol/src/lib.rs` | NOT REVIEWED |  |
+| `crates/stoat-rt/src/allocator.rs` | NOT REVIEWED |  |
+| `crates/stoat-rt/src/lib.rs` | PARTIALLY REVIEWED | prev pass: syscall surface |
+| `crates/stoat-ui/src/controls.rs` | NOT REVIEWED |  |
+| `crates/stoat-ui/src/lib.rs` | NOT REVIEWED |  |
+| `crates/stoat-ui/src/ui/mod.rs` | NOT REVIEWED |  |
+| `crates/stoat-util/src/acpi.rs` | NOT REVIEWED |  |
+| `crates/stoat-util/src/align.rs` | NOT REVIEWED |  |
+| `crates/stoat-util/src/assoc.rs` | NOT REVIEWED |  |
+| `crates/stoat-util/src/bitmap.rs` | NOT REVIEWED |  |
+| `crates/stoat-util/src/clock.rs` | NOT REVIEWED |  |
+| `crates/stoat-util/src/cmdline.rs` | NOT REVIEWED |  |
+| `crates/stoat-util/src/datetime.rs` | NOT REVIEWED |  |
+| `crates/stoat-util/src/exec.rs` | NOT REVIEWED |  |
+| `crates/stoat-util/src/fixedstr.rs` | NOT REVIEWED |  |
+| `crates/stoat-util/src/human.rs` | NOT REVIEWED |  |
+| `crates/stoat-util/src/kv.rs` | NOT REVIEWED |  |
+| `crates/stoat-util/src/lib.rs` | NOT REVIEWED |  |
+| `crates/stoat-util/src/lineedit.rs` | NOT REVIEWED |  |
+| `crates/stoat-util/src/notices.rs` | NOT REVIEWED |  |
+| `crates/stoat-util/src/ringlog.rs` | NOT REVIEWED |  |
+| `crates/stoat-util/src/scroll.rs` | NOT REVIEWED |  |
+| `crates/stoat-util/src/textbuf.rs` | NOT REVIEWED |  |
+| `crates/stoat-util/src/waitqueue.rs` | NOT REVIEWED |  |
+| `crates/stoat-vfs/src/cowfs.rs` | PARTIALLY REVIEWED | prev pass: decode and write path |
+| `crates/stoat-vfs/src/error.rs` | NOT REVIEWED |  |
+| `crates/stoat-vfs/src/fs.rs` | NOT REVIEWED |  |
+| `crates/stoat-vfs/src/genfs.rs` | NOT REVIEWED |  |
+| `crates/stoat-vfs/src/lib.rs` | NOT REVIEWED |  |
+| `crates/stoat-vfs/src/path.rs` | FULLY REVIEWED | prev pass |
+| `crates/stoat-vfs/src/ramfs.rs` | NOT REVIEWED |  |
+| `crates/stoat-vfs/src/snapshot.rs` | NOT REVIEWED |  |
+| `crates/stoat-vfs/src/tar.rs` | NOT REVIEWED |  |
+| `crates/stoat-vfs/src/vfs.rs` | NOT REVIEWED |  |
 | `examples/native-gallery/build.rs` | NOT REVIEWED |  |
 | `examples/native-gallery/src/main.rs` | NOT REVIEWED |  |
-| `examples/tigermc-native/build.rs` | NOT REVIEWED |  |
-| `examples/tigermc-native/src/lib.rs` | NOT REVIEWED |  |
-| `examples/tigermc-native/src/main.rs` | NOT REVIEWED |  |
+| `examples/stoatmc-native/build.rs` | NOT REVIEWED |  |
+| `examples/stoatmc-native/src/lib.rs` | NOT REVIEWED |  |
+| `examples/stoatmc-native/src/main.rs` | NOT REVIEWED |  |
 | `kernel/build.rs` | NOT REVIEWED |  |
 | `kernel/src/accounting.rs` | NOT REVIEWED |  |
 | `kernel/src/acpi.rs` | NOT REVIEWED |  |
@@ -529,7 +529,7 @@ Inventory method: `*.rs` under kernel, crates, userspace, examples, xtask, tools
 | `kernel/src/ui/widgets.rs` | NOT REVIEWED |  |
 | `kernel/src/wm/mod.rs` | PARTIALLY REVIEWED | close/grab/drag paths read; S3 exercised by the interactions scenario, not reproduced |
 | `kernel/src/wm/window.rs` | NOT REVIEWED |  |
-| `tools/tigermc-export/src/main.rs` | NOT REVIEWED |  |
+| `tools/stoatmc-export/src/main.rs` | NOT REVIEWED |  |
 | `userland/cxx/cxxrt.cpp` | NOT REVIEWED |  |
 | `userland/libc/include/arpa/inet.h` | NOT REVIEWED |  |
 | `userland/libc/include/assert.h` | NOT REVIEWED |  |
@@ -564,9 +564,9 @@ Inventory method: `*.rs` under kernel, crates, userspace, examples, xtask, tools
 | `userland/libc/include/sys/uio.h` | NOT REVIEWED |  |
 | `userland/libc/include/sys/un.h` | NOT REVIEWED |  |
 | `userland/libc/include/sys/wait.h` | NOT REVIEWED |  |
-| `userland/libc/include/tiger/cdefs.h` | NOT REVIEWED |  |
-| `userland/libc/include/tiger/syscall.h` | NOT REVIEWED |  |
-| `userland/libc/include/tiger/tiger.h` | NOT REVIEWED |  |
+| `userland/libc/include/stoat/cdefs.h` | NOT REVIEWED |  |
+| `userland/libc/include/stoat/syscall.h` | NOT REVIEWED |  |
+| `userland/libc/include/stoat/stoat.h` | NOT REVIEWED |  |
 | `userland/libc/include/time.h` | NOT REVIEWED |  |
 | `userland/libc/include/unistd.h` | NOT REVIEWED |  |
 | `userland/libc/include/wchar.h` | NOT REVIEWED |  |
@@ -669,13 +669,13 @@ Inventory method: `*.rs` under kernel, crates, userspace, examples, xtask, tools
 | `userspace/src/surface_probe_child.rs` | NOT REVIEWED |  |
 | `userspace/src/syscall_test.rs` | NOT REVIEWED |  |
 | `userspace/src/tick_probe.rs` | NOT REVIEWED |  |
-| `userspace/src/tiger_about.rs` | NOT REVIEWED |  |
-| `userspace/src/tiger_files.rs` | NOT REVIEWED |  |
-| `userspace/src/tiger_notes.rs` | NOT REVIEWED |  |
-| `userspace/src/tiger_processes.rs` | NOT REVIEWED |  |
-| `userspace/src/tiger_settings.rs` | NOT REVIEWED |  |
-| `userspace/src/tiger_status.rs` | NOT REVIEWED |  |
-| `userspace/src/tiger_terminal.rs` | NOT REVIEWED |  |
+| `userspace/src/stoat_about.rs` | NOT REVIEWED |  |
+| `userspace/src/stoat_files.rs` | NOT REVIEWED |  |
+| `userspace/src/stoat_notes.rs` | NOT REVIEWED |  |
+| `userspace/src/stoat_processes.rs` | NOT REVIEWED |  |
+| `userspace/src/stoat_settings.rs` | NOT REVIEWED |  |
+| `userspace/src/stoat_status.rs` | NOT REVIEWED |  |
+| `userspace/src/stoat_terminal.rs` | NOT REVIEWED |  |
 | `userspace/src/worker.rs` | NOT REVIEWED |  |
 | `userspace/src/worker_a.rs` | NOT REVIEWED |  |
 | `userspace/src/worker_b.rs` | NOT REVIEWED |  |

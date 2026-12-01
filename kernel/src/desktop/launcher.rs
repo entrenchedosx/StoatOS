@@ -4,15 +4,15 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use tiger_gfx::canvas::Canvas;
-use tiger_gfx::color::Color;
-use tiger_gfx::geom::{Point, Rect};
-use tiger_gfx::shadow::BoxShadow;
-use tiger_input::{Button, Key, KeyEvent, PointerEvent, PointerKind};
-use tiger_util::dockpins::PinRecord;
+use stoat_gfx::canvas::Canvas;
+use stoat_gfx::color::Color;
+use stoat_gfx::geom::{Point, Rect};
+use stoat_gfx::shadow::BoxShadow;
+use stoat_input::{Button, Key, KeyEvent, PointerEvent, PointerKind};
+use stoat_util::dockpins::PinRecord;
 
 use crate::apps::AppKind;
-use tiger_gfx::spring::{ONE, lerp, to_alpha};
+use stoat_gfx::spring::{ONE, lerp, to_alpha};
 
 use crate::ui::glass::{self, Material, Touch};
 use crate::ui::icons::{self, Glyph};
@@ -48,7 +48,7 @@ pub enum Outcome {
     Launch(AppKind),
     /// An installed third-party application, by id.
     LaunchInstalled(String),
-    TigerMc,
+    StoatMc,
     /// Pin or unpin an entry (Ctrl+P on the highlighted row).
     TogglePin(PinRecord),
     /// Right-click on an entry: the desktop shows its pin menu at the point.
@@ -62,43 +62,43 @@ pub enum Outcome {
 #[derive(Clone)]
 enum Entry {
     Builtin(AppKind),
-    TigerMc,
-    Installed { id: String, name: String, description: String, icon: Option<Rc<tiger_pkg::icon::Icon>> },
+    StoatMc,
+    Installed { id: String, name: String, description: String, icon: Option<Rc<stoat_pkg::icon::Icon>> },
 }
 impl Entry {
     fn name(&self) -> &str {
         match self {
             Self::Builtin(kind) => kind.name(),
-            Self::TigerMc => "TigerMC",
+            Self::StoatMc => "StoatMC",
             Self::Installed { name, .. } => name,
         }
     }
     fn description(&self) -> &str {
         match self {
             Self::Builtin(kind) => kind.description(),
-            Self::TigerMc => "Minecraft-style world viewer",
+            Self::StoatMc => "Minecraft-style world viewer",
             Self::Installed { description, .. } => description,
         }
     }
     fn icon(&self) -> crate::ui::icons::AppIcon {
         match self {
             Self::Builtin(kind) => kind.icon(),
-            Self::TigerMc => crate::ui::icons::AppIcon::Game,
+            Self::StoatMc => crate::ui::icons::AppIcon::Game,
             Self::Installed { .. } => crate::ui::icons::AppIcon::Package,
         }
     }
-    /// How the dock stores a pin for this entry (TigerMC cannot be pinned).
+    /// How the dock stores a pin for this entry (StoatMC cannot be pinned).
     fn record(&self) -> Option<PinRecord> {
         match self {
             Self::Builtin(kind) => Some(PinRecord::App(String::from(kind.name()))),
-            Self::TigerMc => None,
+            Self::StoatMc => None,
             Self::Installed { id, .. } => Some(PinRecord::Installed(id.clone())),
         }
     }
     fn outcome(&self) -> Outcome {
         match self {
             Self::Builtin(kind) => Outcome::Launch(*kind),
-            Self::TigerMc => Outcome::TigerMc,
+            Self::StoatMc => Outcome::StoatMc,
             Self::Installed { id, .. } => Outcome::LaunchInstalled(id.clone()),
         }
     }
@@ -125,10 +125,10 @@ pub struct Launcher {
 
 impl Launcher {
     /// `anchor_top` is the y coordinate of the taskbar's top edge.
-    pub fn new(anchor_top: i32, tigermc_installed: bool) -> Self {
+    pub fn new(anchor_top: i32, stoatmc_installed: bool) -> Self {
         let mut apps: Vec<_> = AppKind::ALL.into_iter().map(Entry::Builtin).collect();
-        if tigermc_installed {
-            apps.push(Entry::TigerMc);
+        if stoatmc_installed {
+            apps.push(Entry::StoatMc);
         }
         let mut launcher = Self {
             open: false,
@@ -150,7 +150,7 @@ impl Launcher {
 
     /// Replaces the installed-application entries and resizes the panel. Called
     /// when the launcher opens, so a package installed a moment ago is listed.
-    pub fn set_installed(&mut self, installed: Vec<(String, String, String, Option<tiger_pkg::icon::Icon>)>) {
+    pub fn set_installed(&mut self, installed: Vec<(String, String, String, Option<stoat_pkg::icon::Icon>)>) {
         let mut apps = self.base.clone();
         for (id, name, description, icon) in installed {
             apps.push(Entry::Installed { id, name, description, icon: icon.map(Rc::new) });
@@ -401,13 +401,13 @@ impl Launcher {
             // Header.
             let header = Rect::new(self.panel.x + PADDING, self.panel.y + PADDING, WIDTH - 2 * PADDING, HEADER_H - 6);
             icons::draw_logo(&mut c, Rect::new(header.x + 4, header.y + 8, 40, 40), theme);
-            c.draw_text(Fonts::HEADING, Point::new(header.x + 56, header.y + 6), "TigerOS", palette::TEXT);
+            c.draw_text(Fonts::HEADING, Point::new(header.x + 56, header.y + 6), "StoatOS", palette::text());
             let hint = if self.query.is_empty() { "Type to search apps" } else { &self.query };
             c.draw_text(
                 Fonts::SMALL,
                 Point::new(header.x + 56, header.y + 32),
                 hint,
-                if self.query.is_empty() { palette::TEXT_DIM } else { theme.accent },
+                if self.query.is_empty() { palette::text_dim() } else { theme.accent },
             );
             separator(&mut c, header.x, header.bottom() + 2, header.w);
 
@@ -423,17 +423,17 @@ impl Launcher {
                     Entry::Installed { icon: Some(icon), .. } => icons::draw_rgba(&mut c, icon.width, icon.height, &icon.rgba, icon_rect),
                     _ => icons::draw_app_icon(&mut c, kind.icon(), icon_rect, theme),
                 }
-                c.draw_text(Fonts::BODY_MEDIUM, Point::new(row.x + 58, row.y + 5), kind.name(), palette::TEXT);
-                c.draw_text(Fonts::SMALL, Point::new(row.x + 58, row.y + 23), kind.description(), palette::TEXT_DIM);
+                c.draw_text(Fonts::BODY_MEDIUM, Point::new(row.x + 58, row.y + 5), kind.name(), palette::text());
+                c.draw_text(Fonts::SMALL, Point::new(row.x + 58, row.y + 23), kind.description(), palette::text_dim());
                 if kind.record().is_some_and(|record| self.pinned.contains(&record)) {
                     let tag = Rect::new(row.right() - 54, row.y + (row.h - 18) / 2, 46, 18);
                     c.fill_rounded_rect(tag, 5, theme.accent.with_alpha(60));
-                    c.draw_text_in(Fonts::CAPTION, tag, tiger_gfx::font::Align::Center, "Pinned", palette::TEXT);
+                    c.draw_text_in(Fonts::CAPTION, tag, stoat_gfx::font::Align::Center, "Pinned", palette::text());
                 }
             }
             if self.matches.is_empty() {
                 let row = self.row_rect(0);
-                c.draw_text(Fonts::BODY, Point::new(row.x + 12, row.y + 16), "No apps found", palette::TEXT_DIM);
+                c.draw_text(Fonts::BODY, Point::new(row.x + 12, row.y + 16), "No apps found", palette::text_dim());
             }
 
             // Power actions.
@@ -444,8 +444,8 @@ impl Launcher {
             button(&mut c, self.restart_rect(), "Restart", ButtonKind::Normal, restart, theme);
             button(&mut c, self.shutdown_rect(), "Shut down", ButtonKind::Normal, shutdown, theme);
             let (r, s) = (self.restart_rect(), self.shutdown_rect());
-            icons::draw_glyph(&mut c, Glyph::Restart, Rect::new(r.x + 12, r.y + 9, 16, 16), palette::TEXT_DIM, theme);
-            icons::draw_glyph(&mut c, Glyph::Power, Rect::new(s.x + 12, s.y + 9, 16, 16), palette::DANGER, theme);
+            icons::draw_glyph(&mut c, Glyph::Restart, Rect::new(r.x + 12, r.y + 9, 16, 16), palette::text_dim(), theme);
+            icons::draw_glyph(&mut c, Glyph::Power, Rect::new(s.x + 12, s.y + 9, 16, 16), palette::danger(), theme);
         }
         glass::light(&mut outer, shown, RADIUS, Material::Frosted, Touch { dim: 255 - fade, ..Touch::default() });
     }

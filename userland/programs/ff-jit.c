@@ -7,7 +7,7 @@
  * that a write to executable memory dies alone (the process is signalled) and
  * that MADV_DONTNEED returns committed pages while keeping the reservation.
  */
-// tiger-stack: 128
+// stoat-stack: 128
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>

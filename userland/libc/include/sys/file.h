@@ -1,7 +1,7 @@
 #ifndef _SYS_FILE_H
 #define _SYS_FILE_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 __BEGIN_DECLS
 
 /* flock: advisory whole-file locks owned by the open file description

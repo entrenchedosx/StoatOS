@@ -1,10 +1,10 @@
 #ifndef _GETOPT_H
 #define _GETOPT_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 __BEGIN_DECLS
 
-/* Long options, as GNU getopt_long defines them. TigerOS has no symbolic
+/* Long options, as GNU getopt_long defines them. StoatOS has no symbolic
  * links, no locale and one user, but the option parser itself is ordinary
  * argument handling and portable programs expect it. */
 

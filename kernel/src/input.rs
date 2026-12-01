@@ -7,7 +7,7 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use tiger_input::{Buttons, InputEvent, PointerEvent, PointerKind};
+use stoat_input::{Buttons, InputEvent, PointerEvent, PointerKind};
 
 use crate::sync::SpinLock;
 

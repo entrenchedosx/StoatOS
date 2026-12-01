@@ -1,13 +1,13 @@
 #ifndef _SIGNAL_H
 #define _SIGNAL_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 __BEGIN_DECLS
 
 #include <sys/types.h>
 
 /*
- * TigerOS supports a POSIX-compatible subset of signals: SIGINT, SIGILL,
+ * StoatOS supports a POSIX-compatible subset of signals: SIGINT, SIGILL,
  * SIGABRT, SIGFPE, SIGSEGV, SIGTERM, SIGUSR1, SIGUSR2, SIGCHLD and SIGPIPE.
  * SIGKILL cannot be caught, blocked or ignored. SIGSTOP is not implemented
  * (there is no job control) and sigaction() refuses it.
@@ -152,11 +152,11 @@ int sigprocmask(int how, const sigset_t *set, sigset_t *previous);
 int sigaltstack(const stack_t *stack, stack_t *previous);
 int raise(int number);
 int kill(pid_t pid, int number);
-/* TigerOS has process-wide signal disposition and no per-thread delivery:
+/* StoatOS has process-wide signal disposition and no per-thread delivery:
  * pthread_kill reports ENOSYS rather than pretending to signal a thread. */
 int pthread_kill(unsigned long thread, int number);
 /* There is no queued per-thread signal state to wait on; sigwait reports
- * ENOSYS. NSPR's GC suspend path does not use this on TigerOS. */
+ * ENOSYS. NSPR's GC suspend path does not use this on StoatOS. */
 int sigwait(const sigset_t *set, int *number);
 
 int sigemptyset(sigset_t *set);

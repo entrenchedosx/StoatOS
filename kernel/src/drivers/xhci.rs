@@ -16,10 +16,10 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
 
-use tiger_input::key::Key;
-use tiger_input::keymap;
-use tiger_input::mouse::{Buttons, Pointer, PointerKind, RawMouse};
-use tiger_input::{InputEvent, KeyEvent, Modifiers};
+use stoat_input::key::Key;
+use stoat_input::keymap;
+use stoat_input::mouse::{Buttons, Pointer, PointerKind, RawMouse};
+use stoat_input::{InputEvent, KeyEvent, Modifiers};
 
 use crate::drivers::dma::DmaBuffer;
 use crate::input;
@@ -306,9 +306,9 @@ impl HidDevice {
                     return;
                 }
                 let mut buttons = Buttons::none();
-                buttons.set(tiger_input::Button::Left, report[0] & 1 != 0);
-                buttons.set(tiger_input::Button::Right, report[0] & 2 != 0);
-                buttons.set(tiger_input::Button::Middle, report[0] & 4 != 0);
+                buttons.set(stoat_input::Button::Left, report[0] & 1 != 0);
+                buttons.set(stoat_input::Button::Right, report[0] & 2 != 0);
+                buttons.set(stoat_input::Button::Middle, report[0] & 4 != 0);
                 let wheel = if report.len() >= HID_MOUSE_REPORT_WHEEL { report[3] as i8 } else { 0 };
                 let raw = RawMouse { dx: i16::from(report[1] as i8), dy: i16::from(report[2] as i8), wheel, buttons };
                 if self.pointer.is_none() {
@@ -1514,7 +1514,7 @@ pub fn report_text() -> String {
     }
     for device in &controller.devices {
         out.push_str(&format!(
-            "device slot={} port={} vendor={:04x} product={:04x} class=hid interface={} endpoint={:#04x} dci={} driver=tiger-usb-hid kind={} report={} status={}\n",
+            "device slot={} port={} vendor={:04x} product={:04x} class=hid interface={} endpoint={:#04x} dci={} driver=stoat-usb-hid kind={} report={} status={}\n",
             device.slot,
             device.port,
             device.vendor,

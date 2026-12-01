@@ -1,10 +1,10 @@
-/* Native Windows host `nsinstall` for the TigerOS SpiderMonkey cross build.
+/* Native Windows host `nsinstall` for the StoatOS SpiderMonkey cross build.
  *
  * Mozilla does not build config/nsinstall.c when HOST_OS_ARCH is WINNT; normal
  * Windows builds get nsinstall.exe from MozillaBuild. This launcher supplies the
  * same tool by running Mozilla's own config/nsinstall.py with the host Python,
  * forwarding every argument and the exit status. It is a host build utility,
- * not part of the TigerOS target runtime.
+ * not part of the StoatOS target runtime.
  */
 #include <process.h>
 #include <stdio.h>

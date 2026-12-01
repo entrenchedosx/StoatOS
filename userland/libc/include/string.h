@@ -1,7 +1,7 @@
 #ifndef _STRING_H
 #define _STRING_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 #include <locale.h>
 __BEGIN_DECLS
 

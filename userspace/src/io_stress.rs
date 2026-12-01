@@ -13,14 +13,14 @@ extern crate alloc;
 
 use alloc::format;
 use alloc::string::String;
-use tiger_rt::{self as rt, Pages};
+use stoat_rt::{self as rt, Pages};
 
 rt::entry!(main);
 
 const WORKERS: usize = 4;
 const CHUNK: usize = 64 * 1024;
 const TOTAL: usize = 2 * 1024 * 1024;
-const CHILD_PATH: &str = "/home/tiger/iostress-child.bin";
+const CHILD_PATH: &str = "/home/stoat/iostress-child.bin";
 const CHILD_TOTAL: usize = 640 * 1024;
 
 fn fail(reason: &str) -> ! {
@@ -38,7 +38,7 @@ fn fnv(hash: u64, bytes: &[u8]) -> u64 {
 }
 
 fn path_of(worker: usize) -> String {
-    format!("/home/tiger/iostress-{worker}.bin")
+    format!("/home/stoat/iostress-{worker}.bin")
 }
 
 /// Writes, flushes and re-reads one private stream. Returns a status code that
@@ -151,7 +151,7 @@ fn main() -> ! {
         }
     }
     // The filesystem must still take and return new data afterwards.
-    let probe = "/home/tiger/iostress-probe.bin";
+    let probe = "/home/stoat/iostress-probe.bin";
     let marker = [0xa5u8; 512];
     rt::write_file(probe, &marker).unwrap_or_else(|_| fail("filesystem unusable after an unclean writer"));
     let mut back = [0u8; 512];

@@ -3,7 +3,7 @@
 #include <errno.h>
 #include <stdint.h>
 #include <sys/timerfd.h>
-#include <tiger/syscall.h>
+#include <stoat/syscall.h>
 
 /* The wire record is four 64-bit fields: interval seconds and nanoseconds,
  * then value seconds and nanoseconds. */
@@ -27,7 +27,7 @@ static void unpack(const uint64_t *words, struct itimerspec *spec)
 
 int timerfd_create(int clockid, int flags)
 {
-    return (int)__tiger_result(tiger_syscall(TIGER_SYS_TIMERFD_CREATE, clockid, flags, 0, 0));
+    return (int)__stoat_result(stoat_syscall(STOAT_SYS_TIMERFD_CREATE, clockid, flags, 0, 0));
 }
 
 int timerfd_settime(int fd, int flags, const struct itimerspec *new_value, struct itimerspec *old_value)
@@ -43,7 +43,7 @@ int timerfd_settime(int fd, int flags, const struct itimerspec *new_value, struc
     }
     uint64_t words[SPEC_FIELDS];
     pack(words, new_value);
-    return (int)__tiger_result(tiger_syscall(TIGER_SYS_TIMERFD_SETTIME, fd, flags, (long)words, 0));
+    return (int)__stoat_result(stoat_syscall(STOAT_SYS_TIMERFD_SETTIME, fd, flags, (long)words, 0));
 }
 
 int timerfd_gettime(int fd, struct itimerspec *current_value)
@@ -53,7 +53,7 @@ int timerfd_gettime(int fd, struct itimerspec *current_value)
         return -1;
     }
     uint64_t words[SPEC_FIELDS];
-    long result = tiger_syscall(TIGER_SYS_TIMERFD_GETTIME, fd, (long)words, 0, 0);
+    long result = stoat_syscall(STOAT_SYS_TIMERFD_GETTIME, fd, (long)words, 0, 0);
     if (result < 0) {
         errno = (int)-result;
         return -1;

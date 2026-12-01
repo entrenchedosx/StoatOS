@@ -3,7 +3,7 @@
 //! A line is split into commands here, before variable expansion, so every
 //! command sees the state the ones before it left: an assignment or `$?`
 //! earlier on the line reaches the commands after it. Each command's own
-//! grammar (quoting, pipes, redirection) is [`tiger_util::cmdline`]'s job.
+//! grammar (quoting, pipes, redirection) is [`stoat_util::cmdline`]'s job.
 
 use alloc::string::String;
 use alloc::vec::Vec;

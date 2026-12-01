@@ -1,18 +1,18 @@
-//! {{title}}: a TigerOS window with a button.
+//! {{title}}: a StoatOS window with a button.
 //!
-//! Everything here uses the public SDK: `tiger_rt` (system calls), `tiger_ui`
-//! (windows and events) and `tiger_gfx` (drawing). The loop is the whole
+//! Everything here uses the public SDK: `stoat_rt` (system calls), `stoat_ui`
+//! (windows and events) and `stoat_gfx` (drawing). The loop is the whole
 //! program: wait for events, update state, redraw, present.
 #![no_std]
 #![no_main]
 
 use {{crate}}_logic::Counter;
-use tiger_gfx::color::Color;
-use tiger_gfx::fonts::{INTER_REGULAR_13, INTER_SEMIBOLD_20};
-use tiger_gfx::geom::{Point, Rect};
-use tiger_rt as rt;
-use tiger_ui::input::{Button, Key, PointerKind};
-use tiger_ui::{UiEvent, Window};
+use stoat_gfx::color::Color;
+use stoat_gfx::fonts::{INTER_REGULAR_13, INTER_SEMIBOLD_20};
+use stoat_gfx::geom::{Point, Rect};
+use stoat_rt as rt;
+use stoat_ui::input::{Button, Key, PointerKind};
+use stoat_ui::{UiEvent, Window};
 
 rt::entry!(main);
 
@@ -33,7 +33,7 @@ fn paint(window: &mut Window, counter: &Counter, hover: bool) {
 fn main() -> ! {
     // Refuse to run on a system older than the one this was built for.
     if rt::version() != Ok(rt::ABI_VERSION) {
-        rt::print("{{name}}: unsupported TigerOS interface version\n");
+        rt::print("{{name}}: unsupported StoatOS interface version\n");
         rt::exit(1);
     }
     // `app_kind::ABOUT` is the window identity for apps without special

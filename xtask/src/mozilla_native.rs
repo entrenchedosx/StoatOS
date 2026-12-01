@@ -1,5 +1,5 @@
 //! `cargo xtask mozilla-native`: build the genuine Mozilla `jsrust` static
-//! library with the Phase 3B native TigerOS Rust target, insert that archive
+//! library with the Phase 3B native StoatOS Rust target, insert that archive
 //! into the real SpiderMonkey link, and then execute the 26-check JavaScript
 //! and WebAssembly suite in the guest.
 //!
@@ -23,7 +23,7 @@ pub struct Options {
 }
 
 pub(crate) const MOZILLA_REVISION: &str = "5836a062726f715fda621338a17b51aff30d0a8c";
-pub(crate) const NATIVE_TARGET: &str = "userland/rust/x86_64-unknown-tigeros-native.json";
+pub(crate) const NATIVE_TARGET: &str = "userland/rust/x86_64-unknown-stoatos-native.json";
 
 fn evidence_dir() -> PathBuf {
     util::build_dir().join("mozilla-native")
@@ -86,12 +86,12 @@ fn sha256(path: &Path) -> Result<String> {
 }
 
 fn llvm_tool(name: &str) -> Result<PathBuf> {
-    if let Ok(value) = std::env::var("TIGEROS_LLVM_STRIP") {
+    if let Ok(value) = std::env::var("STOATOS_LLVM_STRIP") {
         let path = PathBuf::from(value);
         if path.is_file() {
             return Ok(path);
         }
-        return err(format!("TIGEROS_LLVM_STRIP points at {}, which does not exist", path.display()));
+        return err(format!("STOATOS_LLVM_STRIP points at {}, which does not exist", path.display()));
     }
     let mut candidates = Vec::new();
     candidates.push(util::build_dir().join("llvm-build/bin").join(format!("{name}.exe")));
@@ -102,7 +102,7 @@ fn llvm_tool(name: &str) -> Result<PathBuf> {
             return Ok(path);
         }
     }
-    util::which(name).ok_or_else(|| format!("cannot find {name}; install LLVM or set TIGEROS_LLVM_STRIP").into())
+    util::which(name).ok_or_else(|| format!("cannot find {name}; install LLVM or set STOATOS_LLVM_STRIP").into())
 }
 
 /// The compatibility path used a sysroot archive named `libjsrust.a`; a
@@ -135,7 +135,7 @@ fn read_u64(bytes: &[u8], offset: usize) -> Result<u64> {
     Ok(u64::from_le_bytes(value))
 }
 
-/// Verify the properties the TigerOS kernel loader depends on. This is not a
+/// Verify the properties the StoatOS kernel loader depends on. This is not a
 /// substitute for executing the ELF; it prevents a silently unloadable shell
 /// from reaching the guest gate.
 fn verify_elf(path: &Path) -> Result<()> {
@@ -181,7 +181,7 @@ fn verify_elf(path: &Path) -> Result<()> {
         }
     }
     if first_load != Some(0x400000) {
-        return err(format!("{} is linked at {first_load:?}, not TigerOS base 0x400000", path.display()));
+        return err(format!("{} is linked at {first_load:?}, not StoatOS base 0x400000", path.display()));
     }
     if !executable_load {
         return err(format!("{} has no executable LOAD segment", path.display()));
@@ -274,8 +274,8 @@ fn build_jsrust(
     command
         .current_dir(&jsrust)
         .env("RUSTC", &wrapper)
-        .env("TIGER_REAL_RUSTC", &real_rustc)
-        .env("TIGER_SYSROOT", private_sysroot)
+        .env("STOAT_REAL_RUSTC", &real_rustc)
+        .env("STOAT_SYSROOT", private_sysroot)
         .env("RUSTC_BOOTSTRAP", "1")
         .env("CARGO_TARGET_DIR", &target_dir)
         .env("CC", cc)
@@ -286,7 +286,7 @@ fn build_jsrust(
         .args(["--target", &target.to_string_lossy()])
         .args(["--config", &libc_arg]);
     run_logged(command, &evidence_dir().join("jsrust-build.log"), "native jsrust build")?;
-    let archive = target_dir.join("x86_64-unknown-tigeros-native/release/libjsrust.a");
+    let archive = target_dir.join("x86_64-unknown-stoatos-native/release/libjsrust.a");
     if !archive.is_file() {
         return err(format!("native jsrust build did not produce {}", archive.display()));
     }
@@ -310,7 +310,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let shell_moz = std::fs::read_to_string(gecko.join("js/src/shell/moz.build"))?;
     if !shell_moz.contains("--image-base=0x400000") || !shell_moz.contains("LINK_FLAGS[\"OS\"]") {
         return err(
-            "js/src/shell/moz.build lacks the TigerOS LINK_FLAGS block; apply toolchain/mozilla/0002-spidermonkey-configure-and-ostream.patch",
+            "js/src/shell/moz.build lacks the StoatOS LINK_FLAGS block; apply toolchain/mozilla/0002-spidermonkey-configure-and-ostream.patch",
         );
     }
     let stage = util::build_dir().join("phase3b");
@@ -325,7 +325,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let native_hash = sha256(&archive)?;
     println!("native libjsrust.a SHA-256: {native_hash}");
     std::fs::write(evidence.join("libjsrust.sha256"), format!("{native_hash}  {}\n", archive.display()))?;
-    let sysroot = util::build_dir().join("tigeros-sysroot");
+    let sysroot = util::build_dir().join("stoatos-sysroot");
     std::fs::create_dir_all(sysroot.join("usr/lib"))?;
     std::fs::copy(&archive, sysroot.join("usr/lib/libjsrust.a"))?;
     std::fs::copy(&archive, evidence.join("libjsrust.a"))?;
@@ -338,7 +338,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let backend_text = std::fs::read_to_string(&backend)?;
     if !backend_text.contains("--image-base=0x400000") || !backend_text.contains("separate-loadable-segments") {
         return err(
-            "the generated SpiderMonkey backend lacks the TigerOS link flags; check the applied Mozilla patch and backend generation log",
+            "the generated SpiderMonkey backend lacks the StoatOS link flags; check the applied Mozilla patch and backend generation log",
         );
     }
     let shell = objdir.join("dist/bin/js");
@@ -349,7 +349,7 @@ pub fn run(opts: &Options) -> Result<()> {
     run_logged(make, &evidence.join("link.log"), "SpiderMonkey relink")?;
     let link = std::fs::read_to_string(evidence.join("link.log"))?;
     if !link.contains("-ljsrust") || !link.contains("--image-base=0x400000") {
-        return err("the successful link command does not select native jsrust and the TigerOS base");
+        return err("the successful link command does not select native jsrust and the StoatOS base");
     }
     verify_elf(&shell)?;
     let strip = llvm_tool("llvm-strip")?;
@@ -361,7 +361,7 @@ pub fn run(opts: &Options) -> Result<()> {
     println!("SpiderMonkey shell SHA-256: {shell_hash}");
     std::fs::write(evidence.join("js.sha256"), format!("{shell_hash}  {}\n", shell.display()))?;
 
-    println!("gate 4/4: boot TigerOS and execute the genuine JS/WebAssembly suite");
+    println!("gate 4/4: boot StoatOS and execute the genuine JS/WebAssembly suite");
     jsshell::run(&jsshell::Options { release: opts.release, tcg: opts.tcg, memory_mib: opts.memory_mib, data_mib: opts.data_mib })?;
     println!("mozilla-native: COMPILE + LINK + GUEST-VERIFIED");
     println!("evidence: {}", evidence.display());

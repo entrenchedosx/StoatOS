@@ -1,7 +1,7 @@
 use std::env;
 
 fn main() {
-    // The SDK's linker script places the static executable where the TigerOS
+    // The SDK's linker script places the static executable where the StoatOS
     // loader expects it. Do not replace it with your own.
     let script = "{{sdk}}/userspace/linker.ld";
     println!("cargo:rerun-if-changed={script}");

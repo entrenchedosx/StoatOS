@@ -9,7 +9,7 @@
 #![no_main]
 
 use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use tiger_rt::posix;
+use stoat_rt::posix;
 
 const THREADS: usize = 4;
 // The workload must outlive at least one scheduler redistribution window. The
@@ -20,7 +20,7 @@ const THREADS: usize = 4;
 const ROUNDS: u64 = 600;
 const PAGES: usize = 4;
 
-tiger_rt::entry!(main);
+stoat_rt::entry!(main);
 
 static START: AtomicU32 = AtomicU32::new(0);
 static FINISHED: AtomicU32 = AtomicU32::new(0);
@@ -84,11 +84,11 @@ fn invalid_mapping_address_test() -> bool {
     for (number, third, label) in [(MPROTECT, 3, "mprotect"), (MUNMAP, 0, "munmap"), (MADVISE, MADV_DONTNEED, "madvise")] {
         // SAFETY: this intentionally passes a user-controlled invalid address;
         // the kernel must validate it and return an error rather than fault.
-        let result = unsafe { tiger_rt::syscall(number, NONCANONICAL, 4096, third, 0) };
+        let result = unsafe { stoat_rt::syscall(number, NONCANONICAL, 4096, third, 0) };
         if result >= 0 {
-            tiger_rt::print("smp-mem-test: invalid-address FAIL ");
-            tiger_rt::print(label);
-            tiger_rt::print("\n");
+            stoat_rt::print("smp-mem-test: invalid-address FAIL ");
+            stoat_rt::print(label);
+            stoat_rt::print("\n");
             passed = false;
         }
     }
@@ -96,18 +96,18 @@ fn invalid_mapping_address_test() -> bool {
     // value is policy, but reaching the next line proves the call returned
     // without an implementation-specific fault or a hang.
     // SAFETY: as above; this is a user address that is deliberately invalid.
-    let _ = unsafe { tiger_rt::syscall(MADVISE, NONCANONICAL, 4096, MADV_NORMAL, 0) };
+    let _ = unsafe { stoat_rt::syscall(MADVISE, NONCANONICAL, 4096, MADV_NORMAL, 0) };
     if passed {
-        tiger_rt::print("smp-mem-test: invalid-address PASS\n");
+        stoat_rt::print("smp-mem-test: invalid-address PASS\n");
     }
     passed
 }
 
 fn cow_failure(reason: &str) {
     COW_FAILURES.fetch_add(1, Ordering::Relaxed);
-    tiger_rt::print("smp-mem-test: COW FAIL ");
-    tiger_rt::print(reason);
-    tiger_rt::print("\n");
+    stoat_rt::print("smp-mem-test: COW FAIL ");
+    stoat_rt::print(reason);
+    stoat_rt::print("\n");
 }
 
 /// Stays runnable for a bounded interval without blocking. A forked child is
@@ -117,8 +117,8 @@ fn cow_failure(reason: &str) {
 /// idle CPU the chance to pick the child up, which is what makes the COW write
 /// genuinely cross-CPU rather than another run on the same processor.
 fn stay_runnable_ms(ms: usize) {
-    let until = tiger_rt::time_ms().saturating_add(ms);
-    while tiger_rt::time_ms() < until {
+    let until = stoat_rt::time_ms().saturating_add(ms);
+    while stoat_rt::time_ms() < until {
         core::hint::spin_loop();
     }
 }
@@ -130,56 +130,56 @@ fn stay_runnable_ms(ms: usize) {
 fn cow_child(address: usize, go_read: usize, result_write: usize) -> ! {
     let mut signal = [0u8; 1];
     if posix::read(go_read, &mut signal) != Ok(1) {
-        tiger_rt::exit(20);
+        stoat_rt::exit(20);
     }
-    let before = tiger_rt::cpu_index();
+    let before = stoat_rt::cpu_index();
     // SAFETY: the page is inherited from the parent at the same virtual address
     // and stays mapped in this address space until this process exits.
     unsafe { (address as *mut u8).write_volatile(0x5a) };
-    let after = tiger_rt::cpu_index();
+    let after = stoat_rt::cpu_index();
     // A migration between the write and the sample is not a cross-CPU result.
     // This value must travel over the pipe: the child's copy of the data
     // segment is private after the fork, so a store to a static here would
     // never become visible to the parent.
     let cpu_byte = if before == after { before.saturating_add(1).min(255) as u8 } else { 0 };
     if posix::write(result_write, &[cpu_byte]) != Ok(1) {
-        tiger_rt::exit(28);
+        stoat_rt::exit(28);
     }
     // SAFETY: `address` is the inherited page, mapped at this address until
     // this process exits; offset 0 is inside its 4096 bytes.
     if unsafe { (address as *const u8).read_volatile() } != 0x5a {
-        tiger_rt::exit(21);
+        stoat_rt::exit(21);
     }
     // SAFETY: offset 1 of the same still-mapped inherited page.
     if unsafe { (address as *const u8).add(1).read_volatile() } != 0x11 {
-        tiger_rt::exit(22);
+        stoat_rt::exit(22);
     }
     // SAFETY: offset 4095 is the last byte of the same 4096-byte page.
     if unsafe { (address as *const u8).add(4095).read_volatile() } != 0xa5 {
-        tiger_rt::exit(23);
+        stoat_rt::exit(23);
     }
     if posix::write(result_write, &[1]) != Ok(1) {
-        tiger_rt::exit(24);
+        stoat_rt::exit(24);
     }
     if posix::read(go_read, &mut signal) != Ok(1) {
-        tiger_rt::exit(25);
+        stoat_rt::exit(25);
     }
     // SAFETY: the same inherited page, re-read after the child reports; it is
     // still mapped and offset 0 is inside it.
     if unsafe { (address as *const u8).read_volatile() } != 0x5a {
-        tiger_rt::exit(26);
+        stoat_rt::exit(26);
     }
     if posix::write(result_write, &[2]) != Ok(1) {
-        tiger_rt::exit(27);
+        stoat_rt::exit(27);
     }
-    tiger_rt::exit(0)
+    stoat_rt::exit(0)
 }
 
 /// One fork, one COW write on each side. Returns `Some(cross_cpu)` when the
 /// round completed correctly, `None` when an assertion failed (already printed).
 /// New pipes are created for every round: the parent closes the child's ends
 /// after the fork, so they cannot be reused by a later round's child.
-fn cow_round(page: &mut tiger_rt::Pages) -> Option<bool> {
+fn cow_round(page: &mut stoat_rt::Pages) -> Option<bool> {
     let (go_read, go_write) = match posix::pipe() {
         Ok(pair) => pair,
         Err(_) => {
@@ -206,7 +206,7 @@ fn cow_round(page: &mut tiger_rt::Pages) -> Option<bool> {
     COW_CHILD_CPU.store(usize::MAX, Ordering::SeqCst);
     // SAFETY: FORK takes no arguments; it returns 0 in the child, the new pid
     // in the parent, or a negative error code.
-    let forked = unsafe { tiger_rt::syscall(FORK, 0, 0, 0, 0) };
+    let forked = unsafe { stoat_rt::syscall(FORK, 0, 0, 0, 0) };
     if forked < 0 {
         cow_failure("fork");
         let _ = posix::close(go_read);
@@ -235,7 +235,7 @@ fn cow_round(page: &mut tiger_rt::Pages) -> Option<bool> {
     // may be migrated while it later waits on the pipes; that does not weaken
     // the cross-CPU proof, and requiring the post-wait CPU to equal the pre-fork
     // CPU made a legitimate migration look like a COW failure.
-    let parent_cpu = tiger_rt::cpu_index();
+    let parent_cpu = stoat_rt::cpu_index();
     COW_PARENT_CPU.store(parent_cpu, Ordering::SeqCst);
     // SAFETY: the private page the parent just wrote through; offset 0 is
     // mapped and owned by this process.
@@ -272,11 +272,11 @@ fn cow_round(page: &mut tiger_rt::Pages) -> Option<bool> {
             ok = false;
         }
     }
-    match tiger_rt::wait(pid) {
+    match stoat_rt::wait(pid) {
         Ok(0) => {}
         Ok(status) => {
             cow_failure("child-status");
-            tiger_rt::print("smp-mem-test: COW child status=");
+            stoat_rt::print("smp-mem-test: COW child status=");
             // A tiny decimal print keeps the failure attributable.
             let mut digits = [0u8; 4];
             let mut value = status.min(9999);
@@ -295,7 +295,7 @@ fn cow_round(page: &mut tiger_rt::Pages) -> Option<bool> {
                 text[index] = digits[count - 1 - index];
             }
             text[count] = b'\n';
-            tiger_rt::print(core::str::from_utf8(&text[..count + 1]).unwrap_or(""));
+            stoat_rt::print(core::str::from_utf8(&text[..count + 1]).unwrap_or(""));
             ok = false;
         }
         Err(_) => {
@@ -330,7 +330,7 @@ fn cow_round(page: &mut tiger_rt::Pages) -> Option<bool> {
 /// one round must actually do so, or the fixture reports that it could not
 /// exercise the cross-CPU case rather than claiming a pass.
 fn cow_test() -> bool {
-    let mut page = match tiger_rt::Pages::allocate(1) {
+    let mut page = match stoat_rt::Pages::allocate(1) {
         Ok(page) => page,
         Err(_) => {
             cow_failure("page-allocation");
@@ -373,7 +373,7 @@ fn cow_test() -> bool {
         );
         buffer.len
     };
-    tiger_rt::print(core::str::from_utf8(&line[..text]).unwrap_or(""));
+    stoat_rt::print(core::str::from_utf8(&line[..text]).unwrap_or(""));
     failures == 0 && cross_rounds > 0
 }
 
@@ -440,7 +440,7 @@ unsafe extern "C" fn tlb_segv(_signal: i32) {
         } else if TLB_UNMAPPED_MODE.load(Ordering::Acquire) != 0 {
             let _ = map_fixed_rw(addr);
         } else {
-            let _ = tiger_rt::syscall(MPROTECT, addr, 4096, 3, 0);
+            let _ = stoat_rt::syscall(MPROTECT, addr, 4096, 3, 0);
         }
     }
 }
@@ -455,10 +455,10 @@ extern "C" fn tlb_accessor(_arg: usize) -> ! {
             core::hint::spin_loop();
         }
         if TLB_STOP.load(Ordering::Acquire) != 0 {
-            tiger_rt::thread::exit(0);
+            stoat_rt::thread::exit(0);
         }
         seen = TLB_GENERATION.load(Ordering::Acquire);
-        let touched_cpu = tiger_rt::cpu_index();
+        let touched_cpu = stoat_rt::cpu_index();
         let page = TLB_PAGE.load(Ordering::Acquire);
         // Cache a writable translation on this CPU before revocation. Without
         // this warm-up a write would page-walk to the read-only PTE and fault
@@ -476,7 +476,7 @@ extern "C" fn tlb_accessor(_arg: usize) -> ! {
             core::hint::spin_loop();
         }
         if TLB_STOP.load(Ordering::Acquire) != 0 {
-            tiger_rt::thread::exit(0);
+            stoat_rt::thread::exit(0);
         }
         let revoker_cpu = TLB_REVOKER_CPU.load(Ordering::Acquire);
         if touched_cpu != revoker_cpu && TLB_ACCESSOR_CHOSEN.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
@@ -485,7 +485,7 @@ extern "C" fn tlb_accessor(_arg: usize) -> ! {
             // SAFETY: the page remains owned by this test and the allocation
             // outlives the accessor thread until it is joined.
             unsafe { (page as *mut u8).write_volatile(0x5a) };
-            let after = tiger_rt::cpu_index();
+            let after = stoat_rt::cpu_index();
             if after == touched_cpu {
                 TLB_ACCESSOR_CPU.store(after, Ordering::Release);
                 TLB_ACCESSOR_DONE.store(seen, Ordering::Release);
@@ -497,10 +497,10 @@ extern "C" fn tlb_accessor(_arg: usize) -> ! {
 }
 
 fn tlb_revocation_test() -> bool {
-    let mut page = match tiger_rt::Pages::allocate(1) {
+    let mut page = match stoat_rt::Pages::allocate(1) {
         Ok(page) => page,
         Err(_) => {
-            tiger_rt::print("smp-mem-test: TLB FAIL page allocation\n");
+            stoat_rt::print("smp-mem-test: TLB FAIL page allocation\n");
             TLB_PHASE.store(2, Ordering::Release);
             return false;
         }
@@ -521,7 +521,7 @@ fn tlb_revocation_test() -> bool {
     }
     // SAFETY: the handler and page stay valid until both TLB workers join.
     if unsafe { install_segv(tlb_segv as *const () as usize) } < 0 {
-        tiger_rt::print("smp-mem-test: TLB FAIL sigaction\n");
+        stoat_rt::print("smp-mem-test: TLB FAIL sigaction\n");
         TLB_PHASE.store(2, Ordering::Release);
         return false;
     }
@@ -532,21 +532,21 @@ fn tlb_revocation_test() -> bool {
     // Allocator workers have been observed to finish on CPU 0 even after the
     // workload recorded both CPUs. Give the scheduler a chance to place main on
     // the other CPU so the revoker and accessor are genuinely different CPUs.
-    let deadline = tiger_rt::time_ms().saturating_add(3_000);
+    let deadline = stoat_rt::time_ms().saturating_add(3_000);
     let main_cpu = loop {
-        let cpu = tiger_rt::cpu_index();
+        let cpu = stoat_rt::cpu_index();
         if PARK_CPU.iter().any(|parked| {
             let parked = parked.load(Ordering::Acquire);
             parked != usize::MAX && parked != cpu
         }) {
             break cpu;
         }
-        if tiger_rt::time_ms() >= deadline {
-            tiger_rt::print("smp-mem-test: TLB FAIL no distributed workers\n");
+        if stoat_rt::time_ms() >= deadline {
+            stoat_rt::print("smp-mem-test: TLB FAIL no distributed workers\n");
             TLB_PHASE.store(2, Ordering::Release);
             return false;
         }
-        let _ = tiger_rt::sleep(1);
+        let _ = stoat_rt::sleep(1);
     };
     let mut accessor = usize::MAX;
     for (index, parked) in PARK_CPU.iter().enumerate() {
@@ -557,7 +557,7 @@ fn tlb_revocation_test() -> bool {
         }
     }
     if accessor == usize::MAX {
-        tiger_rt::print("smp-mem-test: TLB FAIL no distributed workers\n");
+        stoat_rt::print("smp-mem-test: TLB FAIL no distributed workers\n");
         TLB_PHASE.store(2, Ordering::Release);
         return false;
     }
@@ -586,7 +586,7 @@ fn tlb_revocation_test() -> bool {
             // access. A discarded page is committed by this store.
             // SAFETY: the raw syscall wrapper requires a page-aligned user
             // address and length; both are supplied by this fixture.
-            let _ = unsafe { tiger_rt::syscall(MPROTECT, address, 4096, 3, 0) };
+            let _ = unsafe { stoat_rt::syscall(MPROTECT, address, 4096, 3, 0) };
             // SAFETY: `address` names the live, writable test page owned by
             // this process.
             unsafe { (address as *mut u8).write_volatile(0x33) };
@@ -600,15 +600,15 @@ fn tlb_revocation_test() -> bool {
             TLB_ACCESSOR_CPU.store(usize::MAX, Ordering::Release);
             TLB_TOUCHED.store(0, Ordering::Release);
             TLB_GENERATION.store(generation, Ordering::Release);
-            let touch_wait = tiger_rt::time_ms().saturating_add(2_000);
-            while TLB_TOUCHED.load(Ordering::Acquire) != generation && tiger_rt::time_ms() < touch_wait {
-                let _ = tiger_rt::sleep(1);
+            let touch_wait = stoat_rt::time_ms().saturating_add(2_000);
+            while TLB_TOUCHED.load(Ordering::Acquire) != generation && stoat_rt::time_ms() < touch_wait {
+                let _ = stoat_rt::sleep(1);
             }
             if TLB_TOUCHED.load(Ordering::Acquire) != generation {
-                tiger_rt::print("smp-mem-test: TLB FAIL accessor-not-touched\n");
+                stoat_rt::print("smp-mem-test: TLB FAIL accessor-not-touched\n");
                 break;
             }
-            let before = tiger_rt::cpu_index();
+            let before = stoat_rt::cpu_index();
             let result = if replace {
                 // A fixed anonymous mapping replaces the VMA and installs a new
                 // zeroed frame. This is the frame-replacement case: the old PTE
@@ -617,7 +617,7 @@ fn tlb_revocation_test() -> bool {
                 // the kernel validates the fixed mapping.
                 let mapped = unsafe { map_fixed_rw(address) };
                 if mapped != address as i64 {
-                    tiger_rt::print("smp-mem-test: TLB FAIL fixed-map\n");
+                    stoat_rt::print("smp-mem-test: TLB FAIL fixed-map\n");
                     break;
                 }
                 mapped
@@ -628,32 +628,32 @@ fn tlb_revocation_test() -> bool {
                 // (now unmapped) frame and produces no fault.
                 // SAFETY: the wrapper's arguments are page-aligned and refer
                 // to this fixture's live allocation.
-                unsafe { tiger_rt::syscall(MUNMAP, address, 4096, 0, 0) }
+                unsafe { stoat_rt::syscall(MUNMAP, address, 4096, 0, 0) }
             } else {
                 // SAFETY: the wrapper's arguments are page-aligned and refer
                 // to this fixture's live allocation.
-                unsafe { tiger_rt::syscall(MPROTECT, address, 4096, target_prot, 0) }
+                unsafe { stoat_rt::syscall(MPROTECT, address, 4096, target_prot, 0) }
             };
-            let after = tiger_rt::cpu_index();
+            let after = stoat_rt::cpu_index();
             let revoker_cpu = if before == after { before } else { usize::MAX };
             TLB_REVOKER_CPU.store(revoker_cpu, Ordering::Release);
             let completed = if replace { result == address as i64 } else { result == 0 };
             TLB_MPROTECT_OK.store(completed as u32, Ordering::Release);
             TLB_REVOKED.store(generation, Ordering::Release);
-            let wait = tiger_rt::time_ms().saturating_add(2_000);
-            while TLB_ACCESSOR_DONE.load(Ordering::Acquire) != generation && tiger_rt::time_ms() < wait {
-                let _ = tiger_rt::sleep(1);
+            let wait = stoat_rt::time_ms().saturating_add(2_000);
+            while TLB_ACCESSOR_DONE.load(Ordering::Acquire) != generation && stoat_rt::time_ms() < wait {
+                let _ = stoat_rt::sleep(1);
             }
             if TLB_ACCESSOR_DONE.load(Ordering::Acquire) != generation {
                 // A migration between the warm-up and the post-revocation store
                 // is not a result. Restore writability and try another window.
                 // SAFETY: the wrapper's arguments are page-aligned and refer
                 // to this fixture's live allocation.
-                let _ = unsafe { tiger_rt::syscall(MPROTECT, address, 4096, 3, 0) };
+                let _ = unsafe { stoat_rt::syscall(MPROTECT, address, 4096, 3, 0) };
                 continue;
             }
             if TLB_MPROTECT_OK.load(Ordering::Acquire) == 0 {
-                tiger_rt::print("smp-mem-test: TLB FAIL mprotect\n");
+                stoat_rt::print("smp-mem-test: TLB FAIL mprotect\n");
                 break;
             }
             let accessor_cpu = TLB_ACCESSOR_CPU.load(Ordering::Acquire);
@@ -662,11 +662,11 @@ fn tlb_revocation_test() -> bool {
                 // cross-CPU result, so restore writability and try again.
                 // SAFETY: the wrapper's arguments are page-aligned and refer
                 // to this fixture's live allocation.
-                let _ = unsafe { tiger_rt::syscall(MPROTECT, address, 4096, 3, 0) };
+                let _ = unsafe { stoat_rt::syscall(MPROTECT, address, 4096, 3, 0) };
                 continue;
             }
             if TLB_WARM_FAULT.load(Ordering::Acquire) != 0 {
-                tiger_rt::print("smp-mem-test: TLB FAIL warm-up fault\n");
+                stoat_rt::print("smp-mem-test: TLB FAIL warm-up fault\n");
                 break;
             }
             if replace {
@@ -692,18 +692,18 @@ fn tlb_revocation_test() -> bool {
         }
         if !mode_passed {
             if stale {
-                tiger_rt::print("smp-mem-test: TLB FAIL no fault\n");
+                stoat_rt::print("smp-mem-test: TLB FAIL no fault\n");
             }
-            tiger_rt::print("smp-mem-test: TLB FAIL cross-CPU revocation\n");
+            stoat_rt::print("smp-mem-test: TLB FAIL cross-CPU revocation\n");
             passed = false;
             break;
         }
         match label {
-            "RW->RO" => tiger_rt::print("smp-mem-test: TLB PASS cross-CPU RW->RO fault\n"),
-            "RW->RX" => tiger_rt::print("smp-mem-test: TLB PASS cross-CPU RW->RX fault\n"),
-            "RW->NONE" => tiger_rt::print("smp-mem-test: TLB PASS cross-CPU RW->NONE fault\n"),
-            "fixed replacement" => tiger_rt::print("smp-mem-test: TLB PASS cross-CPU fixed replacement\n"),
-            _ => tiger_rt::print("smp-mem-test: TLB PASS cross-CPU unmapped fault\n"),
+            "RW->RO" => stoat_rt::print("smp-mem-test: TLB PASS cross-CPU RW->RO fault\n"),
+            "RW->RX" => stoat_rt::print("smp-mem-test: TLB PASS cross-CPU RW->RX fault\n"),
+            "RW->NONE" => stoat_rt::print("smp-mem-test: TLB PASS cross-CPU RW->NONE fault\n"),
+            "fixed replacement" => stoat_rt::print("smp-mem-test: TLB PASS cross-CPU fixed replacement\n"),
+            _ => stoat_rt::print("smp-mem-test: TLB PASS cross-CPU unmapped fault\n"),
         }
     }
     TLB_REPLACE_MODE.store(0, Ordering::Release);
@@ -730,12 +730,12 @@ fn tlb_barrier_cycles(address: usize) -> [u64; 32] {
         // used only as a relative guest-cycle timestamp.
         let start = unsafe { core::arch::x86_64::_rdtsc() };
         // SAFETY: page-aligned user range owned by this test.
-        let _ = unsafe { tiger_rt::syscall(MPROTECT, address, 4096, 1, 0) };
+        let _ = unsafe { stoat_rt::syscall(MPROTECT, address, 4096, 1, 0) };
         // SAFETY: RDTSC is available on x86-64 and has no memory effects.
         let end = unsafe { core::arch::x86_64::_rdtsc() };
         *sample = end.wrapping_sub(start);
         // SAFETY: restore writability for the next sample.
-        let _ = unsafe { tiger_rt::syscall(MPROTECT, address, 4096, 3, 0) };
+        let _ = unsafe { stoat_rt::syscall(MPROTECT, address, 4096, 3, 0) };
     }
     samples.sort_unstable();
     samples
@@ -764,7 +764,7 @@ fn print_tlb_benchmark(samples: &[u64; 32]) {
         let _ = writeln!(buffer, "smp-mem-test: TLB barrier cycles min={} median={} p95={}", samples[0], samples[16], samples[30]);
         buffer.len
     };
-    tiger_rt::print(core::str::from_utf8(&line[..text]).unwrap_or(""));
+    stoat_rt::print(core::str::from_utf8(&line[..text]).unwrap_or(""));
 }
 
 fn record(index: usize, cpu: usize) {
@@ -777,13 +777,13 @@ fn record(index: usize, cpu: usize) {
 
 extern "C" fn worker(arg: usize) -> ! {
     let index = arg.min(THREADS - 1);
-    record(index, tiger_rt::cpu_index());
+    record(index, stoat_rt::cpu_index());
     while START.load(Ordering::Acquire) == 0 {
         core::hint::spin_loop();
     }
     let mut completed = 0u64;
     for round in 0..ROUNDS {
-        let mut pages = match tiger_rt::Pages::allocate(PAGES) {
+        let mut pages = match stoat_rt::Pages::allocate(PAGES) {
             Ok(pages) => pages,
             Err(_) => {
                 ERRORS.fetch_add(1, Ordering::Relaxed);
@@ -803,57 +803,57 @@ extern "C" fn worker(arg: usize) -> ! {
         drop(pages);
         completed += 1;
         if round % 8 == 0 {
-            record(index, tiger_rt::cpu_index());
+            record(index, stoat_rt::cpu_index());
         }
     }
     ROUNDS_DONE[index].store(completed, Ordering::Release);
-    record(index, tiger_rt::cpu_index());
-    PARK_CPU[index].store(tiger_rt::cpu_index(), Ordering::Release);
+    record(index, stoat_rt::cpu_index());
+    PARK_CPU[index].store(stoat_rt::cpu_index(), Ordering::Release);
     FINISHED.fetch_add(1, Ordering::Release);
     // Keep the already-distributed workers alive for the cross-CPU revocation
     // phase. The main thread chooses one revoker and leaves the others as
     // accessor candidates, so the test does not depend on the scheduler moving
     // a newly created thread to the second CPU.
     while TLB_PHASE.load(Ordering::Acquire) == 0 {
-        let _ = tiger_rt::sleep(1);
+        let _ = stoat_rt::sleep(1);
     }
     if TLB_ROLE[index].load(Ordering::Acquire) == 2 {
         tlb_accessor(0);
     }
     while TLB_PHASE.load(Ordering::Acquire) != 2 {
-        let _ = tiger_rt::sleep(1);
+        let _ = stoat_rt::sleep(1);
     }
-    tiger_rt::thread::exit(0)
+    stoat_rt::thread::exit(0)
 }
 
 fn main() -> ! {
     if !invalid_mapping_address_test() {
-        tiger_rt::print("smp-mem-test: FAIL invalid-address\n");
-        tiger_rt::exit(1);
+        stoat_rt::print("smp-mem-test: FAIL invalid-address\n");
+        stoat_rt::exit(1);
     }
     let mut tids = [0usize; THREADS];
     for (index, slot) in tids.iter_mut().enumerate() {
-        match tiger_rt::thread::spawn(worker, index) {
+        match stoat_rt::thread::spawn(worker, index) {
             Ok(tid) => *slot = tid,
             Err(_) => {
-                tiger_rt::print("smp-mem-test: FAIL thread-create\n");
-                tiger_rt::exit(1);
+                stoat_rt::print("smp-mem-test: FAIL thread-create\n");
+                stoat_rt::exit(1);
             }
         }
     }
-    let main_cpu = tiger_rt::cpu_index();
+    let main_cpu = stoat_rt::cpu_index();
     record(0, main_cpu);
     START.store(1, Ordering::Release);
     // Let the scheduler redistribute the workers before the measured work can
     // finish entirely on the AP that accepted the initial spawn.
-    tiger_rt::thread::yield_now();
+    stoat_rt::thread::yield_now();
     // Workers run in parallel; the main thread sleeps so it does not keep one
     // CPU busy merely waiting. The window is long enough for the BSP timer to
     // take a worker, as it does for the 500 ms `smp-test` workload.
-    let _ = tiger_rt::sleep(900);
-    let wait = tiger_rt::time_ms().saturating_add(5_000);
-    while FINISHED.load(Ordering::Acquire) != THREADS as u32 && tiger_rt::time_ms() < wait {
-        let _ = tiger_rt::sleep(1);
+    let _ = stoat_rt::sleep(900);
+    let wait = stoat_rt::time_ms().saturating_add(5_000);
+    while FINISHED.load(Ordering::Acquire) != THREADS as u32 && stoat_rt::time_ms() < wait {
+        let _ = stoat_rt::sleep(1);
     }
     let mut total = 0u64;
     for rounds in &ROUNDS_DONE {
@@ -889,22 +889,22 @@ fn main() -> ! {
         );
         buffer.len
     };
-    tiger_rt::print(core::str::from_utf8(&line[..text]).unwrap_or(""));
+    stoat_rt::print(core::str::from_utf8(&line[..text]).unwrap_or(""));
     let tlb_ok = if finished == THREADS as u32 {
         // Let unrelated boot-time SMP acceptance processes finish first. A
         // context switch to another address space also flushes this CPU's TLB;
         // without a quiet window the revocation fixture can pass on that
         // incidental flush instead of proving the barrier under test.
-        let _ = tiger_rt::sleep(2_500);
+        let _ = stoat_rt::sleep(2_500);
         tlb_revocation_test()
     } else {
         TLB_PHASE.store(2, Ordering::Release);
         false
     };
     for tid in tids {
-        if tiger_rt::thread::join(tid).is_err() {
-            tiger_rt::print("smp-mem-test: FAIL thread-join\n");
-            tiger_rt::exit(1);
+        if stoat_rt::thread::join(tid).is_err() {
+            stoat_rt::print("smp-mem-test: FAIL thread-join\n");
+            stoat_rt::exit(1);
         }
     }
     // `fork` is accepted only from a single-threaded leader, so the COW fixture
@@ -912,15 +912,15 @@ fn main() -> ! {
     // which lets the forked child actually run (and fault its COW page) on a
     // processor other than this one. The child inherits this trusted test's
     // unpinned status; the fixture fails if no round is genuinely cross-CPU.
-    let _ = tiger_rt::sleep(50);
+    let _ = stoat_rt::sleep(50);
     let cow_ok = cow_test();
     if !cow_ok {
-        tiger_rt::print("smp-mem-test: FAIL cow\n");
+        stoat_rt::print("smp-mem-test: FAIL cow\n");
     }
     if finished == THREADS as u32 && total == ROUNDS * THREADS as u64 && errors == 0 && distinct >= 2 && tlb_ok && cow_ok {
-        tiger_rt::print("smp-mem-test: PASS\n");
-        tiger_rt::exit(0);
+        stoat_rt::print("smp-mem-test: PASS\n");
+        stoat_rt::exit(0);
     }
-    tiger_rt::print("smp-mem-test: FAIL\n");
-    tiger_rt::exit(1)
+    stoat_rt::print("smp-mem-test: FAIL\n");
+    stoat_rt::exit(1)
 }

@@ -1,7 +1,7 @@
 #ifndef _SYS_IOCTL_H
 #define _SYS_IOCTL_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 __BEGIN_DECLS
 
 /* The kernel exposes no generic ioctl operation. FIONBIO is implemented by

@@ -33,5 +33,5 @@ or [LIQUID_GLASS.md](LIQUID_GLASS.md), the current document wins.
 - [PERFORMANCE_2_3.md](PERFORMANCE_2_3.md)
 
 The current baseline is [PERFORMANCE_BASELINE.md](PERFORMANCE_BASELINE.md);
-graphics measurements live in [TIGERRENDER.md](TIGERRENDER.md) and
-[TIGERRENDER2.md](TIGERRENDER2.md).
+graphics measurements live in [STOATRENDER.md](STOATRENDER.md) and
+[STOATRENDER2.md](STOATRENDER2.md).

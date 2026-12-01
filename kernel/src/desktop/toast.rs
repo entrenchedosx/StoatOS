@@ -1,15 +1,15 @@
 //! Notification toasts shown above the taskbar's right edge.
 //!
 //! Policy (how many, how long, deduplication) lives in the host-tested
-//! [`tiger_util::notices`] queue; this module only lays the cards out, paints
+//! [`stoat_util::notices`] queue; this module only lays the cards out, paints
 //! them and maps a click to the card under it.
 
-use tiger_gfx::canvas::Canvas;
-use tiger_gfx::font::Align;
-use tiger_gfx::geom::{Point, Rect};
-use tiger_util::notices::{MAX_VISIBLE, NoticeQueue};
+use stoat_gfx::canvas::Canvas;
+use stoat_gfx::font::Align;
+use stoat_gfx::geom::{Point, Rect};
+use stoat_util::notices::{MAX_VISIBLE, NoticeQueue};
 
-use tiger_gfx::spring::{ONE, ease_out_cubic, to_alpha};
+use stoat_gfx::spring::{ONE, ease_out_cubic, to_alpha};
 
 use crate::ui::glass::{self, Material, Touch};
 use crate::ui::theme::{Fonts, Theme, palette};
@@ -56,7 +56,7 @@ impl Toasts {
         if self.reduce_motion {
             return ONE;
         }
-        let born = expires_ms.saturating_sub(tiger_util::notices::LIFETIME_MS);
+        let born = expires_ms.saturating_sub(stoat_util::notices::LIFETIME_MS);
         let age = self.now_ms.saturating_sub(born);
         let left = expires_ms.saturating_sub(self.now_ms);
         let t = age.min(left).min(SLIDE_MS) as i32 * ONE / SLIDE_MS as i32;
@@ -121,7 +121,7 @@ impl Toasts {
                 title.push_str(&alloc::format!("  ×{}", notice.repeats));
             }
             let title = Fonts::BODY_MEDIUM.ellipsize(&title, text_w);
-            c.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(text_x, card.y + 10, text_w, 20), Align::Left, &title, palette::TEXT.fade(fade));
+            c.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(text_x, card.y + 10, text_w, 20), Align::Left, &title, palette::text().fade(fade));
 
             // Two lines of body text; the second is ellipsized.
             let message = notice.message.as_str();
@@ -138,7 +138,7 @@ impl Toasts {
                 Rect::new(text_x, card.y + 32, text_w, 18),
                 Align::Left,
                 first.trim_end(),
-                palette::TEXT_DIM.fade(fade),
+                palette::text_dim().fade(fade),
             );
             if !rest.trim().is_empty() {
                 let second = Fonts::SMALL.ellipsize(rest.trim(), text_w);
@@ -147,7 +147,7 @@ impl Toasts {
                     Rect::new(text_x, card.y + 50, text_w, 18),
                     Align::Left,
                     &second,
-                    palette::TEXT_DIM.fade(fade),
+                    palette::text_dim().fade(fade),
                 );
             }
             glass::light(&mut c, card, RADIUS, Material::Regular, Touch { dim: 255 - fade, ..Touch::default() });

@@ -1,5 +1,5 @@
 /*
- * TigerOS C graphical application SDK: private ARGB surfaces, bounded
+ * StoatOS C graphical application SDK: private ARGB surfaces, bounded
  * presents and decoded input over the GUI v1 window protocol.
  *
  * The code runs in an ordinary Ring 3 process and uses only the public system
@@ -10,7 +10,7 @@
 
 #include <stdlib.h>
 #include <string.h>
-#include <tiger/gui.h>
+#include <stoat/gui.h>
 
 #define TG_MAX_TRANSFER 262144u
 #define TG_TITLE_BYTES 96
@@ -61,7 +61,7 @@ tg_window *tg_open(const char *title, int width, int height)
 {
     struct tg_create spec;
     tg_window *window;
-    const char *text = title ? title : "TigerOS";
+    const char *text = title ? title : "StoatOS";
     size_t length;
     long handle;
 
@@ -81,21 +81,21 @@ tg_window *tg_open(const char *title, int width, int height)
     memcpy(spec.title, text, length);
     spec.title[length] = 0;
 
-    handle = tiger_syscall(TG_SYS_WINDOW_CREATE, (long)(uintptr_t)&spec, (long)sizeof spec, 0, 0);
+    handle = stoat_syscall(TG_SYS_WINDOW_CREATE, (long)(uintptr_t)&spec, (long)sizeof spec, 0, 0);
     if (handle < 0) {
         tg_fail(handle);
         return NULL;
     }
     window = calloc(1, sizeof *window);
     if (!window) {
-        tiger_syscall(TG_SYS_WINDOW_DESTROY, handle, 0, 0, 0);
+        stoat_syscall(TG_SYS_WINDOW_DESTROY, handle, 0, 0, 0);
         tg_error = 12; /* ENOMEM */
         return NULL;
     }
     window->pixels = calloc((size_t)width * (size_t)height, sizeof(uint32_t));
     if (!window->pixels) {
         free(window);
-        tiger_syscall(TG_SYS_WINDOW_DESTROY, handle, 0, 0, 0);
+        stoat_syscall(TG_SYS_WINDOW_DESTROY, handle, 0, 0, 0);
         tg_error = 12;
         return NULL;
     }
@@ -110,7 +110,7 @@ void tg_close(tg_window *window)
     if (!window) {
         return;
     }
-    tiger_syscall(TG_SYS_WINDOW_DESTROY, window->handle, 0, 0, 0);
+    stoat_syscall(TG_SYS_WINDOW_DESTROY, window->handle, 0, 0, 0);
     free(window->pixels);
     free(window);
 }
@@ -122,7 +122,7 @@ int tg_cancel_close(tg_window *window)
         return -1;
     }
     window->close_requested = 0;
-    result = tiger_syscall(TG_SYS_WINDOW_CANCEL_CLOSE, window->handle, 0, 0, 0);
+    result = stoat_syscall(TG_SYS_WINDOW_CANCEL_CLOSE, window->handle, 0, 0, 0);
     return result < 0 ? tg_fail(result) : 0;
 }
 
@@ -353,7 +353,7 @@ static int tg_present_rect(tg_window *window, int y, int rows)
     spec.format = 1; /* ARGB8888 */
     spec.pixels = (uint64_t)(uintptr_t)(window->pixels + (size_t)y * (size_t)window->width);
     spec.byte_len = (uint64_t)bytes;
-    result = tiger_syscall(TG_SYS_WINDOW_PRESENT, window->handle, (long)(uintptr_t)&spec, (long)sizeof spec, 0);
+    result = stoat_syscall(TG_SYS_WINDOW_PRESENT, window->handle, (long)(uintptr_t)&spec, (long)sizeof spec, 0);
     if (result < 0) {
         tg_fail(result);
         return -1;
@@ -391,7 +391,7 @@ int tg_poll(tg_window *window, tg_event *event)
     if (!window || !event) {
         return -1;
     }
-    result = tiger_syscall(TG_SYS_WINDOW_EVENT, window->handle, (long)(uintptr_t)event, (long)sizeof *event, 0);
+    result = stoat_syscall(TG_SYS_WINDOW_EVENT, window->handle, (long)(uintptr_t)event, (long)sizeof *event, 0);
     if (result < 0) {
         return tg_fail(result);
     }
@@ -413,7 +413,7 @@ int tg_wait(tg_window *window, int timeout_ms)
     if (timeout_ms < 0) {
         timeout_ms = 0;
     }
-    result = tiger_syscall(TG_SYS_GUI_WAIT, window->handle, (long)timeout_ms, 0, 0);
+    result = stoat_syscall(TG_SYS_GUI_WAIT, window->handle, (long)timeout_ms, 0, 0);
     return result < 0 ? tg_fail(result) : 0;
 }
 

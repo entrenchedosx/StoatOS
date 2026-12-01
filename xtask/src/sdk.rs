@@ -1,27 +1,27 @@
-//! The developer workflow for third-party TigerOS applications:
+//! The developer workflow for third-party StoatOS applications:
 //!
 //! ```text
-//! cargo xtask new-app --name hello-tiger        generate a project
-//! cargo xtask app-build   --path hello-tiger    compile it for TigerOS
-//! cargo xtask app-package --path hello-tiger    make dist/<id>-<version>.tapp
-//! cargo xtask app-run     --path hello-tiger    boot TigerOS, install it, launch it
+//! cargo xtask new-app --name hello-stoat        generate a project
+//! cargo xtask app-build   --path hello-stoat    compile it for StoatOS
+//! cargo xtask app-package --path hello-stoat    make dist/<id>-<version>.sapp
+//! cargo xtask app-run     --path hello-stoat    boot StoatOS, install it, launch it
 //! ```
 //!
-//! A project is an ordinary Cargo package outside the TigerOS workspace. It
-//! builds against the SDK crates (`tiger-rt`, `tiger-ui`, `tiger-gfx`,
-//! `tiger-protocol`) by path, so it needs a TigerOS checkout but never changes
-//! it. `tiger-app.toml` records the SDK location and the ABI the project was
+//! A project is an ordinary Cargo package outside the StoatOS workspace. It
+//! builds against the SDK crates (`stoat-rt`, `stoat-ui`, `stoat-gfx`,
+//! `stoat-protocol`) by path, so it needs a StoatOS checkout but never changes
+//! it. `stoat-app.toml` records the SDK location and the ABI the project was
 //! generated for; a project made for a newer ABI than this checkout is refused
 //! with a readable message instead of failing at run time.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use tiger_pkg::{Manifest, Version};
+use stoat_pkg::{Manifest, Version};
 
 use crate::util::{self, Result, err};
 
-const ABI: (u32, u32) = (tiger_protocol::abi::ABI_MAJOR, tiger_protocol::abi::ABI_MINOR);
+const ABI: (u32, u32) = (stoat_protocol::abi::ABI_MAJOR, stoat_protocol::abi::ABI_MINOR);
 
 fn valid_name(name: &str) -> bool {
     (3..=40).contains(&name.len())
@@ -44,9 +44,9 @@ fn title_case(name: &str) -> String {
 fn project_dir(opts: &crate::Options) -> Result<PathBuf> {
     let dir = opts.native_path.clone().ok_or("this command needs --path <project-directory>")?;
     let dir = if dir.is_absolute() { dir } else { std::env::current_dir()?.join(dir) };
-    if !dir.join("tiger-app.toml").is_file() {
+    if !dir.join("stoat-app.toml").is_file() {
         return err(format!(
-            "{} is not a TigerOS app project (no tiger-app.toml); create one with `cargo xtask new-app --name <name>`",
+            "{} is not a StoatOS app project (no stoat-app.toml); create one with `cargo xtask new-app --name <name>`",
             dir.display()
         ));
     }
@@ -97,7 +97,7 @@ pub const TEMPLATES: [(&str, &str); 4] = [
 
 fn template_sources(template: &str) -> Result<(&'static str, &'static str, &'static str)> {
     Ok(match template {
-        "counter" => (include_str!("../templates/app/main.rs.in"), include_str!("../templates/app/lib.rs.in"), "A TigerOS application."),
+        "counter" => (include_str!("../templates/app/main.rs.in"), include_str!("../templates/app/lib.rs.in"), "A StoatOS application."),
         "viewer" => (
             include_str!("../templates/viewer/main.rs.in"),
             include_str!("../templates/viewer/lib.rs.in"),
@@ -153,8 +153,8 @@ pub fn generate_with(name: &str, dir: &Path, template: &str) -> Result<()> {
         ("Cargo.toml", include_str!("../templates/app/Cargo.toml.in")),
         ("build.rs", include_str!("../templates/app/build.rs.in")),
         (".cargo/config.toml", include_str!("../templates/app/cargo-config.toml.in")),
-        ("tiger-app.toml", include_str!("../templates/app/tiger-app.toml.in")),
-        ("tapp.manifest", include_str!("../templates/app/tapp.manifest.in")),
+        ("stoat-app.toml", include_str!("../templates/app/stoat-app.toml.in")),
+        ("sapp.manifest", include_str!("../templates/app/sapp.manifest.in")),
         ("src/main.rs", main_source),
         ("src/lib.rs", lib_source),
         ("assets/README.txt", include_str!("../templates/app/assets-readme.in")),
@@ -165,15 +165,15 @@ pub fn generate_with(name: &str, dir: &Path, template: &str) -> Result<()> {
         let path = dir.join(relative);
         std::fs::create_dir_all(path.parent().expect("file has a parent"))?;
         let mut text = fill(template);
-        if relative == "tapp.manifest" {
-            text = text.replace("description = A TigerOS application.", &format!("description = {description}"));
+        if relative == "sapp.manifest" {
+            text = text.replace("description = A StoatOS application.", &format!("description = {description}"));
         }
         std::fs::write(&path, text)?;
     }
-    // A starter icon in the TigerOS icon format (see docs/APPS.md); replace it
+    // A starter icon in the StoatOS icon format (see docs/APPS.md); replace it
     // with your own 16..64 pixel RGBA image encoded the same way.
-    let icon = tiger_pkg::icon::Icon::gradient(48, [250, 190, 60], [200, 90, 20]);
-    std::fs::write(dir.join(tiger_pkg::icon::ICON_FILE), icon.encode().map_err(|e| format!("cannot encode the starter icon: {e}"))?)?;
+    let icon = stoat_pkg::icon::Icon::gradient(48, [250, 190, 60], [200, 90, 20]);
+    std::fs::write(dir.join(stoat_pkg::icon::ICON_FILE), icon.encode().map_err(|e| format!("cannot encode the starter icon: {e}"))?)?;
     Ok(())
 }
 
@@ -181,31 +181,31 @@ pub fn generate_with(name: &str, dir: &Path, template: &str) -> Result<()> {
 
 /// Builds the project and returns its ELF.
 pub fn build_project(dir: &Path, release: bool) -> Result<PathBuf> {
-    let config = read_kv(&dir.join("tiger-app.toml"))?;
-    let name = get(&config, "name").ok_or("tiger-app.toml has no name")?.to_string();
+    let config = read_kv(&dir.join("stoat-app.toml"))?;
+    let name = get(&config, "name").ok_or("stoat-app.toml has no name")?.to_string();
     if let Some(abi) = get(&config, "abi") {
-        let (major, minor) = abi.split_once('.').ok_or("tiger-app.toml: abi must look like 1.12")?;
+        let (major, minor) = abi.split_once('.').ok_or("stoat-app.toml: abi must look like 1.12")?;
         let wanted: (u32, u32) = (major.parse()?, minor.parse()?);
         if wanted > ABI {
             return err(format!(
-                "this project needs TigerOS interface {}.{} but this SDK provides {}.{}; update the TigerOS checkout (git pull) or lower `abi` in tiger-app.toml",
+                "this project needs StoatOS interface {}.{} but this SDK provides {}.{}; update the StoatOS checkout (git pull) or lower `abi` in stoat-app.toml",
                 wanted.0, wanted.1, ABI.0, ABI.1
             ));
         }
     }
-    let sdk = PathBuf::from(get(&config, "sdk").ok_or("tiger-app.toml has no sdk path")?);
+    let sdk = PathBuf::from(get(&config, "sdk").ok_or("stoat-app.toml has no sdk path")?);
     if !sdk.join("userspace").join("linker.ld").is_file() {
         return err(format!(
-            "the SDK path {} is not a TigerOS checkout (no userspace/linker.ld); fix `sdk` in tiger-app.toml",
+            "the SDK path {} is not a StoatOS checkout (no userspace/linker.ld); fix `sdk` in stoat-app.toml",
             sdk.display()
         ));
     }
     // Missing pieces are reported by name, before a long build fails with a
     // compiler message that does not say what to do.
-    for krate in ["tiger-rt", "tiger-ui", "tiger-gfx"] {
+    for krate in ["stoat-rt", "stoat-ui", "stoat-gfx"] {
         if !sdk.join("crates").join(krate).join("Cargo.toml").is_file() {
             return err(format!(
-                "the SDK at {} has no crates/{krate}: the checkout is incomplete or too old; update it (git pull) or fix `sdk` in tiger-app.toml",
+                "the SDK at {} has no crates/{krate}: the checkout is incomplete or too old; update it (git pull) or fix `sdk` in stoat-app.toml",
                 sdk.display()
             ));
         }
@@ -215,7 +215,7 @@ pub fn build_project(dir: &Path, release: bool) -> Result<PathBuf> {
         && !String::from_utf8_lossy(&output.stdout).lines().any(|l| l.trim() == crate::KERNEL_TARGET)
     {
         return err(format!(
-            "the Rust target {} is not installed; TigerOS applications are built for it. Run: rustup target add {}",
+            "the Rust target {} is not installed; StoatOS applications are built for it. Run: rustup target add {}",
             crate::KERNEL_TARGET,
             crate::KERNEL_TARGET
         ));
@@ -236,8 +236,8 @@ pub fn build_project(dir: &Path, release: bool) -> Result<PathBuf> {
     util::run(&mut cmd)?;
     let elf = target.join(crate::KERNEL_TARGET).join(if release { "release" } else { "debug" }).join(&name);
     let bytes = std::fs::read(&elf).map_err(|e| format!("{}: {e}", elf.display()))?;
-    tiger_elf::parse(&bytes).map_err(|e| {
-        format!("the built program is not a valid TigerOS executable ({e:?}); check that build.rs links the SDK linker script")
+    stoat_elf::parse(&bytes).map_err(|e| {
+        format!("the built program is not a valid StoatOS executable ({e:?}); check that build.rs links the SDK linker script")
     })?;
     println!("built {} ({} KiB)", elf.display(), bytes.len() / 1024);
     Ok(elf)
@@ -251,21 +251,25 @@ pub fn app_build(opts: &crate::Options) -> Result<()> {
 
 /// Reads the manifest of a project, filling the executable path and ABI.
 fn project_manifest(dir: &Path) -> Result<(Manifest, String)> {
-    let kv = read_kv(&dir.join("tapp.manifest"))?;
-    let config = read_kv(&dir.join("tiger-app.toml"))?;
-    let name = get(&config, "name").ok_or("tiger-app.toml has no name")?.to_string();
+    let manifest = dir.join("sapp.manifest");
+    let kv = match manifest.try_exists()? {
+        true => read_kv(&manifest)?,
+        false => read_kv(&dir.join("tapp.manifest"))?,
+    };
+    let config = read_kv(&dir.join("stoat-app.toml"))?;
+    let name = get(&config, "name").ok_or("stoat-app.toml has no name")?.to_string();
     let min_abi = match get(&config, "abi") {
         Some(abi) => {
-            let (major, minor) = abi.split_once('.').ok_or("tiger-app.toml: abi must look like 1.12")?;
+            let (major, minor) = abi.split_once('.').ok_or("stoat-app.toml: abi must look like 1.12")?;
             (major.parse()?, minor.parse()?)
         }
         None => ABI,
     };
     let manifest = Manifest {
-        id: get(&kv, "id").ok_or("tapp.manifest has no id")?.to_string(),
-        name: get(&kv, "name").ok_or("tapp.manifest has no name")?.to_string(),
-        version: Version::parse(get(&kv, "version").ok_or("tapp.manifest has no version")?)
-            .ok_or("tapp.manifest: version must look like 1.2.3")?,
+        id: get(&kv, "id").ok_or("sapp.manifest has no id")?.to_string(),
+        name: get(&kv, "name").ok_or("sapp.manifest has no name")?.to_string(),
+        version: Version::parse(get(&kv, "version").ok_or("sapp.manifest has no version")?)
+            .ok_or("sapp.manifest: version must look like 1.2.3")?,
         description: get(&kv, "description").unwrap_or("").to_string(),
         publisher: get(&kv, "publisher").unwrap_or("").to_string(),
         exec: format!("bin/{name}"),
@@ -310,7 +314,7 @@ pub fn package_project(dir: &Path, release: bool) -> Result<PathBuf> {
 }
 
 /// As [`package_project`], signing with the publisher key in `key` when one is
-/// given. Without a key the package is written unsigned, and a TigerOS system
+/// given. Without a key the package is written unsigned, and a StoatOS system
 /// refuses to install it: only a signature from a trusted publisher installs.
 pub fn package_project_signed(dir: &Path, release: bool, key: Option<&Path>) -> Result<PathBuf> {
     let (manifest, name) = project_manifest(dir)?;
@@ -319,13 +323,13 @@ pub fn package_project_signed(dir: &Path, release: bool, key: Option<&Path>) -> 
     collect_assets(&dir.join("assets"), &dir.join("assets"), &mut files)?;
     // An optional icon at the project root. It is checked here with the same
     // code the installer uses, so a bad icon is reported before anything ships.
-    let icon_path = dir.join(tiger_pkg::icon::ICON_FILE);
+    let icon_path = dir.join(stoat_pkg::icon::ICON_FILE);
     if icon_path.is_file() {
         let icon = std::fs::read(&icon_path)?;
-        tiger_pkg::icon::Icon::parse(&icon).map_err(|e| format!("{} is not a valid icon: {e}", icon_path.display()))?;
-        files.push((tiger_pkg::icon::ICON_FILE.to_string(), icon));
+        stoat_pkg::icon::Icon::parse(&icon).map_err(|e| format!("{} is not a valid icon: {e}", icon_path.display()))?;
+        files.push((stoat_pkg::icon::ICON_FILE.to_string(), icon));
     }
-    let unsigned = tiger_pkg::build(&manifest, &files).map_err(|e| format!("cannot build the package: {e}"))?;
+    let unsigned = stoat_pkg::build(&manifest, &files).map_err(|e| format!("cannot build the package: {e}"))?;
     let bytes = match key {
         Some(path) => {
             let publisher = crate::trust::load_key(path)?;
@@ -335,10 +339,10 @@ pub fn package_project_signed(dir: &Path, release: bool, key: Option<&Path>) -> 
         None => unsigned,
     };
     // The same checks the installer runs: a package that this refuses never ships.
-    let package = tiger_pkg::parse(&bytes, ABI).map_err(|e| format!("the package fails validation: {e}"))?;
+    let package = stoat_pkg::parse(&bytes, ABI).map_err(|e| format!("the package fails validation: {e}"))?;
     let out = dir.join("dist");
     std::fs::create_dir_all(&out)?;
-    let path = out.join(format!("{}-{}.tapp", manifest.id, manifest.version));
+    let path = out.join(format!("{}-{}.sapp", manifest.id, manifest.version));
     std::fs::write(&path, &bytes)?;
     println!(
         "packaged {} {} ({}): {} files, {} KiB, sha256 {}",
@@ -347,12 +351,12 @@ pub fn package_project_signed(dir: &Path, release: bool, key: Option<&Path>) -> 
         name,
         package.files.len(),
         bytes.len() / 1024,
-        &tiger_pkg::hex(&package.digest)[..16]
+        &stoat_pkg::hex(&package.digest)[..16]
     );
     println!("package: {}", path.display());
     match key {
-        Some(_) => println!("Signed. A TigerOS system that trusts this publisher can install it."),
-        None => println!("This package is UNSIGNED: TigerOS refuses to install it. Sign it with --key <publisher.key>."),
+        Some(_) => println!("Signed. A StoatOS system that trusts this publisher can install it."),
+        None => println!("This package is UNSIGNED: StoatOS refuses to install it. Sign it with --key <publisher.key>."),
     }
     Ok(path)
 }
@@ -364,22 +368,22 @@ pub fn app_package(opts: &crate::Options) -> Result<()> {
 // ----------------------------------------------------------- app-validate
 
 /// What to do about each way a package can be wrong.
-fn package_hint(error: &tiger_pkg::PkgError) -> &'static str {
-    use tiger_pkg::PkgError::*;
+fn package_hint(error: &stoat_pkg::PkgError) -> &'static str {
+    use stoat_pkg::PkgError::*;
     match error {
-        NotAPackage => "Pass a .tapp file made by `cargo xtask app-package`.",
+        NotAPackage => "Pass a .sapp file made by `cargo xtask app-package`.",
         Truncated | Corrupt | FileCorrupt(_) => {
             "The file is damaged. Copy or download it again, or rebuild it with `cargo xtask app-package`."
         }
         TooLarge => "Packages are limited to 24 MiB with at most 128 files of 16 MiB each; remove large assets.",
-        Manifest(_) => "Fix tapp.manifest (id, name, version as 1.2.3, one key = value per line) and package again.",
+        Manifest(_) => "Fix sapp.manifest (id, name, version as 1.2.3, one key = value per line) and package again.",
         BadPath(_) => "Package paths must be relative plain names; remove links and `..` from assets/.",
         BadExecutable(_) => "Build with `cargo xtask app-build` (static x86-64, SDK linker script); a host build will not run.",
-        AbiTooNew { .. } => "Lower `abi` in tiger-app.toml if you do not use the newer calls, or run a newer TigerOS.",
-        Capability(_) => "Installed apps cannot be granted privileges: remove `capabilities` from tapp.manifest.",
-        BadIcon(_) => "icon.tico must be 16..64 pixel RGBA in the TigerOS icon format (the generated starter shows how).",
+        AbiTooNew { .. } => "Lower `abi` in stoat-app.toml if you do not use the newer calls, or run a newer StoatOS.",
+        Capability(_) => "Installed apps cannot be granted privileges: remove `capabilities` from sapp.manifest.",
+        BadIcon(_) => "icon.tico must be 16..64 pixel RGBA in the StoatOS icon format (the generated starter shows how).",
         Unsigned => {
-            "The package has no publisher signature. Sign it with `cargo xtask app-package --key <publisher.key>`; TigerOS refuses to install unsigned packages."
+            "The package has no publisher signature. Sign it with `cargo xtask app-package --key <publisher.key>`; StoatOS refuses to install unsigned packages."
         }
         Untrusted => {
             "The signature does not verify against a trusted publisher key: the file was altered after signing, or it is signed by another key."
@@ -389,13 +393,13 @@ fn package_hint(error: &tiger_pkg::PkgError) -> &'static str {
 
 /// Checks a package with the installer's own code, without installing it.
 pub fn app_validate(opts: &crate::Options) -> Result<()> {
-    let path = opts.native_path.clone().ok_or("app-validate needs --path <package.tapp>")?;
+    let path = opts.native_path.clone().ok_or("app-validate needs --path <package.sapp>")?;
     if path.is_dir() {
-        return err(format!("{} is a folder; pass a .tapp file (build one with `cargo xtask app-package --path {0}`)", path.display()));
+        return err(format!("{} is a folder; pass a .sapp file (build one with `cargo xtask app-package --path {0}`)", path.display()));
     }
     let bytes = std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     println!("package: {} ({} KiB)", path.display(), bytes.len().div_ceil(1024));
-    let package = match tiger_pkg::parse(&bytes, ABI) {
+    let package = match stoat_pkg::parse(&bytes, ABI) {
         Ok(package) => package,
         Err(error) => {
             println!("INVALID: {error}");
@@ -412,21 +416,21 @@ pub fn app_validate(opts: &crate::Options) -> Result<()> {
     println!("capabilities: {}", if m.capabilities.is_empty() { "none".to_string() } else { m.capabilities.join(", ") });
     println!("depends:     {}", if m.depends.is_empty() { "nothing".to_string() } else { m.depends.join(", ") });
     match package.signature {
-        Some(_) => println!("signature:   ECDSA P-256 signature over the package body ({})", &tiger_pkg::hex(&package.body_digest)[..16]),
+        Some(_) => println!("signature:   ECDSA P-256 signature over the package body ({})", &stoat_pkg::hex(&package.body_digest)[..16]),
         None => println!("signature:   none (unsigned)"),
     }
     println!("files:       {} ({} KiB installed)", package.files.len(), package.total_bytes().div_ceil(1024));
     for file in &package.files {
-        println!("  {:<28} {:>8} bytes  sha256 {}", file.path, file.data.len(), &tiger_pkg::hex(&file.sha256)[..12]);
+        println!("  {:<28} {:>8} bytes  sha256 {}", file.path, file.data.len(), &stoat_pkg::hex(&file.sha256)[..12]);
     }
-    let icon = package.files.iter().find(|f| f.path == tiger_pkg::icon::ICON_FILE);
+    let icon = package.files.iter().find(|f| f.path == stoat_pkg::icon::ICON_FILE);
     println!("icon:        {}", if icon.is_some() { "present and valid" } else { "none (the launcher shows a generic icon)" });
-    println!("sha256:      {}", tiger_pkg::hex(&package.digest));
+    println!("sha256:      {}", stoat_pkg::hex(&package.digest));
     if let Some(trust_path) = &opts.trust_file {
         let text = std::fs::read_to_string(trust_path).map_err(|e| format!("cannot read {}: {e}", trust_path.display()))?;
-        let trust = tiger_pkg::TrustedPublishers::parse(&text).map_err(|e| format!("{}: {e}", trust_path.display()))?;
+        let trust = stoat_pkg::TrustedPublishers::parse(&text).map_err(|e| format!("{}: {e}", trust_path.display()))?;
         match package.publisher(&trust) {
-            Ok(publisher) => println!("trusted:     yes, signed by {} ({})", publisher.name, &tiger_pkg::hex(&publisher.key)[..16]),
+            Ok(publisher) => println!("trusted:     yes, signed by {} ({})", publisher.name, &stoat_pkg::hex(&publisher.key)[..16]),
             Err(error) => {
                 println!("trusted:     NO: {error}");
                 return err("the package is not signed by a trusted publisher");

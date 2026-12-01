@@ -2,16 +2,16 @@
  * deterministic content larger than the pipe and block sizes involved and
  * flushes it to the disk; "verify" (run after the machine was restarted on the
  * same disk) reads it back and compares every byte. */
-// tiger-stack: 96
+// stoat-stack: 96
 #include "check.h"
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define DIR_PATH "/home/tiger/ctest"
+#define DIR_PATH "/home/stoat/ctest"
 #define FILE_PATH DIR_PATH "/persist.dat"
 #define SIZE 300000UL
-#define HEADER "TIGEROS-PERSIST-1\n"
+#define HEADER "STOATOS-PERSIST-1\n"
 
 static unsigned char content(unsigned long position)
 {

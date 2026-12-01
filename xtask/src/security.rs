@@ -1,8 +1,8 @@
-//! `cargo xtask security`: the first genuine third-party TigerOS Security tool.
+//! `cargo xtask security`: the first genuine third-party StoatOS Security tool.
 //!
 //! Builds the **unmodified Fourmilab ENT sources** (`userland/ports/ent`) with the
-//! TigerOS C toolchain, links a static TigerOS ELF, packages and signs it as a
-//! `.tapp`, and then proves the real binary runs in a guest: install from the
+//! StoatOS C toolchain, links a static StoatOS ELF, packages and signs it as a
+//! `.sapp`, and then proves the real binary runs in a guest: install from the
 //! package, run it on a known file, power off, boot the installed system again,
 //! run the same installed file without reinstalling, and uninstall it.
 //!
@@ -24,17 +24,17 @@ const NAME: &str = "ENT";
 const VERSION: &str = "1.0.0";
 const PACKAGES: &str = "/usr/share/packages";
 const SAMPLE: &str = "/usr/share/security/sample.bin";
-const INSTALLED: &str = "/home/tiger/Applications/ent/bin/ent";
+const INSTALLED: &str = "/home/stoat/Applications/ent/bin/ent";
 
 fn source_dir() -> PathBuf {
     util::repo_root().join("userland/ports/ent")
 }
 
 fn abi() -> (u32, u32) {
-    (tiger_protocol::abi::ABI_MAJOR, tiger_protocol::abi::ABI_MINOR)
+    (stoat_protocol::abi::ABI_MAJOR, stoat_protocol::abi::ABI_MINOR)
 }
 
-/// The four upstream translation units, compiled and linked for TigerOS.
+/// The four upstream translation units, compiled and linked for StoatOS.
 pub fn build_elf() -> Result<PathBuf> {
     let toolchain = crate::cbuild::Toolchain::find()?;
     let libc = crate::cbuild::build_libc(&toolchain)?;
@@ -101,13 +101,13 @@ pub fn package(key: Option<&Path>) -> Result<PathBuf> {
     }
     let elf = build_elf()?;
     let source = source_dir();
-    let manifest = tiger_pkg::Manifest {
+    let manifest = stoat_pkg::Manifest {
         id: ID.to_string(),
         name: "ENT - entropy analysis".to_string(),
-        version: tiger_pkg::Version::parse(VERSION).ok_or("invalid package version")?,
+        version: stoat_pkg::Version::parse(VERSION).ok_or("invalid package version")?,
         description: "Entropy, chi-square, arithmetic mean, Monte Carlo pi and serial correlation of a file (Fourmilab ENT, public domain)"
             .to_string(),
-        publisher: "Fourmilab, ported to TigerOS".to_string(),
+        publisher: "Fourmilab, ported to StoatOS".to_string(),
         exec: "bin/ent".to_string(),
         min_abi: abi(),
         capabilities: Vec::new(),
@@ -120,22 +120,22 @@ pub fn package(key: Option<&Path>) -> Result<PathBuf> {
         ("share/ENT.html".to_string(), std::fs::read(source.join("ent.html"))?),
         ("share/PROVENANCE.md".to_string(), std::fs::read(source.join("README.md"))?),
     ];
-    let unsigned = tiger_pkg::build(&manifest, &files).map_err(|error| format!("cannot build the package: {error}"))?;
+    let unsigned = stoat_pkg::build(&manifest, &files).map_err(|error| format!("cannot build the package: {error}"))?;
     let signed = match key {
         Some(path) => crate::trust::sign_with(&unsigned, &crate::trust::load_key(path)?)?,
         // The validation key: only the images this harness builds trust it.
         None => crate::trust::sign(&unsigned)?,
     };
-    let parsed = tiger_pkg::parse(&signed, abi()).map_err(|error| format!("the package fails validation: {error}"))?;
+    let parsed = stoat_pkg::parse(&signed, abi()).map_err(|error| format!("the package fails validation: {error}"))?;
     let out = util::build_dir().join("security");
     std::fs::create_dir_all(&out)?;
-    let path = out.join(format!("{ID}-{VERSION}.tapp"));
+    let path = out.join(format!("{ID}-{VERSION}.sapp"));
     std::fs::write(&path, &signed)?;
     println!(
         "security tool: {NAME} {VERSION} ({category}) - ELF {} KiB, package {} KiB, id {ID}, exec bin/ent, no privileges, sha256 {}",
         std::fs::metadata(&elf)?.len() / 1024,
         signed.len() / 1024,
-        &tiger_pkg::hex(&parsed.digest)[..16]
+        &stoat_pkg::hex(&parsed.digest)[..16]
     );
     println!("package: {}", path.display());
     Ok(path)
@@ -176,7 +176,7 @@ fn run(package: PathBuf, release: bool, tcg: bool, memory_mib: u32) -> Result<()
     let file = package.file_name().ok_or("bad package path")?.to_string_lossy().into_owned();
     let resources =
         vec![(format!("{PACKAGES}/{file}"), std::fs::read(&package)?), (SAMPLE.to_string(), sample()), crate::trust::resource()];
-    let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("tigeros-security.img"), &resources)?;
+    let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("stoatos-security.img"), &resources)?;
     let evidence = util::build_dir().join("validation").join("security");
     let _ = std::fs::remove_dir_all(&evidence);
     std::fs::create_dir_all(evidence.join("screenshots"))?;
@@ -224,9 +224,9 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
     type_command(
         &mut d,
         terminal,
-        &format!("install {PACKAGES}/ent-1.0.0.tapp"),
+        &format!("install {PACKAGES}/ent-1.0.0.sapp"),
         "the ENT package installs from a trusted signature",
-        "signed by TigerOS Test Publisher",
+        "signed by StoatOS Test Publisher",
     )?;
     type_command(&mut d, terminal, "apps", "the security tool is registered", "apps: 1 installed, 0 incomplete")?;
     type_command(

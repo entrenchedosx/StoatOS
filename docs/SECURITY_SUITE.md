@@ -1,8 +1,8 @@
 # The security tool collection
 
-TigerOS ships two security tools in the Security edition (ENT and YARA) and the
+StoatOS ships two security tools in the Security edition (ENT and YARA) and the
 package repository carries a wider, installable set. `cargo xtask secsuite`
-builds ten genuine upstream tools, signs each as its own `.tapp`, generates the
+builds ten genuine upstream tools, signs each as its own `.sapp`, generates the
 signed repository index for the set, and proves all of it in a guest.
 
 ```text
@@ -43,7 +43,7 @@ its release is a ZIP with no stable checksum and one C file inside, so
 `userland/ports/xorsearch/` keeps that file and its rule set byte for byte, with
 their SHA-256 values in its README. The EXIF fixture used to exercise `jhead` is
 `xtask/fixtures/security/exif.jpg`, a 2x2 JPEG generated with Pillow and given a
-controlled IFD0 (Make `TigerOS`, Model `ForensicCam`, DateTime `2024:01:02
+controlled IFD0 (Make `StoatOS`, Model `ForensicCam`, DateTime `2024:01:02
 03:04:05`); it contains no camera or network data.
 
 foremost is pinned to commit `9b2ccf2…` rather than the moving `master` branch,
@@ -51,7 +51,7 @@ so its archive checksum keeps its meaning.
 
 ## Build-time adaptations
 
-No source file in the archive is edited for TigerOS except one redundant
+No source file in the archive is edited for StoatOS except one redundant
 declaration:
 
 * `foremost` declares `extern int errno;` in `api.c`. This C library's errno is
@@ -66,7 +66,7 @@ declaration:
   declares `main` with C linkage first. The source line is untouched; without
   that declaration the startup code's call to `main` would not resolve.
 * `ssdeep` and `pngcheck` include POSIX headers only under platform switches their
-  build systems set. The TigerOS build force-includes `<dirent.h>` (ssdeep) and
+  build systems set. The StoatOS build force-includes `<dirent.h>` (ssdeep) and
   `<unistd.h>` (pngcheck, XORSearch) and passes `VERSION` as a definition.
 * `foremost` is compiled with `-fcommon`: a header defines its globals, which is
   the pre-C99 convention upstream uses.
@@ -128,7 +128,7 @@ storage, and the loader requires every LOAD segment to be page aligned.
 ```text
 install help                     # the ten names, marked ready
 install ssdeep
-run /home/tiger/Applications/ssdeep/bin/ssdeep /usr/share/security/sample.bin
+run /home/stoat/Applications/ssdeep/bin/ssdeep /usr/share/security/sample.bin
 ssdeep -V                        # 2.13
 install rhash
 rhash --brief --skip-ok -c /usr/share/security/hashme.sha256   # Everything OK
@@ -136,5 +136,5 @@ pkg verify
 ```
 
 `install help` is the authoritative list of what this system can install right
-now: the signed index merged with the `.tapp` files staged in the image. A name
+now: the signed index merged with the `.sapp` files staged in the image. A name
 that is not in that list is not installable, whatever a mirror claims.

@@ -2,7 +2,7 @@
  * pointer validation (a system call given an inaccessible page fails with EFAULT)
  * and by running code from a page that was written first. Faults taken by the
  * program itself are tested separately (crash.c "guard", "readonly"). */
-// tiger-stack: 96
+// stoat-stack: 96
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>

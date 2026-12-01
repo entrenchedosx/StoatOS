@@ -5,7 +5,7 @@
  * arriving after the parent's line is the proof that exec completed after the
  * parent was gone.
  */
-// tiger-stack: 96
+// stoat-stack: 96
 #include <stdio.h>
 #include <unistd.h>
 

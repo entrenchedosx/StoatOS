@@ -1,5 +1,5 @@
 /* AF_UNIX local socket acceptance test. */
-// tiger-stack: 96
+// stoat-stack: 96
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -36,7 +36,7 @@ static void check_pair(void)
 static void check_named(void)
 {
     struct sockaddr_un address = {.sun_family = AF_UNIX};
-    strcpy(address.sun_path, "/tmp/tiger-unix-test");
+    strcpy(address.sun_path, "/tmp/stoat-unix-test");
     unlink(address.sun_path);
     int listener = socket(AF_UNIX, SOCK_STREAM, 0);
     CHECK(listener > 0);

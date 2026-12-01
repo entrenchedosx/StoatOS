@@ -1,6 +1,6 @@
 //! Virtual memory: the kernel's own page tables.
 //!
-//! At boot TigerOS replaces Limine's page tables with its own:
+//! At boot StoatOS replaces Limine's page tables with its own:
 //!
 //! * the **direct map** (HHDM) of RAM and boot-provided regions uses 2 MiB
 //!   pages where alignment allows, mapped read/write and never executable;

@@ -1,6 +1,6 @@
 # Boot memory at 128 MiB
 
-TigerOS must boot with 128 MiB of RAM. Until 2.3.1 the debug test image stopped there **inside the bootloader**:
+StoatOS must boot with 128 MiB of RAM. Until 2.3.1 the debug test image stopped there **inside the bootloader**:
 the serial log showed only `BdsDxe: starting Boot0001` and the kernel never printed a line.
 
 ## What was observed (all with QEMU, TCG, UEFI/OVMF, Limine 12.9.6)
@@ -65,14 +65,14 @@ the follow-up.
 ## Phase 38 measurement (21 November 2026)
 
 The product initramfs is **2686 KiB** (kernel 12957 KiB, boot ELF 3270 KiB,
-boot payload 5957 KiB). Tiger Code is a signed package installed under
-`/home/tiger/Applications/tigercode`, not a product initramfs file:
+boot payload 5957 KiB). Stoat Code is a signed package installed under
+`/home/stoat/Applications/stoatcode`, not a product initramfs file:
 adding its 289 KiB executable to the product image pushed the budget image over
 the measured 128 MiB Limine allocation and `cargo xtask bootlimit --tcg` failed
 4/7. With the editor packaged, `bootlimit` is 7/7 again: the 2768 KiB budget
 boots at 128 MiB, a 7600 KiB image stops in Limine, the same image boots at
-512 MiB, and the damaged-member image still reaches the desktop. The TigerForge
-validation image carries the TigerDev and Tiger Code `.tapp` files and runs at
+512 MiB, and the damaged-member image still reaches the desktop. The StoatForge
+validation image carries the StoatDev and Stoat Code `.sapp` files and runs at
 512 MiB; it is not a product configuration.
 
 ## Phase 25 measurement (19 November 2026)
@@ -93,7 +93,7 @@ Large fixtures are unchanged in policy: the C-test image is **3717 KiB** and the
 look like a DNS failure. The 128 MiB product constraint is verified by `bootlimit`, not by
 the network fixture.
 
-## TigerRender II measurement (21 November 2026)
+## StoatRender II measurement (21 November 2026)
 
 At the failure the debug boot ELF was **3266 KiB**, and the old 2800 KiB module
 budget's padded image placed a **6065 KiB** payload, beyond the 6050 KiB payload
@@ -113,7 +113,7 @@ large-fixture path rather than claiming the product module budget fits it.
 ## Fix
 
 Programs in the initramfs are stored **zlib-compressed** (`/bin/x.elf.z`, any `.elf` of 8 KiB or more). The kernel
-(`tiger-vfs::tar::unpack_with`, `miniz_oxide`) inflates each member into the RAM filesystem as it unpacks the archive, so
+(`stoat-vfs::tar::unpack_with`, `miniz_oxide`) inflates each member into the RAM filesystem as it unpacks the archive, so
 only one program is ever decompressed at a time and the files in `/bin` are byte-identical to before. Nothing was removed
 from any image.
 
@@ -153,8 +153,8 @@ is tracked as **BLOCKED** in `docs/FIREFOX_REQUIREMENTS.md` (BOOT-001). Do not r
 
 ## Audit of the decompression path (2.3.2)
 
-`tiger-vfs::tar::inflate_zlib` / `unpack_with` (called by `kernel/src/fs.rs`) were reviewed and hardened. The kernel no
-longer calls `miniz_oxide` itself; the decoder lives in `tiger-vfs`, where it is unit-tested on the host.
+`stoat-vfs::tar::inflate_zlib` / `unpack_with` (called by `kernel/src/fs.rs`) were reviewed and hardened. The kernel no
+longer calls `miniz_oxide` itself; the decoder lives in `stoat-vfs`, where it is unit-tested on the host.
 
 | Question | Answer |
 | --- | --- |
@@ -204,7 +204,7 @@ longer calls `miniz_oxide` itself; the decoder lives in `tiger-vfs`, where it is
   The 9285/9345 measurement predates the kernel growth. It was left at 9216: lowering it would need a
   fresh 128 MiB boundary measurement, and the current value cannot admit a non-booting image.
 
-## Phase 46 (TigerBrowser Turbo): 2704 KiB budget, no headroom
+## Phase 46 (StoatBrowser Turbo): 2704 KiB budget, no headroom
 
 Phase 46 re-measured the boundary because the browser and loader changes grew
 both the boot ELF and the initramfs. The final build is a 3302 KiB boot ELF and
@@ -220,7 +220,7 @@ product image reaches the desktop.
 
 A routine rebuild moved the packed module from 2703.5 to 2706.5 KiB without a
 source change to the Ring 3 terminal: relinking its shared crates produced a
-3.3 KiB larger compressed `bin/tiger-terminal.elf.z` (278,720 -> 282,086
+3.3 KiB larger compressed `bin/stoat-terminal.elf.z` (278,720 -> 282,086
 bytes), and every other member was byte-identical. The image build refused it
 against the 2704 KiB Phase 46 budget, before QEMU started.
 
@@ -242,7 +242,7 @@ There is now **zero headroom** in the module budget. Any further initramfs
 growth must be paid for by shrinking the kernel or an application; raising this
 constant would admit an image that does not boot at 128 MiB. The unused
 in-kernel browser is compiled only with the `legacy-desktop` feature; the
-product desktop always launches the Ring 3 `tiger-browser`, so that engine is no
+product desktop always launches the Ring 3 `stoat-browser`, so that engine is no
 longer duplicated in the product kernel.
 
 The Phase 22 note about device-dependent NIC/disk fixture margins still applies:
@@ -251,7 +251,7 @@ fixture with different devices can be tighter than the budget test.
 
 ## Phase 48: 2720 KiB budget after browser PNG decoding
 
-Bounded PNG image loading in the Ring 3 `tiger-browser` (fetch, decode, scaled
+Bounded PNG image loading in the Ring 3 `stoat-browser` (fetch, decode, scaled
 paint and intrinsic sizing) grew the packed product module from 2706.5 to
 2720 KiB. The image build refused it before QEMU started.
 
@@ -271,7 +271,7 @@ same measurement or a matching shrink.
 ## Phase 49: 2762 KiB budget and fat-LTO kernel after modern CSS
 
 Modern CSS layout and paint grew the packed product module from 2720 to
-2762 KiB (`tiger-browser.elf` 1000 → 1042 KiB packed). The unchanged
+2762 KiB (`stoat-browser.elf` 1000 → 1042 KiB packed). The unchanged
 development kernel boot ELF was 3302 KiB, and the resulting 6064 KiB payload no
 longer booted at 128 MiB: `cargo xtask bootlimit --tcg` at a 2762 KiB budget
 stopped in Limine's high-memory allocator on both the padded 2761 KiB module
@@ -295,7 +295,7 @@ measured shrink or another measured memory-layout improvement.
 ## Phase 50: 2765 KiB budget after CSS custom properties
 
 CSS custom-property storage and `var()` resolution grew the packed product
-module from 2762 to **2765 KiB** (`tiger-browser.elf` 1045 KiB packed). The
+module from 2762 to **2765 KiB** (`stoat-browser.elf` 1045 KiB packed). The
 development boot ELF stayed at **3069 KiB**, so the payload is **5834 KiB**.
 The image builder refused the default 2762 KiB budget before QEMU started; the
 limit was re-measured rather than assumed.
@@ -338,7 +338,7 @@ same measurement or a matching shrink.
 ## Phase 52: ZIP archives in Files; 2856 KiB budget remains
 
 The archive reader/writer, extraction and Archive window are linked only into
-the unprivileged `tiger-files` program. The product initramfs is **2840 KiB**
+the unprivileged `stoat-files` program. The product initramfs is **2840 KiB**
 (boot payload **5998 KiB**) and still fits the existing **2856 KiB**
 `MODULE_BUDGET_KIB`, so this pass did not need another budget increase. The UX
 image, which also carries the archive fixtures, packs to **2844 KiB**.
@@ -361,7 +361,7 @@ same boot-limit measurement or a matching shrink.
 ## Phase 53: Files tabs and mount sidebar; the 2856 KiB budget is now exact
 
 The tab strip, closed-tab snapshots and `/sys/mounts` sidebar are linked only
-into the unprivileged `tiger-files` program. The product initramfs grew from
+into the unprivileged `stoat-files` program. The product initramfs grew from
 2840 KiB to **2856 KiB** (boot payload **6014 KiB**), exactly the existing
 `MODULE_BUDGET_KIB`. The UX image, which also carries the archive fixtures, packs
 to **2854 KiB**. There is no remaining headroom: the next Files/app growth needs
@@ -375,7 +375,7 @@ names the skipped member.
 
 ## Phase 54: Image Viewer; 2754 KiB product / 2788 KiB UX after probe separation
 
-The unprivileged `tiger-image` ELF and the shared PNG/BMP decoder add real
+The unprivileged `stoat-image` ELF and the shared PNG/BMP decoder add real
 functionality, not a placeholder. The product and everyday-UX images now carry
 only the test probes those images actually launch: the six boot self-test
 programs plus the five hostile-ELF probes that `syscall-test` spawns, and for
@@ -399,17 +399,17 @@ fails in Limine's high-memory allocator at 128 MiB and boots at 512 MiB, the
 product image reaches the desktop and names the skipped member. The product
 image keeps its boot self-test inputs, so `userspace: verified` still runs.
 
-## Phase 55: TigerSheet; product 2809 KiB / UX 2844 KiB
+## Phase 55: StoatSheet; product 2809 KiB / UX 2844 KiB
 
-TigerSheet is a 200x26 spreadsheet with a bounded formula evaluator, CSV
+StoatSheet is a 200x26 spreadsheet with a bounded formula evaluator, CSV
 reader/writer, picker integration and a real desktop window. Its first
-implementation was a separate `tiger-sheet` ELF: 316 KiB of code and 151 KiB
+implementation was a separate `stoat-sheet` ELF: 316 KiB of code and 151 KiB
 packed, which put the product image at 2906 KiB and required either dropping an
 existing application or exceeding the **2856 KiB** boot budget. The final
 implementation instead adds the Sheet mode to the already-present Notes ELF and
 dispatches on the `sheet:` launch argument. The Notes ELF grew from 352 KiB to
 448 KiB (packed growth **55 KiB**), no second copy of the widget/picker runtime
-is stored, and TigerSheet retains its own `SHEET = 13` identity and isolated
+is stored, and StoatSheet retains its own `SHEET = 13` identity and isolated
 Ring 3 process. This is one unprivileged executable serving two application
 windows, not a privileged kernel screen.
 
@@ -426,14 +426,14 @@ probe was removed to make room.
 
 ## Phase 56: PDF Reader and baseline JPEG; product 2795 KiB / UX 2838 KiB
 
-PDF Reader is another mode of the same `tiger-image` ELF, selected by the
+PDF Reader is another mode of the same `stoat-image` ELF, selected by the
 `pdf:` launch argument. The first build with the full PDF parser, baseline JPEG
-decoder and the bundled 11–40 px face candidates packed `tiger-image` to **216 KiB** and
+decoder and the bundled 11–40 px face candidates packed `stoat-image` to **216 KiB** and
 the product initramfs to **2928 KiB**, 72 KiB over the **2856 KiB** budget. The
 fix was image composition and compiler/linker size work, not dropping a product
 application or a boot self-test:
 
-* one runtime copy: PDF shares `tiger-image`, the shared UI/fonts and the JPEG
+* one runtime copy: PDF shares `stoat-image`, the shared UI/fonts and the JPEG
 decoder; there is no second PDF ELF;
 * `opt-level = "z"` and `overflow-checks = false` for the shared application
   crate in the development profile (the release profile already disables
@@ -450,7 +450,7 @@ The intermediate measurement with one text face was product **2755 KiB**; that
 showed the size levers worked, after which the full face set was restored. The
 final measured tree is:
 
-* `bin/tiger-image.elf.z` **206,881 bytes** packed;
+* `bin/stoat-image.elf.z` **206,881 bytes** packed;
 * product initramfs **2795 KiB**, boot payload **5939 KiB**;
 * UX image **2838 KiB**, boot payload **5982 KiB**;
 * `MODULE_BUDGET_KIB` remains **2856 KiB**; product headroom **60 KiB**, UX
@@ -468,7 +468,7 @@ file.
 `install help`, `install NAME`, `search`, `info`, `list --available/--updates` and
 `pkg verify|history|clean` resolve packages from a signed repository index and
 from the packages already staged in the image. The parser, signature check,
-version selection and dependency order are in `tiger-pkg::repository`; the
+version selection and dependency order are in `stoat-pkg::repository`; the
 Terminal only reads the catalogue, so no application or runtime joined the boot
 image.
 

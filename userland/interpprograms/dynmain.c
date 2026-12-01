@@ -1,11 +1,11 @@
 /*
  * Dynamically linked acceptance program: ET_DYN with
- * PT_INTERP=/lib/ld-tigeros.so and DT_NEEDED=libnative.so. The kernel loads it
+ * PT_INTERP=/lib/ld-stoatos.so and DT_NEEDED=libnative.so. The kernel loads it
  * and the interpreter; the interpreter loads the library, relocates both and
  * transfers control here. `--fd` additionally checks that exec kept descriptor
  * 3 and closed the close-on-exec descriptor 4.
  */
-// tiger-link: libnative.so
+// stoat-link: libnative.so
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>

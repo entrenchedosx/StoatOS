@@ -1,6 +1,6 @@
 /* Descriptor edge cases: invalid handles, closing twice, number reuse, limits,
  * permissions, access modes, pipes and their end-of-file and broken-pipe rules. */
-// tiger-stack: 96
+// stoat-stack: 96
 #include "check.h"
 #include <fcntl.h>
 #include <errno.h>
@@ -76,7 +76,7 @@ static void access_modes_and_permissions(void)
     CHECK_FAILS(truncate("/etc/motd", 0), EACCES);
 
     CHECK_FAILS(open("/no/such/file", O_RDONLY), ENOENT);
-    CHECK_FAILS(open("/home/tiger/no-parent/new", O_WRONLY | O_CREAT), ENOENT);
+    CHECK_FAILS(open("/home/stoat/no-parent/new", O_WRONLY | O_CREAT), ENOENT);
     CHECK_FAILS(open("", O_RDONLY), EINVAL);
     CHECK_FAILS(open("/etc/motd", 0x40000000), EINVAL); /* unknown flag */
     CHECK_FAILS(open("/etc/motd", 3), EINVAL);          /* invalid access mode */

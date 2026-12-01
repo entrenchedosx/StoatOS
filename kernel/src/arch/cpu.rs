@@ -9,11 +9,11 @@ use crate::sync::Once;
 /// IA32_PAT: page attribute table.
 const MSR_PAT: u32 = 0x277;
 
-/// PAT layout used by TigerOS (identical to what Limine programs):
+/// PAT layout used by StoatOS (identical to what Limine programs):
 /// PA0=WB PA1=WT PA2=UC- PA3=UC PA4=WP PA5=WC PA6=UC- PA7=UC.
 const PAT_LAYOUT: u64 = 0x0007_0105_0007_0406;
 
-/// CPU feature bits TigerOS cares about.
+/// CPU feature bits StoatOS cares about.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Features {
     pub tsc: bool,

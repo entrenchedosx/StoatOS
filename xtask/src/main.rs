@@ -1,4 +1,4 @@
-//! TigerOS build automation: `cargo xtask <command>`.
+//! StoatOS build automation: `cargo xtask <command>`.
 //!
 //! Works on Windows, Linux and macOS hosts with Rust, QEMU and curl installed.
 //! See `cargo xtask help` for the commands.
@@ -62,9 +62,9 @@ mod stress;
 mod tcc;
 mod textnotes;
 mod textsuite;
-mod tigerdev;
-mod tigerforge;
-mod tigerwin;
+mod stoatdev;
+mod stoatforge;
+mod stoatwin;
 mod toolchain_build;
 mod trust;
 mod typography;
@@ -79,12 +79,12 @@ use std::process::Command;
 
 use util::{Result, err};
 
-const KERNEL_PACKAGE: &str = "tiger-kernel";
+const KERNEL_PACKAGE: &str = "stoat-kernel";
 const KERNEL_TARGET: &str = "x86_64-unknown-none";
 const ESP_SIZE_MIB: usize = 64;
 
 const HELP: &str = "\
-TigerOS build tool
+StoatOS build tool
 
 USAGE:
     cargo xtask <COMMAND> [OPTIONS]
@@ -96,24 +96,24 @@ COMMANDS:
     users       Build standalone Rust userspace ELF applications
     fetch-libcxx  Fetch the pinned LLVM libc++ sources (about 50 MiB) used for C++ programs
     cbuild      Build the C library and C programs with clang and lld
-    elf-inspect Report how TigerOS would load an ELF (--path file): type, needed libraries, relocations, TLS, refusals
+    elf-inspect Report how StoatOS would load an ELF (--path file): type, needed libraries, relocations, TLS, refusals
     cports      Fetch (pinned SHA-256), build and link the ported third-party C programs
     ctest       Boot QEMU twice and run the C programs and ports natively in the guest
-    devflow     Boot QEMU twice and compile, link and run C inside TigerOS with the native TinyCC SDK (--mem, default 512)
+    devflow     Boot QEMU twice and compile, link and run C inside StoatOS with the native TinyCC SDK (--mem, default 512)
     debugflow   Boot QEMU and run the native tracing/breakpoint/step/fault acceptance (--mem, default 512)
     firefox-foundation  Boot QEMU and run the kernel/browser-foundation guest suite (--mem, default 1024)
     firefox-runtime  Boot QEMU and run the phase 2 native runtime suite: dynamic linking, libc, libm (--mem, default 1024)
-    rust-native Boot the native target_os=tigeros Rust std acceptance program (--mem, default 1024)
+    rust-native Boot the native target_os=stoatos Rust std acceptance program (--mem, default 1024)
     js          Boot QEMU with the linked SpiderMonkey shell and run the native JavaScript acceptance script (--mem, default 1024)
     mozilla-native  Compile genuine native Mozilla jsrust, relink SpiderMonkey, and run the JS/WebAssembly guest suite (--tcg, --mem, default 1024)
     xpcom-string  Compile the genuine Mozilla XPCOM string layer and Rust nsstring bridge, then run its guest suite (--tcg, --mem, default 512)
     xpcom-core  Compile Mozilla nsISupports/nsCOMPtr/RefPtr and run the XPCOM object-lifetime and cross-thread refcount suite (--tcg, --mem, default 512)
-    firefox-target  Host acceptance for the patched x86_64-unknown-tigeros toolchain and Mozilla target rules
+    firefox-target  Host acceptance for the patched x86_64-unknown-stoatos toolchain and Mozilla target rules
     hardware    Boot ACPI/PCI discovery on q35 and pc QEMU models with multiple CPU counts (--tcg, --mem)
     smp         Focused SMP gate: single-CPU fallback plus 2-, 4- and 8-vCPU AP startup/IPI runs (--tcg, --mem)
     security    Host tests, C pointer/signal/containment tests and the SMP matrix in one gate (--tcg, --mem)
     adversarial Host tests, deterministic hostile-input fuzzing and the guest sandbox/stress suite (--tcg, --mem)
-    toolchain-build Build the pinned, patched LLVM/Clang x86_64-unknown-tigeros toolchain
+    toolchain-build Build the pinned, patched LLVM/Clang x86_64-unknown-stoatos toolchain
     nspr        Fetch, compile and guest-test genuine Mozilla NSPR 4.35 (--run)
     nss         Build Mozilla NSS 3.28.6 freebl/util and run guest KATs (--build-only)
     pkcs11      Build authentic NSS softoken and run a guest PKCS#11 session (--build-only)
@@ -127,36 +127,37 @@ COMMANDS:
     perf        Measure boot, launch, install, Alt+Tab and frame times in QEMU (guest or host clock, labelled)
     glassmulti  Measure one, two, four and eight overlapping glass windows in the real desktop
     glasslab    Show the App-Library comparison scene, capture dark/light and overlapping windows
-    install-test Install TigerOS to a fresh disposable SATA disk, reboot it and verify persistence
+    install-test Install StoatOS to a fresh disposable SATA disk, reboot it and verify persistence
+    migration-test Boot a built image twice with a disposable legacy home disk (--existing-image, --tcg)
     glasscheck  Compare cached and uncached complete frames after real glass invalidation
                 (--fault glass-cache deliberately skips icon invalidation to prove detection)
     lint        Format check plus Clippy on the supported targets (host crates, kernel, userspace)
     dnstest     Deterministic local DNS fixture: answers, NXDOMAIN, delays, drops, retries, malformed replies
-    bootstress  Repeated cold boots (TIGEROS_BOOTS, default 10) with the self-test outcome classified
+    bootstress  Repeated cold boots (STOATOS_BOOTS, default 10) with the self-test outcome classified
     dnd         Cross-window drag and drop between two non-overlapping Files windows, paced and flick rounds
     bootlimit   Show the 128 MiB boot-memory limit: oversized initramfs fails in Limine, budget-sized boots
     diskfull    Install on a nearly full disposable 8 MiB disk: refused upgrades, intact old version, reboot
     sdk         External SDK apps scenario: file viewer (picker), multi-window, persistent prefs, reboot
-    new-app     Generate a standalone app project (--name hello-tiger [--path dir] [--template counter|viewer|multiwindow|prefs])
-    app-build   Compile an app project for TigerOS (--path dir)
-    app-package Build an app project, sign and write its .tapp (--path dir --key key)
-    app-validate Check a .tapp package without installing it (--path file.tapp [--trust file])
+    new-app     Generate a standalone app project (--name hello-stoat [--path dir] [--template counter|viewer|multiwindow|prefs])
+    app-build   Compile an app project for StoatOS (--path dir)
+    app-package Build an app project, sign and write its .sapp (--path dir --key key)
+    app-validate Check a .sapp package without installing it (--path file.sapp [--trust file])
     app-trust   Write the trusted-publisher list image builds install (--key key [--path out])
-    pkgflow     Install two packages from the repository through the Apps window with real input (--tcg; set TIGER_PACKAGES_URL to test a local copy)
-    app-sign    Sign a .tapp with a publisher key (--path in.tapp --key key [--out out.tapp])
-    pkg-index   Generate the signed repository index from .tapp files (--path dir [--key key] [--out file])
-    get         List the packages in github.com/entrenchedosx/tiger-packages (no arguments), or download and verify some (get <name>...)
+    pkgflow     Install two packages from the repository through the Apps window with real input (--tcg; set STOAT_PACKAGES_URL to test a local copy)
+    app-sign    Sign a .sapp with a publisher key (--path in.sapp --key key [--out out.sapp])
+    pkg-index   Generate the signed repository index from .sapp files (--path dir [--key key] [--out file])
+    get         List the packages in github.com/entrenchedosx/StoatPackages (no arguments), or download and verify some (get <name>...)
     ent         Build, sign, install and run the ENT security tool (--tcg [--mem 512] [--key key])
     yara        Build, sign, install and run upstream YARA 4.5.4 (--tcg [--mem 512] [--key key])
     secsuite    Build, sign and verify the security tool collection: ssdeep, foremost, pngcheck, argon2, XORSearch (--tcg [--mem 512] [--key key])
-    security-edition  Install TigerOS Security with the graphical installer, reboot it and verify its tools
-    app-run     Package an app, boot TigerOS, install and launch it (--path dir --tcg)
-    tigerdev    Build the signed TigerDev C toolchain packages
-    tigerforge  In-OS development acceptance: install, edit, build, run, reboot (--tcg)
-    tigerwin    Execute genuine MinGW x64 PE32+ console fixtures through TigerWin (--tcg)
+    security-edition  Install StoatOS Security with the graphical installer, reboot it and verify its tools
+    app-run     Package an app, boot StoatOS, install and launch it (--path dir --tcg)
+    stoatdev    Build the signed StoatDev C toolchain packages
+    stoatforge  In-OS development acceptance: install, edit, build, run, reboot (--tcg)
+    stoatwin    Execute genuine MinGW x64 PE32+ console fixtures through StoatWin (--tcg)
     native      Build a standalone external app and optionally boot it
-    tigermc     Build and install the native TigerMC component; --run validates it
-    image       Build the bootable disk image (build/tigeros-<profile>.img)
+    stoatmc     Build and install the native StoatMC component; --run validates it
+    image       Build the bootable disk image (build/stoatos-<profile>.img)
     data-image  Create the writable data disk if it does not already exist
     run         Build the image and boot it in QEMU (--package <name|file> adds a package to install in the Apps window)
     smoke       Boot headless in QEMU, drive keyboard/mouse over QMP and verify
@@ -165,8 +166,8 @@ COMMANDS:
     interactions  Drive desktop and Files menus, selection, drag/drop and window controls
     typography  Boot the desktop, shape Unicode with real FreeType/HarfBuzz and capture it (--tcg, --mem, default 1024)
     notes-text  Draw Notes through FreeType/HarfBuzz and capture the real editor (--tcg, --mem, default 1024)
-    text-package  Build the installable .tapp of the shaped Notes with its fonts
-    notes-package Install the shaped-Notes .tapp in a guest, launch, edit, restart and uninstall (--tcg, --mem, default 1024)
+    text-package  Build the installable .sapp of the shaped Notes with its fonts
+    notes-package Install the shaped-Notes .sapp in a guest, launch, edit, restart and uninstall (--tcg, --mem, default 1024)
     app-sizes   Build the userspace executables and print their sizes (measure, do not enforce)
     text-suite  Run the shared text library's native bidi/fallback/cluster tests (--tcg, --mem, default 512)
     shots       Boot, open every application and capture screenshots (no assertions)
@@ -189,7 +190,7 @@ OPTIONS:
     --serial-stdio   Attach the guest serial console to this terminal (run)
     --data-image <path>  Use this writable disk (run); default build/data.img
     --data-mib <MiB>  Size of newly created data disks (default 128; never resizes existing)
-    --existing-image <path>  run/smoke/tigermc: use a previously built boot image
+    --existing-image <path>  run/smoke/stoatmc: use a previously built boot image
     --resolution <WxH>  Request a framebuffer mode (default 1280x800)
     --legacy         image/run: use kernel-hosted desktop compatibility apps
     --rel-pointer    run: use the relative PS/2 mouse (QEMU captures the host mouse on click)
@@ -206,8 +207,8 @@ OPTIONS:
 
 ENVIRONMENT:
     QEMU_SYSTEM_X86_64          path to qemu-system-x86_64
-    TIGEROS_OVMF_CODE/_VARS     UEFI firmware code and variable-store images
-    TIGEROS_RETAIN_GIB          prune: disposable-artifact budget in GiB (default 4)
+    STOATOS_OVMF_CODE/_VARS     UEFI firmware code and variable-store images
+    STOATOS_RETAIN_GIB          prune: disposable-artifact budget in GiB (default 4)
 ";
 
 #[derive(Default)]
@@ -276,7 +277,7 @@ fn real_main() -> Result<()> {
             "--key" => opts.package_key = Some(args.next().ok_or("--key needs a key file")?.into()),
             "--trust" => opts.trust_file = Some(args.next().ok_or("--trust needs a trusted-publishers file")?.into()),
             "--list" => {}
-            "--package" => opts.packages.push(args.next().ok_or("--package needs a package name or a .tapp file")?),
+            "--package" => opts.packages.push(args.next().ok_or("--package needs a package name or a .sapp file")?),
             "--out" => opts.native_out = Some(args.next().ok_or("--out needs a file path")?.into()),
             "--name" => opts.native_name = Some(args.next().ok_or("--name needs a value")?),
             "--template" => opts.native_template = Some(args.next().ok_or("--template needs counter, viewer, multiwindow or prefs")?),
@@ -316,7 +317,7 @@ fn real_main() -> Result<()> {
         "freetype" => cports::run_freetype(),
         "harfbuzz" => cports::run_harfbuzz(),
         "fontdemo" => cports::run_fontdemo(),
-        "tiger-text" => cports::run_tiger_text(),
+        "stoat-text" => cports::run_stoat_text(),
         "text-package" => textnotes::build_package(opts.release).map(|_| ()),
         "notes-package" => notespackage::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(1024)),
         "app-sizes" => app_sizes(opts.release),
@@ -333,6 +334,7 @@ fn real_main() -> Result<()> {
             data_mib: opts.data_mib.unwrap_or(128),
         }),
         "install-test" => installer::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(1024)),
+        "migration-test" => installer::migration_test(opts.existing_image.as_deref(), opts.tcg, opts.memory_mib.unwrap_or(512)),
         "typography" => typography::run(&typography::Options {
             release: opts.release,
             tcg: opts.tcg,
@@ -525,14 +527,14 @@ fn real_main() -> Result<()> {
         "secsuite" => secsuite::command(&opts),
         "security-edition" => edition::command(&opts),
         "app-run" => sdk::app_run(&opts),
-        "tigerdev" => tigerdev::package(opts.release),
-        "tigerforge" => tigerforge::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
-        "tigerwin" => tigerwin::run(&tigerwin::Options {
+        "stoatdev" => stoatdev::package(opts.release),
+        "stoatforge" => stoatforge::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
+        "stoatwin" => stoatwin::run(&stoatwin::Options {
             release: opts.release,
             tcg: opts.tcg,
             memory_mib: opts.memory_mib.unwrap_or(512),
         }),
-        "tigermc" => native::tigermc(&opts),
+        "stoatmc" => native::stoatmc(&opts),
         "data-image" => {
             let path = opts.data_image.unwrap_or_else(|| util::build_dir().join("data.img"));
             image::ensure_data_image_mib(&path, opts.data_mib.unwrap_or(128))?;
@@ -662,7 +664,7 @@ fn framebuffer_config(source: &str, resolution: Option<(u32, u32)>) -> Result<St
 /// `cargo clippy --workspace` is deliberately not among them. It compiles the freestanding
 /// kernel for the *host*, and the host-only `std` feature that `xtask` enables on `sha2` is
 /// unified into that build, which fails with "duplicate lang item `panic_impl`". The kernel
-/// built for its own target has no `std` (`cargo tree -p tiger-kernel --target
+/// built for its own target has no `std` (`cargo tree -p stoat-kernel --target
 /// x86_64-unknown-none -e features -i sha2`), so this is an unsupported invocation, not a
 /// kernel defect.
 fn lint() -> Result<()> {
@@ -670,12 +672,12 @@ fn lint() -> Result<()> {
     let steps: [(&str, Vec<&str>); 5] = [
         ("formatting", vec!["fmt", "--all", "--", "--check"]),
         ("host crates and xtask (default members)", vec!["clippy", "--all-targets", "--", "-D", "warnings"]),
-        ("kernel (x86_64-unknown-none)", vec!["clippy", "-p", "tiger-kernel", "--target", KERNEL_TARGET, "--", "-D", "warnings"]),
+        ("kernel (x86_64-unknown-none)", vec!["clippy", "-p", "stoat-kernel", "--target", KERNEL_TARGET, "--", "-D", "warnings"]),
         (
             "kernel with the legacy desktop (x86_64-unknown-none)",
-            vec!["clippy", "-p", "tiger-kernel", "--target", KERNEL_TARGET, "--features", "legacy-desktop", "--", "-D", "warnings"],
+            vec!["clippy", "-p", "stoat-kernel", "--target", KERNEL_TARGET, "--features", "legacy-desktop", "--", "-D", "warnings"],
         ),
-        ("userspace (x86_64-unknown-none)", vec!["clippy", "-p", "tiger-userspace", "--target", KERNEL_TARGET, "--", "-D", "warnings"]),
+        ("userspace (x86_64-unknown-none)", vec!["clippy", "-p", "stoat-userspace", "--target", KERNEL_TARGET, "--", "-D", "warnings"]),
     ];
     for (name, args) in steps {
         println!("lint: {name}");
@@ -692,7 +694,7 @@ fn doctor() -> Result<()> {
         Some(v) => println!("  [ok]      {name}: {v}"),
         None => println!("  [MISSING] {name}"),
     };
-    println!("TigerOS host environment");
+    println!("StoatOS host environment");
     report("cargo", Some(util::cargo().to_string_lossy().into_owned()));
     report("curl", util::which("curl").map(|p| p.display().to_string()));
     report("git", util::which("git").map(|p| p.display().to_string()));
@@ -800,13 +802,13 @@ pub fn build_image_with_resources(
     let efi = limine::bootx64_efi()?;
 
     let root = util::repo_root();
-    // Code is a signed package (`tigercode`), not part of the
+    // Code is a signed package (`stoatcode`), not part of the
     // product initramfs: its 298 KiB pushed the 128 MiB boot module budget over
     // the measured Limine allocation. It is installed into persistent `/home`
     // storage and launched from there by the desktop.
     let mut app_bytes: Vec<(String, Vec<u8>)> = apps
         .iter()
-        .filter(|(name, _)| *name != "tiger-code")
+        .filter(|(name, _)| *name != "stoat-code")
         .filter(|(name, _)| image_includes_app(name))
         .map(|(name, path)| Ok((format!("/bin/{name}.elf"), std::fs::read(path)?)))
         .collect::<Result<_>>()?;
@@ -830,7 +832,7 @@ pub fn build_image_with_resources(
     let mut extra_files = resources.to_vec();
     // A publisher trust list made by `cargo xtask app-trust` goes into every
     // image built here, so an installed system can verify signed packages.
-    if !extra_files.iter().any(|(path, _)| path == tiger_pkg::TRUST_FILE)
+    if !extra_files.iter().any(|(path, _)| path == stoat_pkg::TRUST_FILE)
         && let Some(resource) = default_trust_resource()?
     {
         extra_files.push(resource);
@@ -860,7 +862,7 @@ pub fn build_image_with_resources(
         &[
             image::EspFile { path: "/EFI/BOOT/BOOTX64.EFI", data: &efi_bytes },
             image::EspFile { path: "/EFI/BOOT/limine.conf", data: conf.as_bytes() },
-            image::EspFile { path: "/boot/tigeros.elf", data: &boot_kernel },
+            image::EspFile { path: "/boot/stoatos.elf", data: &boot_kernel },
             image::EspFile { path: "/boot/initramfs.tar", data: &initramfs },
         ],
         ESP_SIZE_MIB.max((boot_kernel.len() + initramfs.len() + efi_bytes.len()).div_ceil(1024 * 1024) + 16),
@@ -870,7 +872,7 @@ pub fn build_image_with_resources(
     let out_dir = util::build_dir();
     std::fs::create_dir_all(&out_dir)?;
     let profile = if release { "release" } else { "debug" };
-    let path = out_dir.join(output_name.map_or_else(|| format!("tigeros-{profile}.img"), str::to_string));
+    let path = out_dir.join(output_name.map_or_else(|| format!("stoatos-{profile}.img"), str::to_string));
     std::fs::write(&path, &disk)?;
     // At 128 MiB the memory Limine can load the kernel and initramfs into is small
     // and fragmented (docs/BOOT_MEMORY.md). Refuse to build an image that a 128 MiB
@@ -891,9 +893,9 @@ pub fn build_image_with_resources(
 
 /// Builds the two images needed by the graphical installer acceptance gate:
 ///
-/// * `build/tigeros-install.img` is the complete installed system (a normal,
+/// * `build/stoatos-install.img` is the complete installed system (a normal,
 ///   non-installer kernel plus the shared initramfs and Limine), and
-/// * `build/tigeros-installer.img` is the live installer medium. Its ESP carries
+/// * `build/stoatos-installer.img` is the live installer medium. Its ESP carries
 ///   the installed-system image as a separate Limine module and its kernel is
 ///   the only build with the guarded AHCI write path.
 ///
@@ -904,14 +906,14 @@ pub fn build_image_with_resources(
 /// `build_image_with_resources` and the installer images install it as
 /// `/etc/trusted-publishers`; without it the resulting system trusts nobody.
 pub fn default_trust_resource() -> Result<Option<(String, Vec<u8>)>> {
-    // A list made with `app-trust` wins; otherwise the publishers TigerOS ships
+    // A list made with `app-trust` wins; otherwise the publishers StoatOS ships
     // trusting (the package repository's key) are installed.
     let made = util::build_dir().join("trusted-publishers");
     let path = if made.is_file() { made } else { util::repo_root().join(pkgrepo::TRUST_FILE) };
     if !path.is_file() {
         return Ok(None);
     }
-    Ok(Some((tiger_pkg::TRUST_FILE.to_string(), std::fs::read(&path)?)))
+    Ok(Some((stoat_pkg::TRUST_FILE.to_string(), std::fs::read(&path)?)))
 }
 
 pub fn build_installer_images(release: bool, features: &[&str], resolution: Option<(u32, u32)>) -> Result<(PathBuf, PathBuf)> {
@@ -934,8 +936,8 @@ fn security_edition_files(key: Option<&Path>) -> Result<Vec<(String, Vec<u8>)>> 
         Some(path) => {
             let publisher = crate::trust::load_key(path)?;
             let public = publisher.public_key();
-            let name = String::from("TigerOS Security publisher");
-            (tiger_pkg::TRUST_FILE.to_string(), crate::trust::trust_file_text(&[(name, public)]).into_bytes())
+            let name = String::from("StoatOS Security publisher");
+            (stoat_pkg::TRUST_FILE.to_string(), crate::trust::trust_file_text(&[(name, public)]).into_bytes())
         }
         None => crate::trust::resource(),
     };
@@ -980,13 +982,13 @@ pub fn build_installer_images_full(
     let efi_bytes = std::fs::read(&efi)?;
     let root = util::repo_root();
 
-    // Code is a signed package (`tigercode`), not part of the
+    // Code is a signed package (`stoatcode`), not part of the
     // product initramfs: its 298 KiB pushed the 128 MiB boot module budget over
     // the measured Limine allocation. It is installed into persistent `/home`
     // storage and launched from there by the desktop.
     let mut app_bytes: Vec<(String, Vec<u8>)> = apps
         .iter()
-        .filter(|(name, _)| *name != "tiger-code")
+        .filter(|(name, _)| *name != "stoat-code")
         .map(|(name, path)| Ok((format!("/bin/{name}.elf"), std::fs::read(path)?)))
         .collect::<Result<_>>()?;
     for (name, path) in cbuild::demo_programs()? {
@@ -1003,7 +1005,7 @@ pub fn build_installer_images_full(
         &[
             image::EspFile { path: "/EFI/BOOT/BOOTX64.EFI", data: &efi_bytes },
             image::EspFile { path: "/EFI/BOOT/limine.conf", data: conf.as_bytes() },
-            image::EspFile { path: "/boot/tigeros.elf", data: &install_boot_kernel },
+            image::EspFile { path: "/boot/stoatos.elf", data: &install_boot_kernel },
             image::EspFile { path: "/boot/initramfs.tar", data: &initramfs },
         ],
         install_esp_size,
@@ -1015,7 +1017,7 @@ pub fn build_installer_images_full(
     let security_disk = if security {
         // The Security image carries the trust file its packages were signed
         // with; a production trust file from the build directory is replaced.
-        let mut files: Vec<_> = install_files.iter().filter(|(path, _)| path != tiger_pkg::TRUST_FILE).cloned().collect();
+        let mut files: Vec<_> = install_files.iter().filter(|(path, _)| path != stoat_pkg::TRUST_FILE).cloned().collect();
         files.extend(security_edition_files(key)?);
         let security_initramfs = image::build_initramfs(&root.join("assets").join("initramfs"), &app_bytes, &files)?;
         let security_kernel = security_kernel.as_ref().ok_or("the Security kernel was not built")?;
@@ -1027,7 +1029,7 @@ pub fn build_installer_images_full(
             &[
                 image::EspFile { path: "/EFI/BOOT/BOOTX64.EFI", data: &efi_bytes },
                 image::EspFile { path: "/EFI/BOOT/limine.conf", data: conf.as_bytes() },
-                image::EspFile { path: "/boot/tigeros.elf", data: &security_boot_kernel },
+                image::EspFile { path: "/boot/stoatos.elf", data: &security_boot_kernel },
                 image::EspFile { path: "/boot/initramfs.tar", data: &security_initramfs },
             ],
             security_esp_size,
@@ -1054,7 +1056,7 @@ pub fn build_installer_images_full(
     let mut installer_files = vec![
         image::EspFile { path: "/EFI/BOOT/BOOTX64.EFI", data: &efi_bytes },
         image::EspFile { path: "/EFI/BOOT/limine.conf", data: installer_conf.as_bytes() },
-        image::EspFile { path: "/boot/tigeros.elf", data: &installer_boot_kernel },
+        image::EspFile { path: "/boot/stoatos.elf", data: &installer_boot_kernel },
         image::EspFile { path: "/boot/initramfs.tar", data: &initramfs },
         image::EspFile { path: "/boot/install.img", data: &install_disk },
     ];
@@ -1066,9 +1068,9 @@ pub fn build_installer_images_full(
 
     let out = util::build_dir();
     std::fs::create_dir_all(&out)?;
-    let install_path = out.join("tigeros-install.img");
-    let installer_path = out.join("tigeros-installer.img");
-    let security_path = out.join("tigeros-install-security.img");
+    let install_path = out.join("stoatos-install.img");
+    let installer_path = out.join("stoatos-installer.img");
+    let security_path = out.join("stoatos-install-security.img");
     std::fs::write(&install_path, &install_disk)?;
     std::fs::write(&installer_path, &installer_disk)?;
     if let Some(disk) = &security_disk {
@@ -1102,7 +1104,7 @@ pub fn build_installer_images_full(
 /// 128 MiB (payload 6066 KiB). 2800 KiB kept the same 6050 KiB payload that
 /// booted in Phase 24.
 ///
-/// TigerRender II re-measured it again: at the failure the boot ELF was
+/// StoatRender II re-measured it again: at the failure the boot ELF was
 /// 3266 KiB, so the 2800 KiB budget asked Limine to place 6065 KiB, past the
 /// 6050 KiB payload that last booted at 128 MiB. The final boot ELF is
 /// 3270 KiB and the product payload 5879 KiB. The budget is therefore
@@ -1135,7 +1137,7 @@ pub fn build_installer_images_full(
 /// the packed module's own size, again with no headroom.
 ///
 /// Phase 49 re-measured it after modern CSS layout and paint grew the browser:
-/// the packed module is 2762 KiB (tiger-browser.elf 1042 KiB packed). The
+/// the packed module is 2762 KiB (stoat-browser.elf 1042 KiB packed). The
 /// un-LTO'd development kernel no longer fit beside it at 128 MiB (a padded
 /// 2761 KiB module stopped in Limine), so the development kernel now uses the
 /// same fat LTO as the release profile. Its boot ELF fell from 3302 to 3069
@@ -1161,7 +1163,7 @@ pub fn build_installer_images_full(
 ///
 /// Phase 52 re-measured it after CSS transitions, `:hover`/`:focus` state and
 /// gradient text clipping grew the browser: the packed module is 2822 KiB
-/// (tiger-browser.elf 1102 KiB packed) and the product payload is 5891 KiB.
+/// (stoat-browser.elf 1102 KiB packed) and the product payload is 5891 KiB.
 /// `bootlimit` at a 2822 KiB budget boots the padded module at 128 MiB, the
 /// damaged-member product image reaches the desktop, and the 7600 KiB control
 /// still stops in Limine. The budget follows the measured packed module, with
@@ -1169,14 +1171,14 @@ pub fn build_installer_images_full(
 ///
 /// Phase 53 re-measured it after CSS length math (`calc`/`min`/`max`/`clamp`)
 /// and `:active` state grew the browser: the packed module is 2831 KiB
-/// (tiger-browser.elf 1111 KiB packed) and the product payload is 5900 KiB.
+/// (stoat-browser.elf 1111 KiB packed) and the product payload is 5900 KiB.
 /// `bootlimit` at a 2831 KiB budget boots the padded module at 128 MiB, the
 /// damaged-member product image reaches the desktop, and the 7600 KiB control
 /// still stops in Limine. The budget follows the measured packed module, with
 /// no headroom.
 ///
 /// Phase 54 re-measured it after inline SVG icons grew the browser: the packed
-/// module is 2856 KiB (tiger-browser.elf 1136 KiB packed) and the product
+/// module is 2856 KiB (stoat-browser.elf 1136 KiB packed) and the product
 /// payload is 5925 KiB. `bootlimit` at a 2856 KiB budget boots the padded
 /// module at 128 MiB, the damaged-member product image reaches the desktop, and
 /// the 7600 KiB control still stops in Limine. The budget follows the measured
@@ -1228,8 +1230,8 @@ fn image_profile() -> ImageProfile {
 /// also launches the second list; it is part of the product's startup contract
 /// and therefore stays even though those ELFs look test-like.
 const PRODUCT_APPS: &[&str] = &[
-    "tiger-status", "tiger-terminal", "tiger-files", "tiger-notes", "tiger-code", "tiger-browser", "tiger-image", "tiger-installer",
-    "tiger-calculator", "tiger-help", "tiger-settings", "tiger-about", "tiger-processes",
+    "stoat-status", "stoat-terminal", "stoat-files", "stoat-notes", "stoat-code", "stoat-browser", "stoat-image", "stoat-installer",
+    "stoat-calculator", "stoat-help", "stoat-settings", "stoat-about", "stoat-processes",
 ];
 const BOOT_SELFTEST_APPS: &[&str] = &[
     "worker-a",
@@ -1241,7 +1243,7 @@ const BOOT_SELFTEST_APPS: &[&str] = &[
     "fault-nx",
     "fault-syscall",
     "fault-privileged",
-    "tiger-status",
+    "stoat-status",
     "platform-demo",
 ];
 const UX_PROBES: &[&str] = &["memprobe", "gui-bench"];
@@ -1355,7 +1357,7 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
         // of unused ELF metadata directly reduces the space available to code.
         .env("CARGO_PROFILE_RELEASE_STRIP", "symbols")
         .env("CARGO_PROFILE_DEV_STRIP", "symbols")
-        .args(["build", "--package", "tiger-userspace", "--target", KERNEL_TARGET, "--bins"]);
+        .args(["build", "--package", "stoat-userspace", "--target", KERNEL_TARGET, "--bins"]);
     if release {
         cmd.arg("--release");
     }
@@ -1367,25 +1369,25 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
         "worker-b",
         "syscall-test",
         "fault-test",
-        "tiger-status",
+        "stoat-status",
         "platform-demo",
         "fault-null",
         "fault-write",
         "fault-nx",
         "fault-syscall",
         "fault-privileged",
-        "tiger-terminal",
-        "tiger-files",
-        "tiger-notes",
-        "tiger-code",
-        "tiger-browser",
-        "tiger-image",
-        "tiger-installer",
-        "tiger-calculator",
-        "tiger-help",
-        "tiger-settings",
-        "tiger-about",
-        "tiger-processes",
+        "stoat-terminal",
+        "stoat-files",
+        "stoat-notes",
+        "stoat-code",
+        "stoat-browser",
+        "stoat-image",
+        "stoat-installer",
+        "stoat-calculator",
+        "stoat-help",
+        "stoat-settings",
+        "stoat-about",
+        "stoat-processes",
         "surface-probe",
         "surface-probe-child",
         "gui-bench",
@@ -1420,9 +1422,9 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
     Ok(apps)
 }
 
-/// Builds `tiger-notes-text`: the same Notes application with the native
+/// Builds `stoat-notes-text`: the same Notes application with the native
 /// FreeType/HarfBuzz path enabled, in its own target directory so the product
-/// `tiger-notes` ELF and its size/limit checks are untouched.
+/// `stoat-notes` ELF and its size/limit checks are untouched.
 ///
 /// The native archives add more than the 128 MiB product boot module budget
 /// allows, so this binary belongs only to the larger typography fixture. Its
@@ -1430,7 +1432,7 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
 pub fn build_shaped_notes(release: bool) -> Result<PathBuf> {
     let root = util::repo_root();
     let toolchain = cbuild::Toolchain::find()?;
-    let native = cports::build_tiger_text(&toolchain)?;
+    let native = cports::build_stoat_text(&toolchain)?;
     let target = root.join("target").join("notes-text");
     let mut cmd = Command::new(util::cargo());
     cmd.current_dir(&root)
@@ -1440,7 +1442,7 @@ pub fn build_shaped_notes(release: bool) -> Result<PathBuf> {
         // can sit there for many minutes. These are clean, full links anyway.
         .env("CARGO_INCREMENTAL", "0")
         .env("CARGO_ENCODED_RUSTFLAGS", userspace_flags())
-        .env("TIGEROS_TEXT_NATIVE_DIR", &native)
+        .env("STOATOS_TEXT_NATIVE_DIR", &native)
         // Keep native object linking: the static C archives are native objects
         // and LLVM fat LTO cannot merge them into the Rust bitcode.
         .env("CARGO_PROFILE_RELEASE_LTO", "false")
@@ -1451,11 +1453,11 @@ pub fn build_shaped_notes(release: bool) -> Result<PathBuf> {
         .args([
             "build",
             "--package",
-            "tiger-userspace",
+            "stoat-userspace",
             "--target",
             KERNEL_TARGET,
             "--bin",
-            "tiger-notes-text",
+            "stoat-notes-text",
             "--features",
             "shaped-notes",
         ]);
@@ -1464,11 +1466,11 @@ pub fn build_shaped_notes(release: bool) -> Result<PathBuf> {
     }
     util::run(&mut cmd)?;
     let profile = if release { "release" } else { "debug" };
-    let path = target.join(KERNEL_TARGET).join(profile).join("tiger-notes-text");
+    let path = target.join(KERNEL_TARGET).join(profile).join("stoat-notes-text");
     if !path.is_file() {
         return err(format!("shaped Notes ELF missing: {}", path.display()));
     }
-    println!("tiger-notes-text: {} ({} bytes)", path.display(), std::fs::metadata(&path)?.len());
+    println!("stoat-notes-text: {} ({} bytes)", path.display(), std::fs::metadata(&path)?.len());
     Ok(path)
 }
 
@@ -1509,27 +1511,27 @@ pub fn app_sizes(release: bool) -> Result<()> {
 fn check_app_isolation(apps: &[(&'static str, PathBuf)], release: bool) -> Result<()> {
     let scale: u64 = if release { 1 } else { 2 };
     let limits: &[(&str, u64)] = &[
-        ("tiger-installer", 600),
-        ("tiger-calculator", 450),
-        ("tiger-help", 500),
+        ("stoat-installer", 600),
+        ("stoat-calculator", 450),
+        ("stoat-help", 500),
         // 2.3: Notes owns the native file picker and the discard dialog (release 269 KiB, was under 225).
-        ("tiger-notes", 600),
-        ("tiger-about", 450),
+        ("stoat-notes", 600),
+        ("stoat-about", 450),
         // Code owns the editor, project listing and build console; it
         // links no other application.
-        ("tiger-code", 700),
-        ("tiger-processes", 450),
-        ("tiger-settings", 550),
-        ("tiger-files", 700),
+        ("stoat-code", 700),
+        ("stoat-processes", 450),
+        ("stoat-settings", 550),
+        ("stoat-files", 700),
         // 2.9: release (fat LTO, stripped) measures 385 KiB after the
         // Terminal's later features; the guard exists to catch whole-desktop
         // links (MiBs), so its ceiling follows measurement, not a guess.
-        ("tiger-terminal", 800),
-        ("tiger-browser", 4096),
+        ("stoat-terminal", 800),
+        ("stoat-browser", 4096),
         // The Image Viewer owns the bounded PNG/BMP display path; it links no
         // application other than the shared drawing and VFS facades.
-        ("tiger-image", 700),
-        // TigerSheet is a Notes mode, so it shares tiger-notes and has no
+        ("stoat-image", 700),
+        // StoatSheet is a Notes mode, so it shares stoat-notes and has no
         // separate executable or size limit here.
     ];
     for (name, path) in apps {
@@ -1562,13 +1564,13 @@ fn run(opts: &Options) -> Result<()> {
             return err("--package does not work with --legacy");
         }
         let resources = pkgrepo::resources_for(&opts.packages)?;
-        // Packages such as TigerDev are larger than the 128 MiB boot budget allows, so this image
+        // Packages such as StoatDev are larger than the 128 MiB boot budget allows, so this image
         // is for the default 512 MiB machine and says so instead of failing in the bootloader.
         if opts.memory_mib.is_some_and(|mib| mib < 512) {
             return err("--package needs at least 512 MiB (--mem 512 is the default)");
         }
         LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
-        build_image_with_resources(opts.release, &[], opts.resolution, &[], &[], Some("tigeros-packages.img"), &resources)?
+        build_image_with_resources(opts.release, &[], opts.resolution, &[], &[], Some("stoatos-packages.img"), &resources)?
     } else {
         build_image_at_resolution(opts.release, if opts.legacy { &["legacy-desktop"] } else { &[] }, opts.resolution)?
     };
@@ -1643,7 +1645,7 @@ fn clean() -> Result<()> {
             if name == "validation" || name == "baseline-v01" {
                 continue; // retained test disks and their real evidence
             }
-            if path.extension().is_some_and(|e| e == "img") && !name.starts_with("tigeros-") {
+            if path.extension().is_some_and(|e| e == "img") && !name.starts_with("stoatos-") {
                 continue;
             }
             if path.is_dir() {
@@ -1660,7 +1662,7 @@ fn clean() -> Result<()> {
 mod option_tests {
     #[test]
     fn resolution_override_is_bounded_and_does_not_mutate_source() {
-        let source = "/TigerOS\n    resolution: 1280x800x32\n    protocol: limine\n";
+        let source = "/StoatOS\n    resolution: 1280x800x32\n    protocol: limine\n";
         assert!(super::framebuffer_config(source, Some((1024, 768))).unwrap().contains("resolution: 1024x768x32"));
         assert!(source.contains("1280x800"));
         assert!(super::parse_resolution("1600x900").is_ok());

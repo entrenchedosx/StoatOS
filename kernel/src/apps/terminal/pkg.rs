@@ -2,10 +2,10 @@
 //!
 //! Two catalogues are merged into one list of installable software:
 //!
-//! * the signed repository index (`/home/tiger/.cache/tigerpkg/index` after an
+//! * the signed repository index (`/home/stoat/.cache/stoatpkg/index` after an
 //!   update, otherwise the snapshot the image carries at
-//!   `/usr/share/tigerpkg/index`), and
-//! * the signed `.tapp` files staged in this boot image under
+//!   `/usr/share/stoatpkg/index`), and
+//! * the signed `.sapp` files staged in this boot image under
 //!   `/usr/share/packages` (the `--package` flow and the Security edition).
 //!
 //! An index is only believed when a trusted publisher signed it, and a staged
@@ -13,27 +13,27 @@
 //! Nothing here invents a package: an entry without a file this system can read
 //! is shown as not downloaded rather than as installable.
 //!
-//! Downloads land in `/home/tiger/.cache/tigerpkg/packages`; history lines are
-//! appended to `/home/tiger/.cache/tigerpkg/history`, which is what `pkg
+//! Downloads land in `/home/stoat/.cache/stoatpkg/packages`; history lines are
+//! appended to `/home/stoat/.cache/stoatpkg/history`, which is what `pkg
 //! history` reads.
 
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use tiger_pkg::repository::{self, Index, IndexEntry};
-use tiger_pkg::{Version, list};
-use tiger_vfs::NodeKind;
+use stoat_pkg::repository::{self, Index, IndexEntry};
+use stoat_pkg::{Version, list};
+use stoat_vfs::NodeKind;
 
 use crate::fs;
 
 /// The repository index the image carries (read-only, an initramfs file).
-pub const IMAGE_INDEX: &str = "/usr/share/tigerpkg/index";
+pub const IMAGE_INDEX: &str = "/usr/share/stoatpkg/index";
 /// The writable cache: the updated index, downloaded packages and history.
-pub const CACHE_DIR: &str = "/home/tiger/.cache/tigerpkg";
-pub const CACHE_INDEX: &str = "/home/tiger/.cache/tigerpkg/index";
-pub const CACHE_PACKAGES: &str = "/home/tiger/.cache/tigerpkg/packages";
-pub const HISTORY: &str = "/home/tiger/.cache/tigerpkg/history";
+pub const CACHE_DIR: &str = "/home/stoat/.cache/stoatpkg";
+pub const CACHE_INDEX: &str = "/home/stoat/.cache/stoatpkg/index";
+pub const CACHE_PACKAGES: &str = "/home/stoat/.cache/stoatpkg/packages";
+pub const HISTORY: &str = "/home/stoat/.cache/stoatpkg/history";
 /// Packages staged in the boot image by `cargo xtask run --package`.
 pub const STAGED: &str = "/usr/share/packages";
 
@@ -47,7 +47,7 @@ pub struct Available {
     pub category: String,
     pub download: u64,
     pub depends: Vec<String>,
-    /// The `.tapp` on this disk, when the package has been downloaded or staged.
+    /// The `.sapp` on this disk, when the package has been downloaded or staged.
     pub path: Option<String>,
     /// Whether the file came from the writable cache rather than the image.
     pub cached: bool,
@@ -120,11 +120,11 @@ pub fn installed_version(id: &str) -> Option<Version> {
 /// advertised as installable.
 fn describe_file(path: &str, cached: bool) -> Option<Available> {
     let meta = fs::with(|v| v.metadata(path)).ok()?;
-    if meta.kind != NodeKind::File || meta.size == 0 || meta.size > tiger_pkg::MAX_PACKAGE_BYTES as u64 {
+    if meta.kind != NodeKind::File || meta.size == 0 || meta.size > stoat_pkg::MAX_PACKAGE_BYTES as u64 {
         return None;
     }
     let bytes = fs::with(|v| v.read_file(path)).ok()?;
-    let package = tiger_pkg::parse(&bytes, (tiger_protocol::abi::ABI_MAJOR, tiger_protocol::abi::ABI_MINOR)).ok()?;
+    let package = stoat_pkg::parse(&bytes, (stoat_protocol::abi::ABI_MAJOR, stoat_protocol::abi::ABI_MINOR)).ok()?;
     let m = &package.manifest;
     Some(Available {
         id: m.id.clone(),
@@ -140,12 +140,12 @@ fn describe_file(path: &str, cached: bool) -> Option<Available> {
     })
 }
 
-/// Every `.tapp` in one directory, sorted by file name.
+/// Every `.sapp` in one directory, sorted by file name.
 fn scan_dir(dir: &str, cached: bool) -> Vec<Available> {
     let Ok(entries) = fs::with(|v| v.read_dir(dir)) else { return Vec::new() };
     let mut names: Vec<String> = entries
         .into_iter()
-        .filter(|entry| entry.kind == NodeKind::File && entry.name.ends_with(".tapp") && !entry.name.starts_with('.'))
+        .filter(|entry| entry.kind == NodeKind::File && stoat_util::assoc::is_package_name(&entry.name) && !entry.name.starts_with('.'))
         .map(|entry| entry.name)
         .collect();
     names.sort();

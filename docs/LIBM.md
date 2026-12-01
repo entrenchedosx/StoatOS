@@ -1,4 +1,4 @@
-# libm (TigerOS 3.0 phase 2)
+# libm (StoatOS 3.0 phase 2)
 
 The double and float math functions are **musl 1.2.5** (`src/math`, MIT licence, `userland/libm/COPYRIGHT.musl`),
 vendored unmodified except where listed below. Release tarball SHA-256 (checked when vendoring):
@@ -29,7 +29,7 @@ implemented over MXCSR (`userland/libc/src/fenv.c`): exception flags, the four r
   environment is also not part of `<fenv.h>`.
 * `cexp`/`<complex.h>`, `<tgmath.h>`, `fegetexceptflag` x87 state.
 
-## TigerOS changes to the vendored sources
+## StoatOS changes to the vendored sources
 
 * `weak_alias` users (`exp10`, `exp10f`, `lgamma_r`, `lgammaf_r`, `remainder`, `remainderf`, `signgam`, `tgamma`) get a
   first line `#include "features.h"` (the shim in `userland/libm/compat/` that defines `weak`, `hidden`, `weak_alias`).

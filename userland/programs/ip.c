@@ -1,8 +1,8 @@
-// TigerOS ip: report the real interface state owned by the kernel.
-// tiger-stack: 96
+// StoatOS ip: report the real interface state owned by the kernel.
+// stoat-stack: 96
 #include <stdio.h>
 #include <string.h>
-#include <tiger/syscall.h>
+#include <stoat/syscall.h>
 
 int main(int argc, char **argv)
 {
@@ -11,7 +11,7 @@ int main(int argc, char **argv)
         return 2;
     }
     char text[1024];
-    long length = tiger_syscall(TIGER_SYS_NET_INFO, (long)text, (long)(sizeof text - 1), 0, 0);
+    long length = stoat_syscall(STOAT_SYS_NET_INFO, (long)text, (long)(sizeof text - 1), 0, 0);
     if (length < 0) {
         fprintf(stderr, "ip: network information unavailable (error %ld)\n", -length);
         return 1;

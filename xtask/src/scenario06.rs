@@ -32,7 +32,7 @@ const PORT: u16 = 8081;
 /// the same host is a different origin, which is exactly what the browser must
 /// distinguish.
 const CORS_PORT: u16 = 8083;
-/// Keep-alive benchmark origin. Started only for the `TIGER_BROWSER_PERF` run so
+/// Keep-alive benchmark origin. Started only for the `STOAT_BROWSER_PERF` run so
 /// the acceptance scenario's single-request fixture is unchanged.
 const PERF_PORT: u16 = 8082;
 const PERF_SHEETS: usize = 6;
@@ -220,7 +220,7 @@ fn scripts_page() -> String {
         // to read outside the content root, not a missing-API no-op.
         console.log("sandbox-file-api=" + typeof snarf);
         try {
-          var leaked = snarf("/bin/tiger-browser.elf");
+          var leaked = snarf("/bin/stoat-browser.elf");
           console.log("sandbox-file-escape=" + leaked.length);
         } catch (error) {
           console.log("sandbox-file-denied");
@@ -378,7 +378,7 @@ fn webapi_page() -> String {
         try { phase = localStorage.getItem("wapi-phase"); } catch (error) { console.log("storage-error=" + error); }
         if (!phase) {
           localStorage.setItem("wapi-phase", "1");
-          localStorage.setItem("wapi-json", JSON.stringify({n: 42, s: "tiger", ok: true}));
+          localStorage.setItem("wapi-json", JSON.stringify({n: 42, s: "stoat", ok: true}));
           sessionStorage.setItem("wapi-session", "abc");
           document.cookie = "wapi_client=choco; Path=/";
           console.log("storage-written=1");
@@ -386,7 +386,7 @@ fn webapi_page() -> String {
           localStorage.setItem("wapi-scratch", "x");
           localStorage.removeItem("wapi-scratch");
           say("storage-remove", localStorage.getItem("wapi-scratch") === null);
-          say("storage-json-roundtrip", scratch && JSON.parse(scratch).n === 42 && JSON.parse(scratch).s === "tiger");
+          say("storage-json-roundtrip", scratch && JSON.parse(scratch).n === 42 && JSON.parse(scratch).s === "stoat");
           var sessionScratch = sessionStorage.getItem("wapi-session");
           sessionStorage.setItem("wapi-clear", "1");
           sessionStorage.clear();
@@ -397,7 +397,7 @@ fn webapi_page() -> String {
         } else {
           var parsed = null;
           try { parsed = JSON.parse(localStorage.getItem("wapi-json") || "null"); } catch (error) {}
-          var localOk = parsed && parsed.n === 42 && parsed.s === "tiger" && parsed.ok === true;
+          var localOk = parsed && parsed.n === 42 && parsed.s === "stoat" && parsed.ok === true;
           var sessionOk = sessionStorage.getItem("wapi-session") === "abc";
           var cookie = document.cookie || "";
           var cookieOk = cookie.indexOf("wapi_client=choco") >= 0 && cookie.indexOf("webapi_server=one") >= 0;
@@ -413,18 +413,18 @@ fn webapi_page() -> String {
           console.log("fetch-status=" + response.status);
           console.log("fetch-ok=" + response.ok);
           console.log("fetch-header=" + response.headers.get("content-type"));
-          say("fetch-body", body === "tiger-webapi-body", "bad:" + body);
-          say("fetch-relative", body === "tiger-webapi-body", "bad");
+          say("fetch-body", body === "stoat-webapi-body", "bad:" + body);
+          say("fetch-relative", body === "stoat-webapi-body", "bad");
           var redirected = await fetch("webapi-redirect");
           var redirectBody = await redirected.text();
-          say("redirect-body", redirectBody === "tiger-webapi-body", "bad:" + redirectBody);
+          say("redirect-body", redirectBody === "stoat-webapi-body", "bad:" + redirectBody);
           console.log("redirect-flag=" + redirected.redirected);
           var chunked = await fetch("webapi-chunked");
           var chunkedBody = await chunked.text();
-          say("chunked-body", chunkedBody === "tiger-chunked-body", "bad:" + chunkedBody);
+          say("chunked-body", chunkedBody === "stoat-chunked-body", "bad:" + chunkedBody);
           var gzipped = await fetch("webapi-gzip");
           var gzipBody = await gzipped.text();
-          say("gzip-body", gzipBody === "tiger-gzip-body", "bad:" + gzipBody);
+          say("gzip-body", gzipBody === "stoat-gzip-body", "bad:" + gzipBody);
           var streamed = await fetch("webapi-stream");
           var reader = streamed.body.getReader();
           var chunks = 0, total = 0, counts = [], streamText = "";
@@ -459,7 +459,7 @@ fn webapi_page() -> String {
           var secure = await fetch("https://10.0.2.2:8443/webapi.txt");
           var secureBody = await secure.text();
           console.log("https-status=" + secure.status);
-          say("https-body", secureBody === "tiger-webapi-body", "bad:" + secureBody);
+          say("https-body", secureBody === "stoat-webapi-body", "bad:" + secureBody);
           try {
             var external = await fetch("https://example.com/");
             var externalBody = await external.text();
@@ -479,7 +479,7 @@ fn webapi_page() -> String {
           console.log("xhr-status=" + xhr.status);
           console.log("xhr-ready=" + xhr.ready);
           console.log("xhr-progress=" + xhr.progress);
-          say("xhr-body", xhr.text === "tiger-xhr-body", "bad:" + xhr.text);
+          say("xhr-body", xhr.text === "stoat-xhr-body", "bad:" + xhr.text);
           console.log("webapi-done=1");
         }
         function startFrames() {
@@ -594,7 +594,7 @@ fn canvas_page() -> String {
         console.log("canvas-transform=" + (eq(rgba(c4, 70, 5), [255, 136, 0]) && rgba(c4, 20, 20)[3] === 0 ? "ok" : "bad"));
         var c5 = ctxOf("cf");
         c5.font = "16px sans-serif"; c5.textBaseline = "top"; c5.fillStyle = "#000000";
-        var measured = c5.measureText("Tiger").width; c5.fillText("Tiger", 4, 4);
+        var measured = c5.measureText("Stoat").width; c5.fillText("Stoat", 4, 4);
         console.log("canvas-measure=" + (measured > 20 ? "ok" : "small=" + measured));
         var cx = ctxOf("cx"); cx.fillStyle = "#ff0000"; cx.fillRect(0, 0, 64, 32);
         console.log("canvas-ctx-same=" + (cx === ctxOf("cx") ? 1 : 0));
@@ -737,7 +737,7 @@ fn cors_a_page() -> String {
           var same = await fetch("cors-same-origin.txt");
           say("cors-same-origin", (await same.text()) === "cors-same-origin-body", "bad");
           var exposed = await fetch("http://10.0.2.2:8083/cors-expose");
-          say("cors-expose", exposed.headers.get("x-tiger-secret") === "visible", "bad");
+          say("cors-expose", exposed.headers.get("x-stoat-secret") === "visible", "bad");
           console.log("cors-hidden=" + String(exposed.headers.get("x-hidden-secret")));
           await exposed.text();
           var echoed = await fetch("http://10.0.2.2:8083/cors-echo-origin", {headers: {"Origin": "http://evil.example"}});
@@ -750,10 +750,10 @@ fn cors_a_page() -> String {
           var afterLeak = await fetch("http://10.0.2.2:8083/cors-echo-cookie", {credentials: "include"});
           var afterBody = await afterLeak.text();
           console.log("cors-cookie-leak=" + (afterBody.indexOf("cors_leak=1") >= 0 ? "LEAK" : "none"));
-          var pre = await fetch("http://10.0.2.2:8083/cors-preflight", {method: "POST", headers: {"X-Tiger": "1"}, body: "payload=1"});
+          var pre = await fetch("http://10.0.2.2:8083/cors-preflight", {method: "POST", headers: {"X-Stoat": "1"}, body: "payload=1"});
           say("cors-preflight", (await pre.text()) === "preflight-body", "bad");
           try {
-            await fetch("http://10.0.2.2:8083/cors-preflight-denied", {method: "POST", headers: {"X-Tiger": "1"}, body: "payload=1"});
+            await fetch("http://10.0.2.2:8083/cors-preflight-denied", {method: "POST", headers: {"X-Stoat": "1"}, body: "payload=1"});
             console.log("cors-preflight-denied=LEAK");
           } catch (error) {
             console.log("cors-preflight-denied=rejected:" + (error.name || "Error"));
@@ -930,9 +930,9 @@ fn cors_route(path: &str, method: &str, origin: &str, cookie: &str) -> (u16, &'s
         "/cors-denied.txt" => (200, "text/plain", Vec::new(), Vec::from(&b"origin-b-secret-body"[..])),
         "/cors-expose" => {
             let mut headers = cors_allow(origin, false);
-            headers.push((String::from("X-Tiger-Secret"), String::from("visible")));
+            headers.push((String::from("X-Stoat-Secret"), String::from("visible")));
             headers.push((String::from("X-Hidden-Secret"), String::from("hidden")));
-            headers.push((String::from("Access-Control-Expose-Headers"), String::from("X-Tiger-Secret")));
+            headers.push((String::from("Access-Control-Expose-Headers"), String::from("X-Stoat-Secret")));
             (200, "text/plain", headers, Vec::from(&b"expose-body"[..]))
         }
         "/cors-echo-origin" => (200, "text/plain", cors_allow(origin, false), origin.as_bytes().to_vec()),
@@ -951,7 +951,7 @@ fn cors_route(path: &str, method: &str, origin: &str, cookie: &str) -> (u16, &'s
         "/cors-preflight" if method == "OPTIONS" => {
             let mut headers = cors_allow(origin, true);
             headers.push((String::from("Access-Control-Allow-Methods"), String::from("POST")));
-            headers.push((String::from("Access-Control-Allow-Headers"), String::from("x-tiger")));
+            headers.push((String::from("Access-Control-Allow-Headers"), String::from("x-stoat")));
             (200, "text/plain", headers, Vec::new())
         }
         "/cors-preflight" => (200, "text/plain", cors_allow(origin, true), Vec::from(&b"preflight-body"[..])),
@@ -1019,7 +1019,7 @@ fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>,
     if path == "/webapi-gzip" {
         use std::io::Write;
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        let _ = encoder.write_all(b"tiger-gzip-body");
+        let _ = encoder.write_all(b"stoat-gzip-body");
         let body = encoder.finish().unwrap_or_default();
         return (200, "text/plain", vec![(String::from("Content-Encoding"), String::from("gzip"))], body);
     }
@@ -1030,7 +1030,7 @@ fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>,
             vec![],
             page(
                 "Fixture Home",
-                "<h1>Tiger fixture</h1><p>First paragraph with a <a href=\"/page2.html\">link to page two</a> and <b>bold</b> text.</p>\
+                "<h1>Stoat fixture</h1><p>First paragraph with a <a href=\"/page2.html\">link to page two</a> and <b>bold</b> text.</p>\
                  <ul><li>one</li><li>two</li></ul><table border=1><tr><td>r1c1</td><td>r1c2</td></tr></table>\
                  <form action=\"/search\" method=\"get\"><input type=\"text\" name=\"q\"> <input type=\"submit\" value=\"Go\"></form>\
                  <p><a href=\"/css.html\">css page</a> <a href=\"/image.html\">image page</a></p>",
@@ -1107,8 +1107,8 @@ fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>,
         "/cors-a.html" => (200, "text/html", vec![], cors_a_page()),
         "/taint.html" => (200, "text/html", vec![], taint_page()),
         "/cors-same-origin.txt" => (200, "text/plain", vec![], String::from("cors-same-origin-body")),
-        "/webapi.txt" => (200, "text/plain", vec![], String::from("tiger-webapi-body")),
-        "/webapi-xhr" => (200, "text/plain", vec![], String::from("tiger-xhr-body")),
+        "/webapi.txt" => (200, "text/plain", vec![], String::from("stoat-webapi-body")),
+        "/webapi-xhr" => (200, "text/plain", vec![], String::from("stoat-xhr-body")),
         "/webapi-redirect" => (302, "text/plain", vec![(String::from("Location"), String::from("/webapi.txt"))], String::new()),
         "/degraded.html" => (200, "text/html", vec![], degraded_page()),
         "/script-external.js" => (
@@ -1148,7 +1148,7 @@ fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>,
         }
         "/secure-redirect" => (302, "text/html", vec![("Location".into(), "https://10.0.2.2:8443/page2.html".into())], String::new()),
         "/redirect" => (302, "text/html", vec![("Location".into(), "/page2.html".into())], String::new()),
-        "/cookie" => (200, "text/html", vec![("Set-Cookie".into(), "tiger=ok; Path=/".into())], page("Cookie Set", "<p>cookie set</p>")),
+        "/cookie" => (200, "text/html", vec![("Set-Cookie".into(), "stoat=ok; Path=/".into())], page("Cookie Set", "<p>cookie set</p>")),
         "/cookie-check" => (200, "text/html", vec![], page("Cookie Check", &format!("<p>cookie header: {cookie}</p>"))),
         _ => (404, "text/html", vec![], page("Not found", "<h1>404</h1>")),
     };
@@ -1181,7 +1181,7 @@ fn serve(stop: Arc<AtomicBool>) -> Result<Arc<Mutex<Vec<String>>>> {
                             let _ = stream.write_all(
                                 b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
                             );
-                            for part in [&b"tiger-"[..], &b"chunked-"[..], &b"body"[..]] {
+                            for part in [&b"stoat-"[..], &b"chunked-"[..], &b"body"[..]] {
                                 let _ = stream.write_all(format!("{:x}\r\n", part.len()).as_bytes());
                                 let _ = stream.write_all(part);
                                 let _ = stream.write_all(b"\r\n");
@@ -1249,7 +1249,7 @@ fn fixtures() -> std::path::PathBuf {
 /// launch. This is test-fixture installation, not a product-image inclusion:
 /// `bootlimit` and the product image never carry this file.
 pub fn install_js_helper(data_image: &std::path::Path) -> crate::Result<()> {
-    use tiger_vfs::FileSystem;
+    use stoat_vfs::FileSystem;
     let shell = crate::util::repo_root().join("build/ext/gecko-build/dist/bin/js");
     let bytes = std::fs::read(&shell).map_err(|e| format!("cannot read the SpiderMonkey shell {}: {e}", shell.display()))?;
     if !bytes.starts_with(b"\x7fELF") {
@@ -1267,22 +1267,22 @@ pub fn install_js_helper(data_image: &std::path::Path) -> crate::Result<()> {
     file.write_all(&[0u8; 1024 * 1024])?;
     file.sync_all()?;
     println!("helper install: image zeroed");
-    let disk = FileDisk { file };
-    let mut seed = tiger_vfs::ramfs::RamFs::new();
+    let disk = crate::image::FileDisk { file };
+    let mut seed = stoat_vfs::ramfs::RamFs::new();
     let home = crate::util::repo_root().join("assets").join("initramfs").join("home");
     copy_home_seed(&home, "/", &mut seed)?;
     println!("helper install: seed copied, mounting");
-    let mut fs = tiger_vfs::cowfs::CowFs::mount(disk, seed).map_err(|e| format!("cannot format the browser data disk: {e}"))?;
+    let mut fs = stoat_vfs::cowfs::CowFs::mount(disk, seed).map_err(|e| format!("cannot format the browser data disk: {e}"))?;
     println!("helper install: mounted, writing helper");
-    fs.create_dir("/tiger/.tiger-browser").map_err(|e| format!("cannot create the JS helper directory: {e}"))?;
-    fs.write_file("/tiger/.tiger-browser/js", &bytes).map_err(|e| format!("cannot write the JS helper: {e}"))?;
+    fs.create_dir("/stoat/.stoat-browser").map_err(|e| format!("cannot create the JS helper directory: {e}"))?;
+    fs.write_file("/stoat/.stoat-browser/js", &bytes).map_err(|e| format!("cannot write the JS helper: {e}"))?;
     println!("helper install: helper written");
     println!("JavaScript helper on disk: {} ({} bytes, SHA-256 pinned by the browser)", data_image.display(), bytes.len());
     Ok(())
 }
 
-fn copy_home_seed(dir: &std::path::Path, target: &str, seed: &mut tiger_vfs::ramfs::RamFs) -> crate::Result<()> {
-    use tiger_vfs::FileSystem;
+fn copy_home_seed(dir: &std::path::Path, target: &str, seed: &mut stoat_vfs::ramfs::RamFs) -> crate::Result<()> {
+    use stoat_vfs::FileSystem;
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -1297,54 +1297,6 @@ fn copy_home_seed(dir: &std::path::Path, target: &str, seed: &mut tiger_vfs::ram
         }
     }
     Ok(())
-}
-
-struct FileDisk {
-    file: std::fs::File,
-}
-
-impl tiger_vfs::snapshot::BlockDevice for FileDisk {
-    fn sector_count(&self) -> u64 {
-        self.file.metadata().map(|m| m.len() / 512).unwrap_or(0)
-    }
-
-    fn read_sector(&mut self, sector: u64, data: &mut [u8; 512]) -> tiger_vfs::Result<()> {
-        use std::io::{Read, Seek, SeekFrom};
-        self.file.seek(SeekFrom::Start(sector * 512)).map_err(|_| tiger_vfs::VfsError::Io)?;
-        self.file.read_exact(data).map_err(|_| tiger_vfs::VfsError::Io)
-    }
-
-    fn write_sector(&mut self, sector: u64, data: &[u8; 512]) -> tiger_vfs::Result<()> {
-        use std::io::{Seek, SeekFrom, Write};
-        self.file.seek(SeekFrom::Start(sector * 512)).map_err(|_| tiger_vfs::VfsError::Io)?;
-        self.file.write_all(data).map_err(|_| tiger_vfs::VfsError::Io)
-    }
-
-    /// The guest image is prepared on the host, where a sector-by-sector loop
-    /// for an 18 MiB helper is tens of thousands of seeks and writes. Writing
-    /// one contiguous run in a single call keeps the same bytes and ordering
-    /// while making browser validation start in seconds.
-    fn read_sectors(&mut self, sector: u64, data: &mut [u8]) -> tiger_vfs::Result<()> {
-        use std::io::{Read, Seek, SeekFrom};
-        if !data.len().is_multiple_of(512) {
-            return Err(tiger_vfs::VfsError::Io);
-        }
-        self.file.seek(SeekFrom::Start(sector * 512)).map_err(|_| tiger_vfs::VfsError::Io)?;
-        self.file.read_exact(data).map_err(|_| tiger_vfs::VfsError::Io)
-    }
-
-    fn write_sectors(&mut self, sector: u64, data: &[u8]) -> tiger_vfs::Result<()> {
-        use std::io::{Seek, SeekFrom, Write};
-        if !data.len().is_multiple_of(512) {
-            return Err(tiger_vfs::VfsError::Io);
-        }
-        self.file.seek(SeekFrom::Start(sector * 512)).map_err(|_| tiger_vfs::VfsError::Io)?;
-        self.file.write_all(data).map_err(|_| tiger_vfs::VfsError::Io)
-    }
-
-    fn flush(&mut self) -> tiger_vfs::Result<()> {
-        self.file.sync_all().map_err(|_| tiger_vfs::VfsError::Io)
-    }
 }
 
 /// The test CA as DER, for the guest's certificate directory.
@@ -1584,7 +1536,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
     let seen = serve(stop.clone())?;
     serve_tls(&stop, &seen)?;
     let cors_seen = serve_cors(stop.clone())?;
-    let perf = if std::env::var_os("TIGER_BROWSER_PERF").is_some() { Some(serve_perf(stop.clone())?) } else { None };
+    let perf = if std::env::var_os("STOAT_BROWSER_PERF").is_some() { Some(serve_perf(stop.clone())?) } else { None };
     let mut d = Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
     let result = match perf {
         Some(perf) => perf_scenario(&mut d, &seen, &perf),
@@ -1894,8 +1846,8 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>, cors_seen: &Arc<
     go(d, &format!("10.0.2.2:{PORT}/scripts.html"), "title=\"Script DOM\"", "the JavaScript DOM fixture loads")?;
     d.expect("the on-disk SpiderMonkey helper is started", mark, "browser: js engine started");
     d.expect("the helper passed its pinned integrity check", mark, "sha256=verified");
-    d.expect("the JavaScript content process is kernel-sandboxed", mark, "browser: js sandbox root=/home/tiger/.tiger-browser");
-    d.expect("the kernel records the helper's restricted policy", mark, "restricted root=/home/tiger/.tiger-browser");
+    d.expect("the JavaScript content process is kernel-sandboxed", mark, "browser: js sandbox root=/home/stoat/.stoat-browser");
+    d.expect("the kernel records the helper's restricted policy", mark, "restricted root=/home/stoat/.stoat-browser");
     d.expect("the content process really has a file primitive to abuse", mark, "browser: js console: sandbox-file-api=function");
     d.expect("a page script cannot read outside the content root", mark, "browser: js console: sandbox-file-denied");
     let js_log = d.guest.log();
@@ -2135,7 +2087,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>, cors_seen: &Arc<
     let b_log = cors_seen.lock().expect("log").join("\n");
     d.report.check(
         "the granted preflight reached origin B with its requested method and header",
-        b_log.contains("OPTIONS /cors-preflight origin=http://10.0.2.2:8081 acrm=POST acrh=x-tiger"),
+        b_log.contains("OPTIONS /cors-preflight origin=http://10.0.2.2:8081 acrm=POST acrh=x-stoat"),
         b_log.clone(),
     );
     d.report.check(
@@ -2708,7 +2660,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>, cors_seen: &Arc<
     let field = logged_point_wait(d, window, mark, "browser: field ")?;
     d.click_at(field)?;
     std::thread::sleep(Duration::from_millis(200));
-    d.qmp.type_text("tiger")?;
+    d.qmp.type_text("stoat")?;
     std::thread::sleep(Duration::from_millis(300));
     d.shot("b05-typed-in-form")?;
     let mark = d.mark();
@@ -2716,7 +2668,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>, cors_seen: &Arc<
     d.expect("submitting the form loads the results page", mark, "title=\"Search results\"");
     d.report.check(
         "the form's GET query reached the server",
-        seen.lock().expect("log").iter().any(|r| r.starts_with("GET /search?q=tiger")),
+        seen.lock().expect("log").iter().any(|r| r.starts_with("GET /search?q=stoat")),
         "",
     );
 
@@ -2741,7 +2693,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>, cors_seen: &Arc<
         "the stored cookie is sent back on the next request",
         seen.lock().expect("log").iter().any(|r| {
             r.starts_with("GET /cookie-check")
-                && r.split('|').nth(1).is_some_and(|cookies| cookies.split(';').any(|cookie| cookie.trim() == "tiger=ok"))
+                && r.split('|').nth(1).is_some_and(|cookies| cookies.split(';').any(|cookie| cookie.trim() == "stoat=ok"))
         }),
         "",
     );
@@ -3017,7 +2969,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>, cors_seen: &Arc<
     // 9b. Degraded shell: the guest itself removes the helper from /home, then a
     // script page must still render and explain why its script did not run.
     crate::scenario02::focus(d, terminal)?;
-    d.type_line("rm /home/tiger/.tiger-browser/js")?;
+    d.type_line("rm /home/stoat/.stoat-browser/js")?;
     std::thread::sleep(Duration::from_millis(1200));
     crate::scenario02::focus(d, window)?;
     let mark = d.mark();
@@ -3046,7 +2998,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>, cors_seen: &Arc<
     // Close both tabs: the window ends with the last one.
     chord(d, "ctrl", "w")?;
     chord(d, "ctrl", "w")?;
-    d.expect("closing the last tab closes the browser window", mark, "tiger-browser status=");
+    d.expect("closing the last tab closes the browser window", mark, "stoat-browser status=");
     std::thread::sleep(Duration::from_millis(1000));
     let mark = d.mark();
     d.double_click_at(ICON)?;
@@ -3187,7 +3139,7 @@ fn wait_for_any(d: &mut Driver<'_>, from: usize, needles: &[&str], timeout: Dura
 
 /// Reproducible speed benchmark: six render-blocking stylesheets behind one
 /// keep-alive origin, a warm navigation from the cache, then real websites.
-/// Run with `TIGER_BROWSER_PERF=1 cargo xtask browser --tcg --mem 1024`.
+/// Run with `STOAT_BROWSER_PERF=1 cargo xtask browser --tcg --mem 1024`.
 fn perf_scenario(d: &mut Driver<'_>, _seen: &Arc<Mutex<Vec<String>>>, perf: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     std::thread::sleep(Duration::from_millis(1500));
     let mark = d.mark();
@@ -3306,7 +3258,7 @@ pub fn run_persistence(guest: &mut Guest, shots: &Path, report: &mut Report) -> 
     let mark = d.mark();
     d.double_click_at(ICON)?;
     d.expect("after a reboot the browser still launches from its icon", mark, "Browser running in Ring 3");
-    if std::env::var_os("TIGER_BROWSER_PERF").is_some() {
+    if std::env::var_os("STOAT_BROWSER_PERF").is_some() {
         d.expect("the profile was read after the power cycle", mark, "browser: profile:");
         return Ok(());
     }

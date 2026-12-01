@@ -1,10 +1,10 @@
-//! TigerGlass materials: the compositor's liquid-glass surfaces.
+//! StoatGlass materials: the compositor's liquid-glass surfaces.
 //!
 //! The desktop compositor calls [`begin`] before it repaints a damaged
 //! rectangle, naming the part of the scene that is valid to read (the damaged
 //! rectangle grown by [`MARGIN`]). While that is in force, [`frost`] draws a
 //! glass surface over the pixels already composited behind it (see
-//! `tiger_gfx::liquid`): blurred, tinted backdrop in the body and lensed sharp
+//! `stoat_gfx::liquid`): blurred, tinted backdrop in the body and lensed sharp
 //! backdrop in the rim. The caller then draws its content, and [`light`] adds
 //! the specular rim and edge shading on top; [`shadow`] draws the elevation
 //! shadow before any of it. Outside the compositor (a Ring 3 application
@@ -26,11 +26,11 @@
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 
-use tiger_gfx::canvas::Canvas;
-use tiger_gfx::color::Color;
-use tiger_gfx::geom::Rect;
-use tiger_gfx::glass::{GlassParams, GlassScratch};
-use tiger_gfx::liquid::{Hotspot, Lens, Lighting, LiquidParams};
+use stoat_gfx::canvas::Canvas;
+use stoat_gfx::color::Color;
+use stoat_gfx::geom::Rect;
+use stoat_gfx::glass::{GlassParams, GlassScratch};
+use stoat_gfx::liquid::{Hotspot, Lens, Lighting, LiquidParams};
 
 /// The kinds of glass surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,7 +226,7 @@ struct Spec {
 const fn spec(material: Material) -> Spec {
     match material {
         Material::Clear => Spec {
-            tint: Color::rgba(10, 16, 30, 28),
+            tint: Color::rgba(14, 29, 23, 48),
             adapt: 34,
             max_tint: 112,
             saturation: 368,
@@ -253,7 +253,7 @@ const fn spec(material: Material) -> Spec {
             contact_alpha: 74,
         },
         Material::Regular => Spec {
-            tint: Color::rgba(16, 22, 34, 112),
+            tint: Color::rgba(24, 40, 32, 146),
             adapt: 98,
             max_tint: 204,
             saturation: 320,
@@ -280,7 +280,7 @@ const fn spec(material: Material) -> Spec {
             contact_alpha: 92,
         },
         Material::Smoked => Spec {
-            tint: Color::rgba(7, 11, 18, 184),
+            tint: Color::rgba(17, 29, 23, 204),
             adapt: 44,
             max_tint: 232,
             saturation: 348,
@@ -307,7 +307,7 @@ const fn spec(material: Material) -> Spec {
             contact_alpha: 104,
         },
         Material::Frosted => Spec {
-            tint: Color::rgba(12, 18, 30, 126),
+            tint: Color::rgba(24, 39, 31, 184),
             adapt: 80,
             max_tint: 208,
             saturation: 308,
@@ -334,7 +334,7 @@ const fn spec(material: Material) -> Spec {
             contact_alpha: 102,
         },
         Material::Inactive => Spec {
-            tint: Color::rgba(22, 28, 40, 174),
+            tint: Color::rgba(28, 40, 33, 184),
             adapt: 58,
             max_tint: 220,
             saturation: 276,
@@ -361,7 +361,7 @@ const fn spec(material: Material) -> Spec {
             contact_alpha: 60,
         },
         Material::Dense => Spec {
-            tint: Color::rgba(14, 19, 28, 208),
+            tint: Color::rgba(20, 33, 27, 220),
             adapt: 38,
             max_tint: 240,
             saturation: 256,
@@ -397,11 +397,26 @@ fn lerp_i(a: i32, b: i32, t: i32) -> i32 {
 
 /// The row of the table for a blend: a linear mix of two materials.
 fn spec_of(blend: Blend) -> Spec {
-    let a = spec(blend.from);
+    let for_mode = |material| {
+        let mut spec = spec(material);
+        if crate::ui::theme::palette::is_light() {
+            let color = match material {
+                Material::Dense | Material::Smoked => 0xf1eee5,
+                Material::Clear | Material::Inactive => 0xe4e9df,
+                Material::Regular | Material::Frosted => 0xf8f5eb,
+            };
+            spec.tint = Color::hex(color).with_alpha(spec.tint.a().max(208));
+            spec.max_tint = 246;
+            spec.adapt = 0;
+            spec.dispersion /= 3;
+        }
+        spec
+    };
+    let a = for_mode(blend.from);
     if blend.t == 0 || blend.from == blend.to {
         return a;
     }
-    let b = spec(blend.to);
+    let b = for_mode(blend.to);
     let t = blend.t as i32;
     let m = |x: i32, y: i32| lerp_i(x, y, t);
     Spec {
@@ -464,9 +479,9 @@ fn params(blend: impl Into<Blend>, tier: Tier, area: i64) -> LiquidParams {
 }
 
 /// An opaque stand-in for a material, used by the Reduced tier: the tint laid
-/// over a solid dark base so text keeps its contrast with no backdrop at all.
+/// over a solid base so text keeps its contrast without the backdrop.
 fn opaque(blend: Blend) -> Color {
-    Color::hex(0x1E222A).lerp(spec_of(blend).tint.with_alpha(255), 70)
+    crate::ui::theme::palette::surface().lerp(spec_of(blend).tint.with_alpha(255), 70)
 }
 
 /// Paints the glass material `material` over `rect` (local coordinates of
@@ -569,7 +584,7 @@ pub fn lighting(material: impl Into<Blend>, touch: Touch) -> Lighting {
     let (tx, ty) = touch.tilt;
     let dir = (LIGHT_DIR.0 + tx, LIGHT_DIR.1 + ty);
     // A tilt only ever moves the light a little; keep it a unit vector.
-    let len = (tiger_gfx::color::isqrt((dir.0 * dir.0 + dir.1 * dir.1) as u64) as i32).max(1);
+    let len = (stoat_gfx::color::isqrt((dir.0 * dir.0 + dir.1 * dir.1) as u64) as i32).max(1);
     let dir = (dir.0 * 256 / len, dir.1 * 256 / len);
     Lighting {
         dir: (dir.0.clamp(-256, 256), dir.1.clamp(-256, 256)),
@@ -619,7 +634,7 @@ pub fn shadow(canvas: &mut Canvas, rect: Rect, radius: i32, material: impl Into<
 }
 
 /// The strengths of a surface's elevation shadow, for callers that draw it
-/// from precomputed profiles (`tiger_gfx::shadow::BoxShadow`, which windows
+/// from precomputed profiles (`stoat_gfx::shadow::BoxShadow`, which windows
 /// keep because it is much cheaper than a per-pixel distance field): the peak
 /// opacity of the ambient and of the contact shadow, and how far down the
 /// ambient one is shifted.

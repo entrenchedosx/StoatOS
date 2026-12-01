@@ -1,17 +1,17 @@
 //! Desktop icons: application shortcuts plus real files and folders from
-//! `/home/tiger/Desktop`. Files are read through the VFS, so creating or
+//! `/home/stoat/Desktop`. Files are read through the VFS, so creating or
 //! deleting one here changes the filesystem and survives reboot.
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use tiger_gfx::canvas::Canvas;
-use tiger_gfx::color::Color;
-use tiger_gfx::font::Align;
-use tiger_gfx::geom::{Point, Rect};
-use tiger_input::{Button, PointerEvent, PointerKind};
-use tiger_vfs::{DirEntry, NodeKind, VfsError, path};
+use stoat_gfx::canvas::Canvas;
+use stoat_gfx::color::Color;
+use stoat_gfx::font::Align;
+use stoat_gfx::geom::{Point, Rect};
+use stoat_input::{Button, PointerEvent, PointerKind};
+use stoat_vfs::{DirEntry, NodeKind, VfsError, path};
 
 use crate::apps::AppKind;
 use crate::ui::icons::{self, Glyph};
@@ -34,10 +34,10 @@ fn decode_name(encoded: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-pub const DESKTOP_DIR: &str = "/home/tiger/Desktop";
+pub const DESKTOP_DIR: &str = "/home/stoat/Desktop";
 /// Icon positions chosen by dragging, stored separately from display settings
 /// so changing wallpaper/accent cannot overwrite them.
-pub const LAYOUT_PATH: &str = "/home/tiger/tiger-desktop-layout.conf";
+pub const LAYOUT_PATH: &str = "/home/stoat/stoat-desktop-layout.conf";
 const CELL_W: i32 = 96;
 const CELL_H: i32 = 92;
 /// Vertical distance between the tops of two icons in a column.
@@ -202,7 +202,7 @@ impl Shortcuts {
     }
 
     fn save_layout(&self) {
-        let mut text = String::from("# Tiger desktop icon layout\n");
+        let mut text = String::from("# Stoat desktop icon layout\n");
         for (index, position) in self.app_positions.iter().enumerate() {
             if let Some(position) = position {
                 text.push_str(&format!("app\t{index}\t{}\t{}\n", position.x, position.y));

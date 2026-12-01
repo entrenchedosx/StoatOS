@@ -107,7 +107,7 @@ fn idl_inputs(gecko: &Path, root: &Path) -> Result<Vec<PathBuf>> {
         .collect();
     threads.sort();
     idls.extend(threads);
-    idls.push(root.join("userland/ports/xpcomcore/nsITigerProbe.idl"));
+    idls.push(root.join("userland/ports/xpcomcore/nsIStoatProbe.idl"));
     Ok(idls)
 }
 
@@ -129,14 +129,14 @@ fn ensure_headers(gecko: &Path, include: &Path, python: &Path, stage: &Path, roo
     xpcom_build::export_header(gecko, include, "xpcom/base/Logging.h", "mozilla/Logging.h")?;
     xpcom_build::export_header(gecko, include, "xpcom/ds/ArrayIterator.h", "mozilla/ArrayIterator.h")?;
     // `nsCOMPtr.h` uses `mozilla::DebugValue`. The pinned tree's patch used to
-    // hide every stream declaration on TigerOS because libc++ lacked iostreams;
+    // hide every stream declaration on StoatOS because libc++ lacked iostreams;
     // that is no longer true, and XPCOM base cannot compile with the stale
     // branch. Use the pinned source explicitly so a stale dist/include cannot
     // mask a missing patch.
     let dbg_macro = std::fs::read_to_string(gecko.join("mfbt/DbgMacro.h"))?;
-    if dbg_macro.contains("TigerOS libc++ omits the localization") {
+    if dbg_macro.contains("StoatOS libc++ omits the localization") {
         return err(
-            "mfbt/DbgMacro.h still disables mozilla::DebugValue for TigerOS; apply toolchain/mozilla/0002-spidermonkey-configure-and-ostream.patch to the pinned checkout",
+            "mfbt/DbgMacro.h still disables mozilla::DebugValue for StoatOS; apply toolchain/mozilla/0002-spidermonkey-configure-and-ostream.patch to the pinned checkout",
         );
     }
     xpcom_build::export_header(gecko, include, "mfbt/DbgMacro.h", "mozilla/DbgMacro.h")?;
@@ -200,7 +200,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let libc = cbuild::build_libc(&toolchain)?;
     let cxx = libc.cxx.clone().ok_or("the pinned libc++ sources are missing; run `cargo xtask fetch-libcxx`")?;
     // Read the selected toolchain and regenerate both driver wrappers. A stale
-    // `build/tigeros-*.bat` must never be executed just because it exists.
+    // `build/stoatos-*.bat` must never be executed just because it exists.
     let (cc_wrapper, cxx_wrapper) = cbuild::fresh_compiler_wrappers(&stage, &toolchain)?;
     let nspr = util::build_dir().join("c/ports/nspr/libnspr4.a");
     if !nspr.is_file() {
@@ -224,13 +224,13 @@ pub fn run(opts: &Options) -> Result<()> {
             root.join("userland/libc/include"),
             root.join("build/ext/nspr-4.35/nspr/pr/include"),
             root.join("build/ext/nspr-4.35/nspr/lib/libc/include"),
-            root.join("build/ext/nspr-4.35/tiger-src/pr/include"),
+            root.join("build/ext/nspr-4.35/stoat-src/pr/include"),
         ],
         stage: stage.clone(),
     };
     let objects = stage.join("obj");
     xpcom_build::reset_dir(&objects, "XPCOM objects")?;
-    // TigerOS has CLOCK_MONOTONIC. Gecko's configure normally supplies this;
+    // StoatOS has CLOCK_MONOTONIC. Gecko's configure normally supplies this;
     // without it, mozglue's POSIX condvar selects the macOS-only relative wait.
     let defines = [
         "MOZILLA_CLIENT",
@@ -305,7 +305,7 @@ pub fn run(opts: &Options) -> Result<()> {
     cbuild::verify_executable(&elf)?;
     println!("test ELF: {} ({} bytes)", elf.display(), std::fs::metadata(&elf)?.len());
 
-    println!("gate 5/6: boot TigerOS and execute the XPCOM object suite");
+    println!("gate 5/6: boot StoatOS and execute the XPCOM object suite");
     let extra_apps = vec![("xpcom-core-test".to_string(), elf)];
     let startup = vec!["xpcom-core-test".to_string()];
     crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -315,7 +315,7 @@ pub fn run(opts: &Options) -> Result<()> {
         None,
         &extra_apps,
         &startup,
-        Some("tigeros-xpcom-core.img"),
+        Some("stoatos-xpcom-core.img"),
         &[],
     )?;
     let data = stage.join("data.img");
@@ -377,7 +377,7 @@ pub fn run(opts: &Options) -> Result<()> {
     );
     let result = done_wait.is_ok() && exit_wait.is_ok() && shutdown.is_ok() && report.accepted();
     let verdict = format!(
-        "TigerOS XPCOM object foundation: {}\nchecks={}/{} failures={}\nserial={}\n",
+        "StoatOS XPCOM object foundation: {}\nchecks={}/{} failures={}\nserial={}\n",
         if result { "GUEST-VERIFIED" } else { "FAILED" },
         report.passed,
         EXPECTED_CHECKS.len(),

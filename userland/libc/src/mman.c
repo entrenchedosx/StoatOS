@@ -35,7 +35,7 @@ void *mmap(void *address, size_t length, int protection, int flags, int fd, off_
         errno = EINVAL;
         return MAP_FAILED;
     }
-    long result = tiger_syscall6(TIGER_SYS_MMAP, (long)address, (long)length, protection, flags, fd, (long)offset);
+    long result = stoat_syscall6(STOAT_SYS_MMAP, (long)address, (long)length, protection, flags, fd, (long)offset);
     if (result < 0) {
         errno = (int)-result;
         return MAP_FAILED;
@@ -56,7 +56,7 @@ void *mremap(void *old_address, size_t old_size, size_t new_size, int flags, ...
         new_address = va_arg(arguments, uintptr_t);
         va_end(arguments);
     }
-    long result = tiger_syscall6(TIGER_SYS_MREMAP, (long)old_address, (long)old_size, (long)new_size, flags, (long)new_address, 0);
+    long result = stoat_syscall6(STOAT_SYS_MREMAP, (long)old_address, (long)old_size, (long)new_size, flags, (long)new_address, 0);
     if (result < 0) {
         errno = (int)-result;
         return MAP_FAILED;
@@ -67,23 +67,23 @@ void *mremap(void *old_address, size_t old_size, size_t new_size, int flags, ...
 int munmap(void *address, size_t length)
 {
     size_t rounded = (length + PAGE - 1) / PAGE * PAGE;
-    return (int)__tiger_result(tiger_syscall(TIGER_SYS_MUNMAP, (long)address, (long)rounded, 0, 0));
+    return (int)__stoat_result(stoat_syscall(STOAT_SYS_MUNMAP, (long)address, (long)rounded, 0, 0));
 }
 
 int mprotect(void *address, size_t length, int protection)
 {
     size_t rounded = (length + PAGE - 1) / PAGE * PAGE;
-    return (int)__tiger_result(tiger_syscall(TIGER_SYS_MPROTECT, (long)address, (long)rounded, protection, 0));
+    return (int)__stoat_result(stoat_syscall(STOAT_SYS_MPROTECT, (long)address, (long)rounded, protection, 0));
 }
 
 int msync(void *address, size_t length, int flags)
 {
     size_t rounded = (length + PAGE - 1) / PAGE * PAGE;
-    return (int)__tiger_result(tiger_syscall(TIGER_SYS_MSYNC, (long)address, (long)rounded, flags, 0));
+    return (int)__stoat_result(stoat_syscall(STOAT_SYS_MSYNC, (long)address, (long)rounded, flags, 0));
 }
 
 int madvise(void *address, size_t length, int advice)
 {
     size_t rounded = (length + PAGE - 1) / PAGE * PAGE;
-    return (int)__tiger_result(tiger_syscall(TIGER_SYS_MADVISE, (long)address, (long)rounded, advice, 0));
+    return (int)__stoat_result(stoat_syscall(STOAT_SYS_MADVISE, (long)address, (long)rounded, advice, 0));
 }

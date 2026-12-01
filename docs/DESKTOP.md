@@ -11,8 +11,8 @@ input and focus to it.
 ## Processes
 
 Open it from the launcher or enter `open processes` in Terminal. It is a
-Ring 3 TigerUI application; see [USER_APPS.md](USER_APPS.md) for its behaviour.
-`/bin/tiger-status.elf` is the small worker it can start; the worker publishes text
+Ring 3 StoatUI application; see [USER_APPS.md](USER_APPS.md) for its behaviour.
+`/bin/stoat-status.elf` is the small worker it can start; the worker publishes text
 with `GUI_TEXT` and reads its stdin queue, which is limited to 255 bytes plus a
 newline.
 
@@ -23,13 +23,13 @@ nearest the taskbar: a graphical process that exits abnormally, an application t
 ignores a close request for a second and is stopped, an application that cannot be
 launched. Four cards are visible at most, each stays six seconds or until clicked,
 and an identical message is folded into one card with a repeat count. Queue policy
-is the host-tested `tiger_util::notices` model; the painter is
+is the host-tested `stoat_util::notices` model; the painter is
 `kernel/src/desktop/toast.rs`.
 
 ## Cross-window file drag and drop
 
 File drags are coordinated by the kernel, not by sharing application pointers.
-A source calls `DRAG_BEGIN` with its window, a `TIGER-FILES/1` payload and the
+A source calls `DRAG_BEGIN` with its window, a `STOAT-FILES/1` payload and the
 copy/move flag. The kernel validates the source window, operation, 64 KiB bound,
 path count (128), path length (2048), absolute-path spelling and absence of
 control characters or `.`/`..` components, then owns a copy of the payload. The
@@ -56,7 +56,7 @@ protocol, but only the single-path cross-window paths have QEMU coverage.
 ## System clipboard
 
 The shell owns one 64 KiB clipboard. Text is stored as UTF-8; file selections use
-the same typed `TIGER-FILES/1` line format as drag payloads. Malformed or foreign
+the same typed `STOAT-FILES/1` line format as drag payloads. Malformed or foreign
 file text is rejected instead of being interpreted as a path. The clipboard is
 copied into kernel memory, so it remains readable after the source window exits.
 File references are revalidated and permission-checked when pasted, and stale cut
@@ -71,7 +71,7 @@ leave, click, menu opening, target replacement or window destruction. The shell
 provides tooltips for desktop application/file icons, taskbar buttons and window
 control buttons; Files provides delayed tooltips for its toolbar and sort
 headers. Pressed, hovered, focused, selected and disabled states use the shared
-TigerUI widgets.
+StoatUI widgets.
 
 The cursor set contains Arrow, Hand, IBeam, horizontal/vertical/both diagonal
 resizes, Move, Drag, Copy, Forbidden and Busy sprites. The window manager chooses
@@ -94,7 +94,7 @@ Cursor changes damage only the old and new cursor rectangles.
 | Files tabs | WORKING | per-tab folder, selection, scroll and back/forward history; Ctrl+T/W/Tab/Shift+Tab/Shift+T and visible +, close and reopen controls are driven by `cargo xtask ux` T2–T9 |
 | Files mounted file systems | WORKING | sidebar rows are rebuilt from `/sys/mounts`, show the real path and navigate through the normal VFS; `cargo xtask ux` T0–T1 enters every mount present in the VM. No removable media is attached, and F5 (not hot-plug) refreshes the list |
 | Desktop icon positions and New Folder | WORKING | pointer drag, VFS-backed folder and reboot persistence verified |
-| Files Trash, restore and Empty Trash | WORKING | Delete moves to `/home/tiger/.Trash`; Ctrl+Z and the Trash page restore without overwriting; permanent deletion and Empty Trash require confirmation; `cargo xtask ux` covers the first and second boot |
+| Files Trash, restore and Empty Trash | WORKING | Delete moves to `/home/stoat/.Trash`; Ctrl+Z and the Trash page restore without overwriting; permanent deletion and Empty Trash require confirmation; `cargo xtask ux` covers the first and second boot |
 
 ## Not yet done
 
@@ -107,11 +107,11 @@ limited pointer-driven coverage.
 ## File associations
 
 Opening a file from Files (Enter or double-click) uses
-`tiger_util::assoc` (host-tested): `.elf` runs as a process, known text types
+`stoat_util::assoc` (host-tested): `.elf` runs as a process, known text types
 (`txt md log conf toml json rs py ...`) open in Notes, `.zip` opens the Archive
 window (list and extract; bounded stored/DEFLATE reader), `.png`/`.jpg`/`.jpeg`/
 `.bmp` open the unprivileged Image Viewer, and `.pdf` opens the unprivileged PDF
-Reader. `.csv` opens in TigerSheet, the real spreadsheet editor hosted by the
+Reader. `.csv` opens in StoatSheet, the real spreadsheet editor hosted by the
 unprivileged Notes process. Known binary types such as `.img` report that no
 application is associated. Anything else is decided from the first 512 bytes
 (text opens in Notes, binary is declined). Files also creates a stored ZIP from
@@ -123,7 +123,7 @@ xtask ux`; the viewer fits by default, uses `+`/`-` to zoom, `1` for 100%, `0`
 to reset and Left/Right to move through the folder. JPEG is baseline sequential
 only; progressive/arithmetic/CMYK files are refused with an error, and the PDF
 reader reports its documented subset limits instead of pretending to render
-them. The same UX run saves a CSV from TigerSheet, double-clicks it in Files,
+them. The same UX run saves a CSV from StoatSheet, double-clicks it in Files,
 and checks the reopened computed and error values.
 smoke02 checks the declined case through the real Files window; `cargo xtask ux`
 exercises the complete archive workflow.
@@ -175,7 +175,7 @@ therefore use persistent storage; files in volatile mounts retain their mount's
 semantics. Save/open logs include a byte count and FNV-1a content hash, allowing
 the integration test to compare exact contents after a new VM boot.
 
-Desktop settings are stored in `/home/tiger/tiger-desktop.conf`, alongside the
+Desktop settings are stored in `/home/stoat/stoat-desktop.conf`, alongside the
 user's documents. The active storage description appears in About and the
 terminal's `about` command. Persistence depends on successfully mounting the
 data device; the kernel's storage status reports a missing or failed mount.

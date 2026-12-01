@@ -1,4 +1,4 @@
-# TigerOS desktop readiness
+# StoatOS desktop readiness
 
 Current release: **3.1.0**.
 
@@ -24,33 +24,33 @@ TCG. Nothing in this document is a compatibility guarantee.
 
 | Area | Status | What a person can do | Evidence / limit |
 | --- | --- | --- | --- |
-| TigerGlass desktop | VERIFIED | Boot to a desktop, use the launcher, taskbar, dock, desktop icons, window focus, drag, resize, snapping, minimising/maximising, Alt+Tab and notifications | `cargo xtask ux`, `interactions`, `smoke02`; no multiple monitors or HiDPI |
+| StoatGlass desktop | VERIFIED | Boot to a desktop, use the launcher, taskbar, dock, desktop icons, window focus, drag, resize, snapping, minimising/maximising, Alt+Tab and notifications | `cargo xtask ux`, `interactions`, `smoke02`; no multiple monitors or HiDPI |
 | Terminal | VERIFIED | Run programs, use pipes, redirection, variables, history, completion and shell lists | `cargo xtask ux`; no job control or tty line discipline |
 | Files — browsing | VERIFIED | Browse Home, Desktop, Documents, Computer, temporary files, system files, programs; breadcrumbs, history, location entry, filter/search, sorting, multiple selection, preview and properties; real tabs keep independent folder, selection, scroll and history; the sidebar lists the kernel's actual mounts | `cargo xtask ux` T0–T9 (371 checks, 0 failed, `build/pdf-ux-final3.log`), `interactions`; no thumbnail grid |
 | Files — tabs | VERIFIED | Open, switch, close and reopen up to eight tabs per window. Each tab owns its folder, selection, scroll offset and back/forward stacks. Keyboard Ctrl+T / Ctrl+W / Ctrl+Tab / Ctrl+Shift+Tab / Ctrl+Shift+T and the visible +, close and reopen controls all drive the same state | `cargo xtask ux` T2–T9; last tab cannot be closed (use the window button); closed-tab history is per window, not persisted across a restart |
-| Files — mounted file systems | VERIFIED | The File systems section is rebuilt from `/sys/mounts`, labels each readable name and shows the real path; clicking a row navigates through the normal VFS path code. Entries whose root cannot be listed are omitted; no drive is fabricated | `cargo xtask ux` T0–T1; QEMU mounts root (`ramfs`), `/home` (`tiger-cow-v2`) and `/sys` (`sysfs`); no removable media is present in this VM; F5 rescans, there is no hot-plug event or unmount action |
+| Files — mounted file systems | VERIFIED | The File systems section is rebuilt from `/sys/mounts`, labels each readable name and shows the real path; clicking a row navigates through the normal VFS path code. Entries whose root cannot be listed are omitted; no drive is fabricated | `cargo xtask ux` T0–T1; QEMU mounts root (`ramfs`), `/home` (`stoat-cow-v2`) and `/sys` (`sysfs`); no removable media is present in this VM; F5 rescans, there is no hot-plug event or unmount action |
 | Files — transfer | VERIFIED | Copy, cut, paste, duplicate, drag between Files windows (including a fast one-move drag), and recover copied/cut items from the system clipboard | `interactions` (116/116), `ux`; no desktop-shortcut-to-Files drop |
 | Files — safety | VERIFIED | Delete moves to Trash; Ctrl+Z restores the last move; Trash lists removed items, restores them without overwriting, and can be emptied only after confirmation | `cargo xtask ux` (371 checks, 0 failed, `build/pdf-ux-final3.log`) and `files` host tests (3/3); see below |
-| Files — ZIP archives | VERIFIED | Open a `.zip` through its association, list its entries, extract to a chosen folder, create a new `.zip` from a selection, edit an extracted document, round-trip it, and move the archive through Trash | `cargo xtask ux` H1–H10; `cargo test -p tiger-vfs zip --lib` (9/9); stored-only creation, bounded reader, no encryption/ZIP64; see below |
+| Files — ZIP archives | VERIFIED | Open a `.zip` through its association, list its entries, extract to a chosen folder, create a new `.zip` from a selection, edit an extracted document, round-trip it, and move the archive through Trash | `cargo xtask ux` H1–H10; `cargo test -p stoat-vfs zip --lib` (9/9); stored-only creation, bounded reader, no encryption/ZIP64; see below |
 | Image Viewer | VERIFIED | Double-click a PNG, JPEG or BMP in Files, launch Image Viewer from the launcher/search, or run `image <path>` in the Terminal. The unprivileged Ring 3 viewer decodes the real file bytes through the user VFS, fits the source with its aspect ratio, supports 100% and real zoom, previous/next in the same folder, and shows the filename plus decoded dimensions in the window title. Corrupt or unsupported files produce an in-window error | `cargo xtask ux` V0–V8 (371 checks, 0 failed, `build/pdf-ux-final3.log`); framebuffer samples of the PNG/BMP quadrants and a real 32x24 JPEG's quadrants; no EXIF/pan; see below |
 | PDF Reader | VERIFIED | Double-click a `.pdf` in Files or launch PDF Reader from the launcher/search. The unprivileged viewer parses the document from disk, renders text, vector paths and embedded JPEG/Flate images into a real page surface, supports next/previous/first/last, scrolling, Fit/100%/real zoom (each zoom re-renders), and reports malformed/encrypted/unsupported content in-window | `cargo xtask ux` P0–P10 in 371 checks, 0 failed (`build/pdf-ux-final3.log`); page 1/2 framebuffer mismatch 123,170 pixels, zoom mismatch 157,648, embedded JPEG pixel and malformed/encrypted errors asserted; see below |
-| TigerSheet | VERIFIED | Open the spreadsheet from the launcher or double-click a `.csv` in Files. Enter text, numbers and real formulas (`=SUM`, `=AVERAGE`, `=MIN`, `=MAX`, cell references, `+ - * /` and parentheses); dependent cells recalculate as a referenced cell is edited. Rectangular ranges, row/column insert and delete, Save/Save As/Open through the native picker and an overwrite guard are provided. Out-of-range, circular, divide-by-zero, non-numeric and malformed formulas become visible cell errors and never crash the desktop | `cargo xtask ux` W0–W9 in 371 checks, 0 failed (`build/pdf-ux-final3.log`); framebuffer crop changes from `15` to `24` after editing B2, a 95-byte CSV is read back through the VFS, and a Files double-click restores the values; see below |
+| StoatSheet | VERIFIED | Open the spreadsheet from the launcher or double-click a `.csv` in Files. Enter text, numbers and real formulas (`=SUM`, `=AVERAGE`, `=MIN`, `=MAX`, cell references, `+ - * /` and parentheses); dependent cells recalculate as a referenced cell is edited. Rectangular ranges, row/column insert and delete, Save/Save As/Open through the native picker and an overwrite guard are provided. Out-of-range, circular, divide-by-zero, non-numeric and malformed formulas become visible cell errors and never crash the desktop | `cargo xtask ux` W0–W9 in 371 checks, 0 failed (`build/pdf-ux-final3.log`); framebuffer crop changes from `15` to `24` after editing B2, a 95-byte CSV is read back through the VFS, and a Files double-click restores the values; see below |
 | Notes | VERIFIED | Edit, select, undo/redo, save/open through the native picker, discard guard, reopen exact bytes after a power cycle | `smoke02`, `ux`, `productivity` |
-| Apps / TigerPKG | VERIFIED | Browse ready packages, inspect publisher/signature/size/permissions, install, upgrade, uninstall, keep app data unless purged, launch from launcher/dock, survive reboot | `cargo xtask apps` (53/53), `pkgflow`, `diskfull`; no per-app capabilities |
+| Apps / StoatPKG | VERIFIED | Browse ready packages, inspect publisher/signature/size/permissions, install, upgrade, uninstall, keep app data unless purged, launch from launcher/dock, survive reboot | `cargo xtask apps` (53/53), `pkgflow`, `diskfull`; no per-app capabilities |
 | Browser | VERIFIED | Render HTML/CSS, run the bounded JavaScript subset, HTTPS with certificate validation, PNG, forms, cookies/storage, tabs and bookmarks | `cargo xtask browser`; own engine, not Firefox/Chromium |
 | Settings | VERIFIED (subset) | Accent, wallpaper, 12/24-hour clock, pointer speed, glass tier, reduce motion and desktop icons apply live and persist | `smoke02` (154/154); other pages are listed as missing below |
 | Processes / System Information | VERIFIED | See live processes, end a program, read kernel/memory/storage/network/device facts | `smoke02`, `ux`; no invented CPU percentage |
 | Calculator, Help, Code | FUNCTIONAL | Calculator arithmetic, in-system help, C editing/building/running through the installed developer tools | No dedicated final-tree guest gate for Calculator/Help; Code is not asserted by an editing gate |
-| TigerWin | PARTIAL | Double-click compatible `.exe` files and run the implemented Win32/PE subset | `TIGERWIN_COMPATIBILITY.md`, `c-tigerwin`; no CRT, process creation or general Win32 |
+| StoatWin | PARTIAL | Double-click compatible `.exe` files and run the implemented Win32/PE subset | `STOATWIN_COMPATIBILITY.md`, `c-stoatwin`; no CRT, process creation or general Win32 |
 | Installer | PARTIAL | Write a complete Desktop or Security image to a blank SATA disk after two confirmations, verify every written sector and reboot the installed system | Tested only on disposable QEMU disks; no custom partitioning, recovery environment, update channel or physical-hardware validation |
 
 ## This pass: real PDF reading and JPEG images
 
-PDF Reader is the `pdf:` mode of the existing unprivileged `tiger-image` Ring 3
+PDF Reader is the `pdf:` mode of the existing unprivileged `stoat-image` Ring 3
 executable, selected by the kernel's launch argument exactly as Notes selects
 `sheet:`. It has protocol identity `PDF_VIEWER = 14`, its own window and its own
 process, and shares the viewer runtime, VFS facade, font pixels and JPEG decoder
-already in the boot image. `tiger_util::assoc` maps `.pdf` to
+already in the boot image. `stoat_util::assoc` maps `.pdf` to
 `Handler::PdfViewer`; Files' Enter/double-click, the Terminal's `open` command
 and the Super launcher all reach the same application. `.jpg` and `.jpeg` now
 map to `Handler::ImageViewer` instead of `Unsupported`.
@@ -77,12 +77,12 @@ filename and `page/total`.
 
 ### PDF and JPEG acceptance and evidence
 
-The UX image seeds the real 2,199-byte `tiger.pdf`, a 43-byte malformed file, a
+The UX image seeds the real 2,199-byte `stoat.pdf`, a 43-byte malformed file, a
 208-byte encrypted file and a 672-byte composite-font file under
-`/home/tiger/Documents/pdfs`, plus a real 887-byte baseline JPEG (32x24, 4:2:0)
+`/home/stoat/Documents/pdfs`, plus a real 887-byte baseline JPEG (32x24, 4:2:0)
 in Pictures. They are ordinary user files on the guest disk, not framebuffer
 patterns. `cargo xtask ux` P0 launches PDF Reader by searching `pdf` in the
-launcher; P2 double-clicks `tiger.pdf`, asserts the Files association log, the
+launcher; P2 double-clicks `stoat.pdf`, asserts the Files association log, the
 `pdf: opened ... pages=2` parse, the Ring 3 process and window title, and samples
 the rendered page at four points: white background, red block, blue triangle and
 the embedded JPEG (actual framebuffer `[19,181,26]`). P3 flips to page 2,
@@ -115,17 +115,17 @@ and EXIF-rotated JPEGs are refused rather than mis-rendered. PDF images are
 limited to 4096 px per edge and 2,000,000 pixels; a page is limited to the same
 surface bounds.
 
-**Image budget:** the shared `tiger-image` ELF is **206,881 bytes packed**
-(`bin/tiger-image.elf.z`) and the product initramfs is **2795 KiB**, leaving
+**Image budget:** the shared `stoat-image` ELF is **206,881 bytes packed**
+(`bin/stoat-image.elf.z`) and the product initramfs is **2795 KiB**, leaving
 **60 KiB** below the unchanged **2856 KiB** budget; the UX image carrying the
 fixtures is **2838 KiB**. The final size was reached by keeping one runtime copy
 (no second PDF ELF), enabling lld identical-code folding and `opt-level = "z"`
 for the shared userspace application crate, and removing no product application
 or probe. The measured product/UX sizes are recorded in `BOOT_MEMORY.md`.
 
-## Previous pass: unprivileged TigerSheet
+## Previous pass: unprivileged StoatSheet
 
-TigerSheet is the spreadsheet mode of the existing unprivileged `tiger-notes`
+StoatSheet is the spreadsheet mode of the existing unprivileged `stoat-notes`
 Ring 3 executable, selected by the `sheet:` launch argument. It has its own
 protocol identity `SHEET = 13` and its own window, but shares the application
 runtime already present in the boot image. That is deliberate image
@@ -147,20 +147,20 @@ rejected with a status message. Save writes the displayed values (formulas are
 saved as their results, which is the documented CSV meaning of this app) and
 trailing empty cells are trimmed.
 
-`tiger_util::assoc` maps `.csv` to `Handler::Sheet`; Files' Enter/double-click
+`stoat_util::assoc` maps `.csv` to `Handler::Sheet`; Files' Enter/double-click
 and the launcher use the same application identity. `.tsv` remains text. Save
 As onto an existing name requires the picker's second Enter, and Escape cancels
 without opening or truncating the target. The close guard asks before discarding
 unsaved edits.
 
-### TigerSheet acceptance and evidence
+### StoatSheet acceptance and evidence
 
-`cargo xtask ux` opens Files at Home, launches TigerSheet by typing `sheet` into
+`cargo xtask ux` opens Files at Home, launches StoatSheet by typing `sheet` into
 the Super launcher, and fills a real table through cell clicks and keyboard
 entry. It checks that D2 changes from `15` to `24` after B2 is edited, compares
 the framebuffer crop of D2 before and after (hashes `0xd6ce...` to
 `0x1512...`), and asserts every error class. Ctrl+S writes
-`/home/tiger/sheet-budget.csv`; `c-cat ... | c-count` reports exactly
+`/home/stoat/sheet-budget.csv`; `c-cat ... | c-count` reports exactly
 `bytes=95 lines=4`, and the direct `c-cat` shows the first row. The workflow
 then opens Save As, chooses the pre-existing `sheet-keep.csv`, presses Enter to
 arm the overwrite, presses Escape, and reads the unchanged `keep,42` bytes back.
@@ -179,14 +179,14 @@ external XLSX/ODS compatibility is claimed.
 
 ## Previous pass: unprivileged Image Viewer
 
-The Image Viewer is a new `tiger-image` ELF in the existing Ring 3 application
+The Image Viewer is a new `stoat-image` ELF in the existing Ring 3 application
 framework, not a kernel-hosted screen. Its source is
-`crates/tiger-client-apps/src/apps/image_viewer.rs`; the protocol identity is
+`crates/stoat-client-apps/src/apps/image_viewer.rs`; the protocol identity is
 `IMAGE_VIEWER = 12` (`External = 11` remains reserved for arbitrary clients).
 It reads files with the same `crate::fs` user-VFS facade as Files and has no
 kernel capability, broader filesystem permission or test-only read path.
 
-The association is data-driven in `tiger_util::assoc`: `.png` and `.bmp` map to
+The association is data-driven in `stoat_util::assoc`: `.png` and `.bmp` map to
 `Handler::ImageViewer`, and `is_image_name` is the shared predicate. Files'
 Enter/double-click handler and the Terminal's `image <path>` command both use
 that decision. (The current pass added baseline JPEG to this same decoder and
@@ -228,9 +228,9 @@ Delete press. That is an unacceptable default for an everyday file manager.
 The new default is recoverable:
 
 * **Delete outside Trash** shows a confirmation, then renames the item to
-  `/home/tiger/.Trash/<name>`. A collision gets a unique name, so nothing is
+  `/home/stoat/.Trash/<name>`. A collision gets a unique name, so nothing is
   overwritten. The original path is written first to
-  `/home/tiger/.Trash/.info/<name>`; a failed move removes that sidecar and
+  `/home/stoat/.Trash/.info/<name>`; a failed move removes that sidecar and
   leaves the source untouched.
 * **Ctrl+Z** restores the most recent multi-item move. The original path is
   re-read from the sidecar, normalised, and accepted only when it is a writable
@@ -257,11 +257,11 @@ drop, and `interactions` covers the resulting cross-window move and Ctrl-copy.
 
 ### Acceptance criteria and evidence
 
-Host regressions in `tiger-client-apps` cover the decision boundary and the
+Host regressions in `stoat-client-apps` cover the decision boundary and the
 untrusted restore metadata:
 
 ```
-cargo test -p tiger-client-apps --lib files::tests
+cargo test -p stoat-client-apps --lib files::tests
 ```
 
 The QEMU workflow is `cargo xtask ux --tcg --mem 1024`, retained as
@@ -284,13 +284,13 @@ opens a `.zip` association in a dedicated **Archive** window, lists the central
 directory, and extracts through the ordinary user VFS. The same Files action
 creates a real archive from a selection:
 
-* `crates/tiger-vfs/src/zip.rs` is a bounded parser and writer. It reads stored
+* `crates/stoat-vfs/src/zip.rs` is a bounded parser and writer. It reads stored
   and raw-DEFLATE members, verifies local and central headers, checks CRC-32,
   rejects duplicate names, encrypted entries, ZIP64, multi-disk archives and
   unknown compression methods with a plain explanation. It owns the file bytes
   for the lifetime of a window.
 * The **Archive** window is opened by Files for `.zip` files and runs as the
-  existing isolated `tiger-files` program, not a new privileged app or kernel
+  existing isolated `stoat-files` program, not a new privileged app or kernel
   feature. Its destination field, `Extract`, row selection and keyboard focus
   are real controls; a corrupt or unsupported archive shows an error instead of
   an empty list.
@@ -330,7 +330,7 @@ contains the real `archive: opened`, `archive: extracted`,
 Host parser tests cover the format and security boundary:
 
 ```text
-cargo test -p tiger-vfs zip --lib
+cargo test -p stoat-vfs zip --lib
 ```
 
 Limits are deliberate: a 24 MiB archive, 8 MiB per member, 32 MiB total output,
@@ -386,9 +386,9 @@ kernel permission.
 inside the guest:
 
 * **T0** presses F5, reads the reported mount rows and requires exactly the real
-  `ramfs` root, `tiger-cow-v2` `/home` and `sysfs` `/sys` entries.
+  `ramfs` root, `stoat-cow-v2` `/home` and `sysfs` `/sys` entries.
 * **T1** clicks each sidebar row with the pointer and matches the resulting VFS
-  listing (`/` contains `bin`, `home`, `sys`; `/home` contains `tiger`; `/sys`
+  listing (`/` contains `bin`, `home`, `sys`; `/home` contains `stoat`; `/sys`
   contains `mounts`).
 * **T2–T5** open a second tab, navigate it independently to Documents, select
   row 0 there, then switch back and require the first tab's selected row 61 and
@@ -412,14 +412,14 @@ These are real gaps, not hidden by the implemented rows above.
 | Mission area | Status | Missing part |
 | --- | --- | --- |
 | Files | PARTIAL | Thumbnail view, modification-time column (the VFS `DirEntry` has no timestamp), file-association editor, encrypted/ZIP64 archives, removable-media mount/unmount and hot-plug handling |
-| Document and media apps | PARTIAL | Music/video player, calendar and screenshot utility are missing. TigerSheet covers light CSV spreadsheet work; the Image Viewer covers PNG, baseline JPEG and BMP; PDF Reader covers a bounded document subset; Notes/Code cover text; Files opens and creates ZIP archives. EXIF orientation, progressive/CMYK JPEG, panning and image editing are not implemented |
+| Document and media apps | PARTIAL | Music/video player, calendar and screenshot utility are missing. StoatSheet covers light CSV spreadsheet work; the Image Viewer covers PNG, baseline JPEG and BMP; PDF Reader covers a bounded document subset; Notes/Code cover text; Files opens and creates ZIP archives. EXIF orientation, progressive/CMYK JPEG, panning and image editing are not implemented |
 | Application Centre | PARTIAL | Discovery is the packages handed to the image; there is no remote catalogue, download progress or signed update feed. Install/remove/update of a supplied package is real |
 | Settings | PARTIAL | Display mode/resolution, audio device and volume, networking, storage, users, accessibility, power management and a keyboard layout editor. Resolution remains a boot parameter; volume lives in the top bar |
-| Accounts and onboarding | MISSING | No kernel-enforced users, login screen, initial account setup, language/timezone picker or welcome flow. The single `tiger` identity is not an account |
+| Accounts and onboarding | MISSING | No kernel-enforced users, login screen, initial account setup, language/timezone picker or welcome flow. The single `stoat` identity is not an account |
 | Installer and recovery | BLOCKED | Destructive install, ESP/boot entries, rollback and recovery media remain disabled until a separately tested safety design exists |
-| Updates | PARTIAL | Package upgrade is transactional for a supplied `.tapp`; there is no OS update channel, signature policy or rollback partition |
-| Compatibility | PARTIAL | TigerWin implements a bounded subset; Firefox/Gecko and Chromium are blocked by documented port prerequisites |
-| Developer tools | PARTIAL | Host-side SDK and installed TigerDev tooling exist; there is no complete on-device native toolchain for arbitrary third-party projects |
+| Updates | PARTIAL | Package upgrade is transactional for a supplied `.sapp`; there is no OS update channel, signature policy or rollback partition |
+| Compatibility | PARTIAL | StoatWin implements a bounded subset; Firefox/Gecko and Chromium are blocked by documented port prerequisites |
+| Developer tools | PARTIAL | Host-side SDK and installed StoatDev tooling exist; there is no complete on-device native toolchain for arbitrary third-party projects |
 | Accessibility | PARTIAL | Keyboard focus order, reduce motion and readable glass exist; screen reader, magnifier, high-contrast theme and sticky keys do not |
 
 ## Security and permissions
@@ -437,8 +437,8 @@ outside the chosen destination.
 ## Reproduce the claims
 
 ```text
-cargo test -p tiger-vfs zip --lib
-cargo test -p tiger-client-apps --lib
+cargo test -p stoat-vfs zip --lib
+cargo test -p stoat-client-apps --lib
 cargo xtask ux --tcg --mem 1024
 cargo xtask interactions --tcg --mem 1024
 cargo xtask browser --tcg --mem 1024
@@ -450,8 +450,8 @@ Results on the final PDF/JPEG tree: `ux` **371 checks, 0 failed**
 (`build/pdf-ux-final3.log`), `interactions` **116 checks, 0 failed**
 (`build/pdf-interactions.log`), `browser` **316 checks, 0 failed**
 (`build/pdf-browser.log`), and `adversarial` **PASS**
-(`build/pdf-adversarial.log`). Host tests: `tiger-client-apps` **192/192**
-(3 PDF, 2 JPEG), `tiger-util` association **5/5**, and `tiger-protocol`
+(`build/pdf-adversarial.log`). Host tests: `stoat-client-apps` **192/192**
+(3 PDF, 2 JPEG), `stoat-util` association **5/5**, and `stoat-protocol`
 **19/19**. `bootlimit` is **7 checks, 0 failed**
 (`build/pdf-bootlimit-final.log`): the 2855 KiB budget image boots at 128 MiB, an
 oversized image fails with a clear OOM panic and boots at 512 MiB, and a

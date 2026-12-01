@@ -1,4 +1,4 @@
-# TigerOS feature completeness inventory
+# StoatOS feature completeness inventory
 
 Current release: **3.1.0**.
 
@@ -18,7 +18,7 @@ the status claims and the exact evidence; every row here names the gate that
 covers it. Where a row's status changed, the commit and evidence file are named.
 
 Audit basis: `71974e3` plus this pass. Host compilation proves only that the code
-builds; only the named guest gates prove behaviour in TigerOS. Physical-hardware
+builds; only the named guest gates prove behaviour in StoatOS. Physical-hardware
 behaviour is unverified everywhere (QEMU/TCG only).
 
 ## 1. Kernel core
@@ -58,7 +58,7 @@ behaviour is unverified everywhere (QEMU/TCG only).
 | Feature | Status | Missing requirements / limits | Priority | Evidence |
 | --- | --- | --- | --- | --- |
 | VFS, mount table, RAM fs, initramfs, `/sys` | VERIFIED | RAM fs capped at 32 MiB | — | host tests, `smoke02` |
-| Persistent `/home` on Tiger COW FS v2 | VERIFIED | native format; no host-compatible FS | — | `smoke02` (shutdown + reboot) |
+| Persistent `/home` on Stoat COW FS v2 | VERIFIED | native format; no host-compatible FS | — | `smoke02` (shutdown + reboot) |
 | COW FS error handling (rollback, poisoning, corruption fallback) | FUNCTIONAL | host tests only; no hardware fault injection | P3 | host tests |
 | Crash/power-loss consistency | MISSING | torn-sector and arbitrary power-loss guarantees not claimed | P3 | — |
 | virtio-blk (I/O transport, FLUSH, timeout+reset+retry, MSI-X/INTx) | VERIFIED | one queue; QEMU only | P2 | `cargo xtask disk-fault`, `smoke02` |
@@ -74,7 +74,7 @@ behaviour is unverified everywhere (QEMU/TCG only).
 | DNS resolution, `/etc/resolv.conf`-style configuration | VERIFIED | no IPv6, no DHCP client renewal logic beyond boot lease | P2 | `cargo xtask dnstest` |
 | AF_UNIX sockets, `socketpair`, `connect`/`accept`/EOF | VERIFIED | no `SCM_CREDENTIALS`; ids are per-boot | — | `unixsockettest`, `fdpass` |
 | `sendmsg`/`recvmsg` with `SCM_RIGHTS` | VERIFIED | receiver policy checked since TIG-SEC-057 | — | `cargo xtask firefox-foundation` |
-| TLS/HTTPS in Tiger Browser (own rustls stack) | VERIFIED | not Mozilla NSS TLS; no TLS 1.3 for the NSS fixture | P3 | `cargo xtask browser` (172 checks) |
+| TLS/HTTPS in Stoat Browser (own rustls stack) | VERIFIED | not Mozilla NSS TLS; no TLS 1.3 for the NSS fixture | P3 | `cargo xtask browser` (172 checks) |
 | IPv6, DHCP renew, connection retry policy | MISSING | — | P3 | — |
 
 ## 5. POSIX / libc / runtime
@@ -88,28 +88,28 @@ behaviour is unverified everywhere (QEMU/TCG only).
 | `select(2)` over `poll` | VERIFIED (this pass) | no `pselect`; epoll and shm descriptors are not selectable (the kernel reports `POLLNVAL` for them) | — | `selecttest` in `cargo xtask ctest`; two POSIX defects fixed — see §10 |
 | `select`/`alarm`, `pselect`, `select` with a signal mask | MISSING (`pselect`/`alarm`) | `alarm` has no timer signal to deliver | P3 | POSIX_COMPATIBILITY.md |
 | C++20 runtime (libc++, exceptions, RTTI, `std::optional`/`variant`) | VERIFIED | no `<filesystem>`, `random_device`, static linking only | P3 | `cxxrt`, `cargo xtask firefox-runtime` |
-| Rust `std` | MISSING | only `tiger-rt`, `tiger-game` and `tiger-ui` | P4 | TIGERMC_COMPATIBILITY.md |
+| Rust `std` | MISSING | only `stoat-rt`, `stoat-game` and `stoat-ui` | P4 | STOATMC_COMPATIBILITY.md |
 | Linux binary compatibility | MISSING | not a goal | — | — |
 
 ## 6. Desktop and applications
 
 | Feature | Status | Missing requirements / limits | Priority | Evidence |
 | --- | --- | --- | --- | --- |
-| TigerGlass window manager (focus, z-order, drag, resize, snap, Alt+Tab, Alt+F4, Super+D) | VERIFIED | no multiple monitors, HiDPI or GPU | P2 | `cargo xtask ux` (371/371, `build/pdf-ux-final3.log`) |
+| StoatGlass window manager (focus, z-order, drag, resize, snap, Alt+Tab, Alt+F4, Super+D) | VERIFIED | no multiple monitors, HiDPI or GPU | P2 | `cargo xtask ux` (371/371, `build/pdf-ux-final3.log`) |
 | Compositor, wallpaper, taskbar, launcher, desktop icons, cursor shapes | VERIFIED | light theme missing; cursor sprite not asserted in QEMU | P3 | `smoke02`, `ux` |
 | Frosted glass (blurred backdrop), quality tiers | VERIFIED | CPU-only, 70–120 ms per drag frame under TCG | P3 | LIQUID_GLASS.md |
 | System clipboard, cross-window file drag and drop | VERIFIED | desktop-shortcut → Files drop unsupported | P3 | `interactions` (116/116) |
 | Window open fade / Reduce motion | PARTIAL | 2–4 frames under TCG; no other animations | P4 | `smoke02` |
 | Terminal: shell, pipes, redirection, variables, history, completion | VERIFIED | no globbing/job control, no output selection or copy, programs see pipes not a tty | P2 | `ux` guest steps, `smoke02` |
 | Files: browse/create/rename/copy/paste/sort/launch, Trash, restore and Empty Trash; per-window tabs; kernel mount listing/navigation; ZIP list/extract/create | VERIFIED | no thumbnails or modification-time column; tabs are not persisted and the last tab cannot close; no removable-media mount/unmount or hot-plug; archive creation is stored-only with no encryption/ZIP64; desktop-shortcut drops unsupported; `/tmp` items cannot cross into the `/home` Trash | P3 | `interactions` (116/116), `ux` T0–T9 and H1–H10 in 371/371, `files` and `zip` host tests |
-| Image Viewer: decode real PNG, baseline JPEG and BMP bytes through the user VFS; aspect-correct fit, real zoom, 100% pixel-exact mode, reset-to-fit, previous/next from the Files listing source, filename and decoded dimensions in the title, corrupt/unsupported errors | VERIFIED | PNG is 8-bit non-interlaced with the browser decoder's bounds; JPEG is baseline sequential SOF0/SOF1 (4:4:4/4:2:2/4:2:0, restart markers); BMP is uncompressed 24/32-bit; no progressive/arithmetic/CMYK JPEG, GIF/WebP/APNG, EXIF orientation or image panning; no editing or slideshow | P2 | `cargo xtask ux` V0b–V8 in 371/371 (`build/pdf-ux-final3.log`) including the launcher entry, a real 32x24 JPEG and a malformed JPEG; `tiger-client-apps` image_viewer **2/2** and jpeg **2/2** host tests; framebuffer colour assertions |
-| PDF Reader: parse real PDF bytes, render text/paths/JPEG/Flate images, page navigation, scrolling, Fit/100%/zoom with re-render, visible malformed/encrypted/unsupported errors, `.pdf` association and launcher entry | VERIFIED | Bounded PDF subset: no encryption/decryption, forms/annotations, JavaScript, inline images, LZW/ASCII85/RunLength, JPEG 2000/JBIG2, transparency groups, patterns/shadings, page rotation, tagged text or arbitrary fonts; text uses nearest bundled bitmap face; 24 MiB file/128 page/4096 px/2M pixel limits | P1 | `cargo xtask ux` P0–P10 in 371/371 (`build/pdf-ux-final3.log`): real 2-page render, 123,170-px page flip, 823x549→900x600 zoom, 157,648-px zoom change, scroll, malformed/encrypted error windows, composite-font warning, Ring 3 identity; `tiger-client-apps` pdf **3/3** |
-| TigerSheet: 200x26 cell grid, text/numbers/formulas, immediate dependent recalculation, rectangular selection, insert/delete row and column, CSV Save/Save As/Open through the native picker, unsaved-close guard, overwrite confirmation and cancellation, `.csv` Files association | VERIFIED | Saved CSV stores displayed results, not formula source; reopening restores values/error text but not formula expressions or red error styling. No charts, styling, multi-sheet, undo, range copy/paste, sorting or XLSX/ODS. Fixed 200x26 grid; `SUM/AVERAGE/MIN/MAX` only | P1 | `cargo xtask ux` W0–W9 in 371/371 (`build/pdf-ux-final3.log`), `tiger-client-apps` sheet tests 7/7, `tiger-util` assoc 5/5; framebuffer formula change and reopen comparison |
+| Image Viewer: decode real PNG, baseline JPEG and BMP bytes through the user VFS; aspect-correct fit, real zoom, 100% pixel-exact mode, reset-to-fit, previous/next from the Files listing source, filename and decoded dimensions in the title, corrupt/unsupported errors | VERIFIED | PNG is 8-bit non-interlaced with the browser decoder's bounds; JPEG is baseline sequential SOF0/SOF1 (4:4:4/4:2:2/4:2:0, restart markers); BMP is uncompressed 24/32-bit; no progressive/arithmetic/CMYK JPEG, GIF/WebP/APNG, EXIF orientation or image panning; no editing or slideshow | P2 | `cargo xtask ux` V0b–V8 in 371/371 (`build/pdf-ux-final3.log`) including the launcher entry, a real 32x24 JPEG and a malformed JPEG; `stoat-client-apps` image_viewer **2/2** and jpeg **2/2** host tests; framebuffer colour assertions |
+| PDF Reader: parse real PDF bytes, render text/paths/JPEG/Flate images, page navigation, scrolling, Fit/100%/zoom with re-render, visible malformed/encrypted/unsupported errors, `.pdf` association and launcher entry | VERIFIED | Bounded PDF subset: no encryption/decryption, forms/annotations, JavaScript, inline images, LZW/ASCII85/RunLength, JPEG 2000/JBIG2, transparency groups, patterns/shadings, page rotation, tagged text or arbitrary fonts; text uses nearest bundled bitmap face; 24 MiB file/128 page/4096 px/2M pixel limits | P1 | `cargo xtask ux` P0–P10 in 371/371 (`build/pdf-ux-final3.log`): real 2-page render, 123,170-px page flip, 823x549→900x600 zoom, 157,648-px zoom change, scroll, malformed/encrypted error windows, composite-font warning, Ring 3 identity; `stoat-client-apps` pdf **3/3** |
+| StoatSheet: 200x26 cell grid, text/numbers/formulas, immediate dependent recalculation, rectangular selection, insert/delete row and column, CSV Save/Save As/Open through the native picker, unsaved-close guard, overwrite confirmation and cancellation, `.csv` Files association | VERIFIED | Saved CSV stores displayed results, not formula source; reopening restores values/error text but not formula expressions or red error styling. No charts, styling, multi-sheet, undo, range copy/paste, sorting or XLSX/ODS. Fixed 200x26 grid; `SUM/AVERAGE/MIN/MAX` only | P1 | `cargo xtask ux` W0–W9 in 371/371 (`build/pdf-ux-final3.log`), `stoat-client-apps` sheet tests 7/7, `stoat-util` assoc 5/5; framebuffer formula change and reopen comparison |
 | Notes: edit, selection, undo by word, save/reopen, unsaved-edit guards | VERIFIED | no word wrap; drag auto-scroll implemented but **unverified** | P3 | `smoke02`, `ux`, VALIDATION.md |
 | Settings: accent, wallpaper, clock format and pointer speed applied live (mouse and keyboard) and persisted across reboot | VERIFIED | the desktop-icon toggle and the glass tier are not asserted in the guest; the gate restores pointer speed to 16/16 before continuing | P1 | `smoke02` (154/154) |
 | System Information / Processes | VERIFIED | Processes' pointer clicks covered only by host tests of the control models | P3 | `smoke02` |
 | Calculator, Help | FUNCTIONAL | no dedicated guest gate; covered only by the `legacy-desktop` smoke run | P3 | `cargo xtask smoke` |
-| Code (editor, Ring 3 `/bin/tiger-code.elf`) | FUNCTIONAL | not exercised by a gate that asserts editing; the kernel-hosted compatibility page intentionally only redirects | P2 | APPS.md, `apps` |
+| Code (editor, Ring 3 `/bin/stoat-code.elf`) | FUNCTIONAL | not exercised by a gate that asserts editing; the kernel-hosted compatibility page intentionally only redirects | P2 | APPS.md, `apps` |
 | Notifications (ABI 1.3) | VERIFIED | flood capped at 6 per 10 s; storage-reset notice unverified | — | `badptr`, `ux` D13 |
 | Log out / session management, terminal text selection | MISSING | — | P4 | — |
 | One shared text-input control for all apps | MISSING | each app edits its own text | P4 | DESKTOP_0.8.md |
@@ -130,13 +130,13 @@ behaviour is unverified everywhere (QEMU/TCG only).
 
 | Feature | Status | Missing requirements / limits | Priority | Evidence |
 | --- | --- | --- | --- | --- |
-| TigerPKG `.tapp`: install/upgrade/uninstall, transactional recovery, signatures, dependency metadata, Tiger Apps window | VERIFIED | no per-app capabilities or desktop icons for installed apps | P2 | `cargo xtask apps` (53/53) |
+| StoatPKG `.sapp`: install/upgrade/uninstall, transactional recovery, signatures, dependency metadata, Stoat Apps window | VERIFIED | no per-app capabilities or desktop icons for installed apps | P2 | `cargo xtask apps` (53/53) |
 | SDK: `new-app`, `app-build`, `app-package`, `app-run`, native external build | VERIFIED | no on-device installer | P3 | `cargo xtask apps`, `cargo xtask native --run` |
-| TigerWin PE/Windows API subset | PARTIAL | per-thread TEB/GS/TLS, `CreateThread`/thread joins, GDI text/rect/brush/select and window fixtures; no CRT, synchronization, process creation or general Win32 | P3 | TIGERWIN_COMPATIBILITY.md, `c-tigerwin` |
-| Tiger Browser (own engine): HTML/CSS, custom properties and `var()`, CSS length math (`calc`/`min`/`max`/`clamp`), keyframe animations, transitions, `:hover`/`:focus`/`:active`, flex wrapping, positioning, 2D transforms, gradients/radius/shadow/opacity, inline SVG shapes, forms, cookies, tabs, bookmarks, HTTPS, PNG images, and genuine JavaScript for a bounded DOM/console/event API (on-disk SpiderMonkey helper, inline/external scripts, exceptions, DOM mutations and repaint, capture/bubble listeners, parser load events, real hit-tested click and focused key input, measured timers and native promise jobs, defer/async ordering, element-scoped `querySelector`/`querySelectorAll`, `matches`, `closest`, live node/parent/sibling/geometry APIs, an initial-only `IntersectionObserver`, Promise `fetch` with streamed bodies and abort, async `XMLHttpRequest`, present-driven `requestAnimationFrame`, static ES modules (default/named/renamed/namespace imports, re-exports, live bindings, URL resolution and cycles), cookies and Web Storage across reload) | VERIFIED | JavaScript has no WebSocket, IndexedDB, service workers, canvas/WebGL or media, no dynamic `import()`, import maps or worker modules; no event default actions, page focus/input/submit lifecycle, sibling-combinator (`+`/`~`) or `:has()` selectors; no CORS or mixed-content enforcement; no web fonts; PNG raster only; inline SVG is a static-shape subset (no SVG text/CSS/gradients/`<use>`/filters/external files); no POST guest test; 2D transforms only; one radius per box and one outer shadow; no `@property`; links navigate on pointer-down; mixed px/percent `min`/`max` compares at the viewport width | P2 | `cargo xtask browser` (245/245, including the ES-module, async-webapi, script, selector, interactive-events, degraded-helper, advanced, custom-property, animation, motion, length-math and SVG fixtures and two live kerncode.art probes); host 144/144, gfx 109/109 |
+| StoatWin PE/Windows API subset | PARTIAL | per-thread TEB/GS/TLS, `CreateThread`/thread joins, GDI text/rect/brush/select and window fixtures; no CRT, synchronization, process creation or general Win32 | P3 | STOATWIN_COMPATIBILITY.md, `c-stoatwin` |
+| Stoat Browser (own engine): HTML/CSS, custom properties and `var()`, CSS length math (`calc`/`min`/`max`/`clamp`), keyframe animations, transitions, `:hover`/`:focus`/`:active`, flex wrapping, positioning, 2D transforms, gradients/radius/shadow/opacity, inline SVG shapes, forms, cookies, tabs, bookmarks, HTTPS, PNG images, and genuine JavaScript for a bounded DOM/console/event API (on-disk SpiderMonkey helper, inline/external scripts, exceptions, DOM mutations and repaint, capture/bubble listeners, parser load events, real hit-tested click and focused key input, measured timers and native promise jobs, defer/async ordering, element-scoped `querySelector`/`querySelectorAll`, `matches`, `closest`, live node/parent/sibling/geometry APIs, an initial-only `IntersectionObserver`, Promise `fetch` with streamed bodies and abort, async `XMLHttpRequest`, present-driven `requestAnimationFrame`, static ES modules (default/named/renamed/namespace imports, re-exports, live bindings, URL resolution and cycles), cookies and Web Storage across reload) | VERIFIED | JavaScript has no WebSocket, IndexedDB, service workers, canvas/WebGL or media, no dynamic `import()`, import maps or worker modules; no event default actions, page focus/input/submit lifecycle, sibling-combinator (`+`/`~`) or `:has()` selectors; no CORS or mixed-content enforcement; no web fonts; PNG raster only; inline SVG is a static-shape subset (no SVG text/CSS/gradients/`<use>`/filters/external files); no POST guest test; 2D transforms only; one radius per box and one outer shadow; no `@property`; links navigate on pointer-down; mixed px/percent `min`/`max` compares at the viewport width | P2 | `cargo xtask browser` (245/245, including the ES-module, async-webapi, script, selector, interactive-events, degraded-helper, advanced, custom-property, animation, motion, length-math and SVG fixtures and two live kerncode.art probes); host 144/144, gfx 109/109 |
 | Firefox/Gecko, Chromium, any browser engine | BLOCKED | disk-space and porting prerequisites documented | — | BROWSER_PORT.md |
 | SpiderMonkey shell, NSPR, NSS freebl/softoken/cert DB, TLS 1.2 fixture | VERIFIED (validation images) | not in the product image; no public trust store, no TLS 1.3, no Gecko | P4 | `cargo xtask js`, `nss`, `nsstls` |
-| TigerMC scene viewer (`horizon-core` component) | PARTIAL | not playable gameplay; no networking/audio/full renderer | P4 | `cargo xtask tigermc` |
+| StoatMC scene viewer (`horizon-core` component) | PARTIAL | not playable gameplay; no networking/audio/full renderer | P4 | `cargo xtask stoatmc` |
 | Text engine: FreeType, HarfBuzz, bidi, shaped Notes | VERIFIED (fixtures) | not in the product image; other apps still use bitmap text | P4 | `cargo xtask typography`, `notes-text` |
 
 ## 9. Security boundaries
@@ -189,7 +189,7 @@ descriptors, `exceptfds` (no `POLLPRI` source exists, so it stays empty), a bare
 timeout behaving as a sleep, a descriptor timeout, `FD_ZERO`/`FD_SET`/`FD_CLR`, the
 `nfds` and `timeval` validation, EOF/hangup readiness, and `EINTR` from a signal
 delivered to a blocked wait. The `EINTR` check is driven by a parent signalling a
-blocked child: TigerOS requires `KILL_ANY` to signal up the process tree, which is
+blocked child: StoatOS requires `KILL_ANY` to signal up the process tree, which is
 a capability rule, not a `select` limitation.
 
 Limitations: `pselect` remains missing; `select` allocates two 1024-entry arrays on
@@ -269,7 +269,7 @@ exits 1. `&&` and `||` use the preceding command's status; a skipped command is
 logged and does not run. `Ctrl+C` cancels the commands still pending on the
 line, and closing the Terminal drops them.
 
-The splitter lives in the kernel module rather than `tiger-util::cmdline`
+The splitter lives in the kernel module rather than `stoat-util::cmdline`
 because that crate is linked into the Ring 3 GUI apps and the product initramfs
 had no size headroom. The kernel grew into the 2706 KiB budget; `cargo xtask
 bootlimit --tcg` re-verified the raised limit (7 checks, 0 failed) and the
@@ -283,7 +283,7 @@ because the `exec:` log prints the unexpanded text), and a malformed list runs
 nothing. Evidence: `cargo xtask smoke02 --tcg --mem 1024` → 166 checks, 0
 failed, exit 0.
 
-### Tiger Browser PNG images (26 November 2026)
+### Stoat Browser PNG images (26 November 2026)
 
 `<img src>` was the visible placeholder on every real site. The Ring 3 browser
 now fetches image subresources with the page's cookies and cache, decodes them
@@ -318,7 +318,7 @@ phase and were added in Phase 50 below. Its HTTPS name is invalid, and none of
 that is bypassed. [BROWSER.md](BROWSER.md) tracks the remaining image formats
 and the JavaScript/DOM work.
 
-### Tiger Browser CSS custom properties and var() (26 November 2026)
+### Stoat Browser CSS custom properties and var() (26 November 2026)
 
 `--name` declarations now participate in the real cascade on `:root`, elements
 and matching rules, inherit through nested elements, and are resolved with
@@ -351,7 +351,7 @@ certificate. The packed module is 2,765 KiB (boot ELF 3,069 KiB, payload 5,834
 KiB); `cargo xtask bootlimit --tcg` passes **7/7** and `MODULE_BUDGET_KIB` is
 2,765 with zero headroom.
 
-### Tiger Browser CSS keyframe animations (27 November 2026)
+### Stoat Browser CSS keyframe animations (27 November 2026)
 
 `@keyframes` (including `-webkit-keyframes`), the `animation` shorthand and its
 longhands are parsed and run on the browser's monotonic clock. Durations,
@@ -387,7 +387,7 @@ payload 5,860 KiB); `cargo xtask bootlimit --tcg` passes **7/7** and
 `MODULE_BUDGET_KIB` is 2791 with zero headroom. HTTPS is still correctly refused
 for kerncode's invalid certificate name.
 
-### Tiger Browser CSS transitions, hover/focus and gradient text (27 November 2026)
+### Stoat Browser CSS transitions, hover/focus and gradient text (27 November 2026)
 
 The custom engine now runs CSS transitions on the same monotonic frame clock as
 keyframe animations. The `transition` shorthand and its longhands (property,
@@ -426,7 +426,7 @@ treats every focus as visible, `:active`, `clamp()`/`min()`/`max()`, JavaScript,
 web fonts and SVG remain missing; site results are in
 [BROWSER_COMPATIBILITY.md](BROWSER_COMPATIBILITY.md).
 
-### Tiger Browser CSS length math and :active state (27 November 2026)
+### Stoat Browser CSS length math and :active state (27 November 2026)
 
 `calc()`, `min()`, `max()` and `clamp()` now evaluate through a recursive
 parser with real units. `Len::Calc` carries an absolute and a percentage
@@ -477,7 +477,7 @@ visible; JavaScript, web fonts, SVG, JPEG/WebP and media remain missing.
    ordinary applications.
 8. **Per-app capabilities** and a signed OS update channel.
 9. **`pselect`/`alarm`**, `madvise` remainder, dynamic TLS libraries.
-10. **Tiger Browser JavaScript and DOM**: the genuine guest-verified
+10. **Stoat Browser JavaScript and DOM**: the genuine guest-verified
     SpiderMonkey is now an on-disk helper spawned over `SPAWNV`/pipe IPC, with
     inline/external execution, console/exception reporting and live DOM
     mutations (Phase 55), plus a persistent event loop with listeners,

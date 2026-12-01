@@ -1,6 +1,6 @@
 //! {{title}}: opens a text file chosen in the native file picker and shows it
-//! with scrolling. Everything here is the public SDK: `tiger_rt` (system
-//! calls), `tiger_ui` (windows, events, the file picker) and `tiger_gfx`.
+//! with scrolling. Everything here is the public SDK: `stoat_rt` (system
+//! calls), `stoat_ui` (windows, events, the file picker) and `stoat_gfx`.
 #![no_std]
 #![no_main]
 
@@ -10,15 +10,15 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 
-use tiger_gfx::font::Align;
-use tiger_gfx::geom::{Point, Rect, Size};
-use tiger_rt as rt;
-use tiger_ui::input::{Button, Key, PointerKind};
-use tiger_ui::picker::{PickerEvent, PickerMode, PickerModal};
-use tiger_ui::rtfs::{RtFs, describe};
-use tiger_ui::ui::theme::{Fonts, Theme, palette};
-use tiger_ui::ui::widgets::{self, ButtonKind, Interaction};
-use tiger_ui::{UiEvent, Window};
+use stoat_gfx::font::Align;
+use stoat_gfx::geom::{Point, Rect, Size};
+use stoat_rt as rt;
+use stoat_ui::input::{Button, Key, PointerKind};
+use stoat_ui::picker::{PickerEvent, PickerMode, PickerModal};
+use stoat_ui::rtfs::{RtFs, describe};
+use stoat_ui::ui::theme::{Fonts, Theme, palette};
+use stoat_ui::ui::widgets::{self, ButtonKind, Interaction};
+use stoat_ui::{UiEvent, Window};
 use {{crate}}_logic::{Document, MAX_BYTES, Scroll};
 
 rt::entry!(main);
@@ -61,7 +61,7 @@ impl Viewer {
         let start = match dir {
             Some("") => "/",
             Some(dir) => dir,
-            None => "/home/tiger",
+            None => "/home/stoat",
         };
         // Only text-like files are offered: this list is the picker's file-type filter.
         let filter = ["txt", "md", "log", "toml", "rs", "c", "h", "json", "cfg"];
@@ -121,7 +121,7 @@ fn paint(window: &mut Window, viewer: &mut Viewer, theme: &Theme) {
 
 fn main() -> ! {
     if rt::version() != Ok(rt::ABI_VERSION) {
-        rt::print("{{name}}: unsupported TigerOS interface version\n");
+        rt::print("{{name}}: unsupported StoatOS interface version\n");
         rt::exit(1);
     }
     let mut window = match Window::create("{{title}}", 640, 440, rt::protocol::app_kind::ABOUT) {

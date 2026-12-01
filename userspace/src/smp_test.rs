@@ -13,7 +13,7 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 const THREADS: usize = 4;
 
-tiger_rt::entry!(main);
+stoat_rt::entry!(main);
 
 static START: AtomicU32 = AtomicU32::new(0);
 static FINISHED: AtomicU32 = AtomicU32::new(0);
@@ -32,26 +32,26 @@ fn record(index: usize, cpu: usize) {
 
 extern "C" fn worker(arg: usize) -> ! {
     let index = arg.min(THREADS - 1);
-    let first = tiger_rt::cpu_index();
+    let first = stoat_rt::cpu_index();
     CPU_FIRST[index].store(first as u32, Ordering::Relaxed);
     record(index, first);
     while START.load(Ordering::Acquire) == 0 {
         core::hint::spin_loop();
     }
-    let deadline = tiger_rt::time_ms().saturating_add(500);
+    let deadline = stoat_rt::time_ms().saturating_add(500);
     let mut count = 0u64;
-    while tiger_rt::time_ms() < deadline {
+    while stoat_rt::time_ms() < deadline {
         for _ in 0..8192 {
             count = core::hint::black_box(count.wrapping_add(1));
         }
         // Sampling between batches records migration without turning the test
         // into a syscall benchmark.
-        record(index, tiger_rt::cpu_index());
+        record(index, stoat_rt::cpu_index());
     }
     ITERATIONS[index].store(count, Ordering::Release);
-    record(index, tiger_rt::cpu_index());
+    record(index, stoat_rt::cpu_index());
     FINISHED.fetch_add(1, Ordering::Release);
-    tiger_rt::thread::exit(0)
+    stoat_rt::thread::exit(0)
 }
 
 /// One console write per line. The kernel logs each write separately, so a
@@ -92,31 +92,31 @@ impl Line {
     fn print(mut self) {
         self.bytes[self.len] = b'\n';
         self.len += 1;
-        tiger_rt::print(core::str::from_utf8(&self.bytes[..self.len]).unwrap_or(""));
+        stoat_rt::print(core::str::from_utf8(&self.bytes[..self.len]).unwrap_or(""));
     }
 }
 
 fn main() -> ! {
     let mut tids = [0usize; THREADS];
     for (index, slot) in tids.iter_mut().enumerate() {
-        match tiger_rt::thread::spawn(worker, index) {
+        match stoat_rt::thread::spawn(worker, index) {
             Ok(tid) => *slot = tid,
             Err(_) => {
-                tiger_rt::print("smp-test: FAIL thread-create\n");
-                tiger_rt::exit(1);
+                stoat_rt::print("smp-test: FAIL thread-create\n");
+                stoat_rt::exit(1);
             }
         }
     }
-    let main_cpu = tiger_rt::cpu_index();
+    let main_cpu = stoat_rt::cpu_index();
     if main_cpu < 32 {
         CPU_MASK.fetch_or(1u32 << main_cpu, Ordering::Release);
     }
     START.store(1, Ordering::Release);
     // The workers run for 500 ms. Sleeping here lets the scheduler place them
     // on every online processor; the main thread rejoins afterwards.
-    let _ = tiger_rt::sleep(750);
+    let _ = stoat_rt::sleep(750);
     for (index, tid) in tids.iter().enumerate() {
-        match tiger_rt::thread::join(*tid) {
+        match stoat_rt::thread::join(*tid) {
             Ok(status) => {
                 let mut line = Line::new();
                 line.text("smp-test: thread=");
@@ -134,8 +134,8 @@ fn main() -> ! {
                 line.print();
             }
             Err(_) => {
-                tiger_rt::print("smp-test: FAIL thread-join\n");
-                tiger_rt::exit(1);
+                stoat_rt::print("smp-test: FAIL thread-join\n");
+                stoat_rt::exit(1);
             }
         }
     }
@@ -158,9 +158,9 @@ fn main() -> ! {
     line.number(total);
     line.print();
     if finished == THREADS as u32 && distinct >= 2 && total != 0 {
-        tiger_rt::print("smp-test: PASS\n");
-        tiger_rt::exit(0);
+        stoat_rt::print("smp-test: PASS\n");
+        stoat_rt::exit(0);
     }
-    tiger_rt::print("smp-test: FAIL not enough CPUs or threads\n");
-    tiger_rt::exit(1)
+    stoat_rt::print("smp-test: FAIL not enough CPUs or threads\n");
+    stoat_rt::exit(1)
 }

@@ -18,7 +18,7 @@ use alloc::{
     vec::Vec,
 };
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use tiger_protocol::caps;
+use stoat_protocol::caps;
 use x86_64::{
     PhysAddr, PrivilegeLevel,
     registers::control::{Cr3, Cr3Flags},
@@ -229,7 +229,7 @@ struct Task {
     /// both have the historical status 134; WAIT4 must not guess from the code.
     wait_signal: Option<u32>,
     app_kind: Option<u32>,
-    /// Privileges granted by whoever created the process; see `tiger_protocol::caps`.
+    /// Privileges granted by whoever created the process; see `stoat_protocol::caps`.
     caps: u32,
     /// Whether the process ever created a window (its launch did not fail early).
     had_window: bool,
@@ -263,7 +263,7 @@ struct Task {
     tls_template: Option<TlsTemplate>,
     /// Leader-only: descriptor numbers and the working directory shared by all
     /// threads of the process.
-    fds: Option<Box<tiger_fd::FdTable>>,
+    fds: Option<Box<stoat_fd::FdTable>>,
     cwd: String,
     /// Deadline (uptime ms) of the restarted socket call; 0 means none.
     net_deadline: u64,
@@ -363,7 +363,7 @@ struct Scheduler {
     next_pid: u64,
     next_tid: u64,
     verified: bool,
-    waiters: tiger_util::waitqueue::WaitQueue<MAX_TASKS>,
+    waiters: stoat_util::waitqueue::WaitQueue<MAX_TASKS>,
     /// Kernel idle thread: runs only when nothing else can.
     idle: usize,
     /// Kernel thread that executes filesystem system calls.
@@ -372,7 +372,7 @@ struct Scheduler {
     prefer: Option<usize>,
     next_job: u64,
     /// Open-file descriptions and pipes shared by every process.
-    files: tiger_fd::OpenFiles,
+    files: stoat_fd::OpenFiles,
     /// Address spaces replaced by `EXECVE` whose CR3 may still be the active
     /// one. They are dropped by the desktop's housekeeping pass, outside the
     /// scheduler lock and after the CPU has moved to another space.
@@ -389,7 +389,7 @@ pub(crate) struct SpawnOptions {
     /// Interpreter image loaded on behalf of a `PT_INTERP` executable.
     pub interp: Option<Vec<u8>>,
     /// `(child descriptor, description)`; `None` leaves that descriptor closed.
-    pub fds: Vec<(usize, Option<tiger_fd::DescId>)>,
+    pub fds: Vec<(usize, Option<stoat_fd::DescId>)>,
     /// Give descriptors 0-2 that `fds` does not mention their own console files.
     pub console_defaults: bool,
     /// Allow this process's threads on every CPU. Only the SMP acceptance
@@ -400,7 +400,7 @@ pub(crate) struct SpawnOptions {
     pub trace: bool,
 }
 
-pub(crate) const DEFAULT_CWD: &str = "/home/tiger";
+pub(crate) const DEFAULT_CWD: &str = "/home/stoat";
 
 impl SpawnOptions {
     /// The options of a program started without arguments: `argv[0]` is its
@@ -551,7 +551,7 @@ static PIE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 /// validated against the image window; arithmetic is checked so a malformed
 /// image size cannot wrap the placement.
 fn choose_pie_bias(image_end: u64) -> u64 {
-    let end = image_end.clamp(1, tiger_elf::USER_IMAGE_END - tiger_elf::USER_IMAGE_START);
+    let end = image_end.clamp(1, stoat_elf::USER_IMAGE_END - stoat_elf::USER_IMAGE_START);
     let highest = PIE_BIAS_MAX.saturating_sub(end).max(PIE_BIAS_MIN);
     let slots = ((highest - PIE_BIAS_MIN) / PIE_BIAS_ALIGN).max(1);
     let mut raw = [0u8; 8];
@@ -584,7 +584,7 @@ const ELOOP: i64 = -40;
 fn read_program_file(path: &str) -> Result<Vec<u8>, i64> {
     crate::fs::with(|vfs| {
         let meta = vfs.metadata(path).map_err(fs_error)?;
-        if meta.kind != tiger_vfs::NodeKind::File {
+        if meta.kind != stoat_vfs::NodeKind::File {
             return Err(-21); // EISDIR
         }
         if meta.size > 24 * 1024 * 1024 {
@@ -616,7 +616,7 @@ fn parse_shebang(image: &[u8]) -> Result<(String, Option<String>), i64> {
         at += 1;
     }
     let path = &line[start..at];
-    if !tiger_elf::interp_path_is_safe(path) {
+    if !stoat_elf::interp_path_is_safe(path) {
         return Err(-8);
     }
     let mut rest = &line[at..];
@@ -676,13 +676,13 @@ pub(super) fn resolve_program(path: &str, argv: &[Vec<u8>]) -> Result<Program, i
             depth += 1;
             continue;
         }
-        let elf = tiger_elf::parse(&image).map_err(|error| {
+        let elf = stoat_elf::parse(&image).map_err(|error| {
             let magic = image.get(..4).unwrap_or(&image);
             crate::log::info!("loader", "cannot parse {current}: {} bytes, magic {:02x?}, parser error {:?}", image.len(), magic, error);
             -8i64
         })?;
         let interp = match elf.interp {
-            Some(_) => Some(read_program_file("/lib/ld-tigeros.so")?),
+            Some(_) => Some(read_program_file("/lib/ld-stoatos.so")?),
             None => None,
         };
         let argv = if prefix.is_empty() {
@@ -711,18 +711,18 @@ impl Scheduler {
         const E2BIG: i64 = -7;
         const ENOMEM: i64 = -12;
         let started = time::tsc_now();
-        let elf = tiger_elf::parse(image).map_err(|_| ENOEXEC)?;
+        let elf = stoat_elf::parse(image).map_err(|_| ENOEXEC)?;
         if elf.interp.is_some() != interp.is_some() {
             return Err(ENOEXEC);
         }
         let bias = match elf.kind {
-            tiger_elf::Kind::Executable => 0,
-            tiger_elf::Kind::Pie => choose_pie_bias(elf.image_end),
+            stoat_elf::Kind::Executable => 0,
+            stoat_elf::Kind::Pie => choose_pie_bias(elf.image_end),
         };
         // The interpreter is a program in its own right: static, at a fixed
         // address, with no interpreter of its own.
         let interpreter = match interp {
-            Some(bytes) => Some(tiger_elf::parse_interpreter(bytes).map_err(|_| ENOEXEC)?),
+            Some(bytes) => Some(stoat_elf::parse_interpreter(bytes).map_err(|_| ENOEXEC)?),
             None => None,
         };
         let parsed = time::tsc_now();
@@ -756,7 +756,7 @@ impl Scheduler {
             space.load_segment(seg.vaddr, seg.data);
         }
         // A static PIE is relocated by the kernel: every entry is
-        // `R_X86_64_RELATIVE`, validated by `tiger_elf::parse`. A dynamic
+        // `R_X86_64_RELATIVE`, validated by `stoat_elf::parse`. A dynamic
         // executable's relocations are the interpreter's job.
         if interpreter.is_none() {
             for &(offset, addend) in &elf.relative {
@@ -781,7 +781,7 @@ impl Scheduler {
         // The main stack (64 KiB unless the image asks for another size with
         // PT_GNU_STACK) has unmapped pages above and below it. The arguments
         // and environment sit at its top in the System V layout.
-        let stack_bytes = elf.stack_bytes.unwrap_or(tiger_protocol::abi::DEFAULT_STACK_BYTES);
+        let stack_bytes = elf.stack_bytes.unwrap_or(stoat_protocol::abi::DEFAULT_STACK_BYTES);
         let stack_top = space.layout().stack_top();
         space.map(stack_top - stack_bytes, stack_bytes / 4096, true, false).map_err(|_| ENOMEM)?;
         let arguments: Vec<&[u8]> = argv.iter().map(Vec::as_slice).collect();
@@ -790,27 +790,27 @@ impl Scheduler {
         // the ELF parser): an address userspace cannot read is worse than none.
         let mut auxv = Vec::with_capacity(8);
         if elf.phdr != 0 {
-            auxv.push((tiger_fd::stack::AT_PHDR, bias.checked_add(elf.phdr).ok_or(ENOEXEC)?));
-            auxv.push((tiger_fd::stack::AT_PHENT, 56));
-            auxv.push((tiger_fd::stack::AT_PHNUM, u64::from(elf.phnum)));
+            auxv.push((stoat_fd::stack::AT_PHDR, bias.checked_add(elf.phdr).ok_or(ENOEXEC)?));
+            auxv.push((stoat_fd::stack::AT_PHENT, 56));
+            auxv.push((stoat_fd::stack::AT_PHNUM, u64::from(elf.phnum)));
         }
         // AT_BASE is the interpreter's load bias; the shipped interpreter is
         // linked at its absolute address, so its bias is zero.
         auxv.extend([
-            (tiger_fd::stack::AT_BASE, 0),
-            (tiger_fd::stack::AT_ENTRY, bias.checked_add(elf.entry).ok_or(ENOEXEC)?),
-            (tiger_fd::stack::AT_EXECFN, tiger_fd::stack::EXECFN_AUTO),
+            (stoat_fd::stack::AT_BASE, 0),
+            (stoat_fd::stack::AT_ENTRY, bias.checked_add(elf.entry).ok_or(ENOEXEC)?),
+            (stoat_fd::stack::AT_EXECFN, stoat_fd::stack::EXECFN_AUTO),
         ]);
         if interpreter.is_some() {
             // The executable's own start-up must not load the shared objects a
-            // second time: the interpreter already did. `AT_TIGER_LINKER` is a
+            // second time: the interpreter already did. `AT_STOAT_LINKER` is a
             // slot the interpreter fills with its finalization routine so the
             // executable can run library destructors at exit.
-            auxv.push((tiger_fd::stack::AT_TIGER_PRELINKED, 1));
-            auxv.push((tiger_fd::stack::AT_TIGER_LINKER, 0));
+            auxv.push((stoat_fd::stack::AT_STOAT_PRELINKED, 1));
+            auxv.push((stoat_fd::stack::AT_STOAT_LINKER, 0));
         }
         let initial =
-            tiger_fd::stack::build_with_auxv(stack_top, &arguments, &environment, (stack_bytes / 2) as usize, &auxv).map_err(|_| E2BIG)?;
+            stoat_fd::stack::build_with_auxv(stack_top, &arguments, &environment, (stack_bytes / 2) as usize, &auxv).map_err(|_| E2BIG)?;
         space.copy_out(initial.rsp, &initial.bytes).map_err(|_| -14i64)?;
         let stacked = time::tsc_now();
         let tls_template = elf.tls.map(|tls| TlsTemplate { data: tls.data.to_vec(), memory_size: tls.memory_size, align: tls.align });
@@ -885,7 +885,7 @@ impl Scheduler {
             let Scheduler { files, tasks, .. } = self;
             if let Some(table) = tasks[leader].fds.as_deref_mut() {
                 for fd in close_on_exec {
-                    if tiger_fd::close(files, table, fd).is_ok() {
+                    if stoat_fd::close(files, table, fd).is_ok() {
                         closed = true;
                     }
                 }
@@ -1015,7 +1015,7 @@ impl Scheduler {
             return false;
         }
         // In-flight references per description.
-        let mut counted: Vec<(tiger_fd::DescId, u32)> = Vec::new();
+        let mut counted: Vec<(stoat_fd::DescId, u32)> = Vec::new();
         if counted.try_reserve(queues.iter().map(|(_, descs)| descs.len()).sum()).is_err() {
             return false;
         }
@@ -1027,7 +1027,7 @@ impl Scheduler {
                 }
             }
         }
-        let inflight = |desc: tiger_fd::DescId| counted.iter().find(|(known, _)| *known == desc).map_or(0, |(_, count)| *count);
+        let inflight = |desc: stoat_fd::DescId| counted.iter().find(|(known, _)| *known == desc).map_or(0, |(_, count)| *count);
         // Endpoints with a queue, and whether each is externally referenced.
         let mut reachable: Vec<u32> = Vec::new();
         if reachable.try_reserve(queues.len() * 2).is_err() {
@@ -1048,7 +1048,7 @@ impl Scheduler {
             at += 1;
             let Some((_, descs)) = queues.iter().find(|(id, _)| *id == endpoint) else { continue };
             for &desc in descs {
-                let Some(tiger_fd::Object::Socket { id }) = self.files.get(desc).map(|d| d.object.clone()) else { continue };
+                let Some(stoat_fd::Object::Socket { id }) = self.files.get(desc).map(|d| d.object.clone()) else { continue };
                 if local::is_local(id) && !reachable.contains(&id) {
                     if reachable.try_reserve(1).is_err() {
                         return false;
@@ -1235,8 +1235,8 @@ impl Scheduler {
         // the sandbox boundary: replace it with a console rather than trusting
         // a descriptor created under the caller's policy.
         {
-            use tiger_fd::Object;
-            use tiger_protocol::abi::open::{O_RDONLY, O_WRONLY};
+            use stoat_fd::Object;
+            use stoat_protocol::abi::open::{O_RDONLY, O_WRONLY};
             let confined = self.tasks[index].cwd.clone();
             let mut escaped = [false; 3];
             if let Some(table) = self.tasks[index].fds.as_deref() {
@@ -1271,7 +1271,7 @@ impl Scheduler {
                     .fds
                     .as_deref_mut()
                     .ok_or("child has no descriptor table")?
-                    .set(fd, tiger_fd::FdEntry { desc, cloexec: false });
+                    .set(fd, stoat_fd::FdEntry { desc, cloexec: false });
                 self.files.release(old.desc);
             }
         }
@@ -1428,12 +1428,12 @@ impl Scheduler {
 
     /// Copies every descriptor number while retaining each underlying open-file
     /// description. Offsets and flags therefore stay shared, as fork requires.
-    fn clone_fd_table(&mut self, parent: usize) -> Result<Box<tiger_fd::FdTable>, i64> {
-        let entries: Vec<(usize, tiger_fd::FdEntry)> = self.tasks[parent].fds.as_deref().ok_or(-9i64)?.iter().collect();
-        let mut table = Box::new(tiger_fd::FdTable::new());
+    fn clone_fd_table(&mut self, parent: usize) -> Result<Box<stoat_fd::FdTable>, i64> {
+        let entries: Vec<(usize, stoat_fd::FdEntry)> = self.tasks[parent].fds.as_deref().ok_or(-9i64)?.iter().collect();
+        let mut table = Box::new(stoat_fd::FdTable::new());
         for (fd, entry) in entries {
             if !self.files.retain(entry.desc) {
-                tiger_fd::close_all(&mut self.files, &mut table);
+                stoat_fd::close_all(&mut self.files, &mut table);
                 return Err(-9);
             }
             table.set(fd, entry);
@@ -1444,12 +1444,12 @@ impl Scheduler {
     /// Builds the new process's descriptor table. Every inherited description
     /// is checked before any reference is taken, so a failure leaves no
     /// reference behind.
-    fn build_fd_table(&mut self, options: &SpawnOptions) -> Result<Box<tiger_fd::FdTable>, &'static str> {
-        use tiger_fd::{FdEntry, Object};
-        use tiger_protocol::abi::open::{O_RDONLY, O_WRONLY};
-        let mut table = Box::new(tiger_fd::FdTable::new());
+    fn build_fd_table(&mut self, options: &SpawnOptions) -> Result<Box<stoat_fd::FdTable>, &'static str> {
+        use stoat_fd::{FdEntry, Object};
+        use stoat_protocol::abi::open::{O_RDONLY, O_WRONLY};
+        let mut table = Box::new(stoat_fd::FdTable::new());
         for (fd, desc) in &options.fds {
-            if *fd >= tiger_fd::MAX_FDS || options.fds.iter().filter(|(other, _)| other == fd).count() != 1 {
+            if *fd >= stoat_fd::MAX_FDS || options.fds.iter().filter(|(other, _)| other == fd).count() != 1 {
                 return Err("invalid descriptor map");
             }
             if desc.is_some_and(|desc| self.files.get(desc).is_none()) {
@@ -1477,7 +1477,7 @@ impl Scheduler {
                         table.set(fd, FdEntry { desc, cloexec: false });
                     }
                     Err(_) => {
-                        tiger_fd::close_all(&mut self.files, &mut table);
+                        stoat_fd::close_all(&mut self.files, &mut table);
                         return Err("too many open files");
                     }
                 }
@@ -1743,7 +1743,7 @@ impl Scheduler {
         // Every descriptor closes with the process. A pipe end it held may be
         // the last one, so tasks blocked on that pipe must look again.
         if let Some(mut table) = self.tasks[leader].fds.take()
-            && tiger_fd::close_all(&mut self.files, &mut table)
+            && stoat_fd::close_all(&mut self.files, &mut table)
         {
             self.wake_io();
         }
@@ -1796,7 +1796,7 @@ impl Scheduler {
                 waiter.state = State::Runnable;
                 if let Some(frame) = waiter.frame.as_mut() {
                     frame.rip = frame.rip.wrapping_sub(2);
-                    frame.rax = tiger_protocol::abi::syscall::WAIT4;
+                    frame.rax = stoat_protocol::abi::syscall::WAIT4;
                 }
                 waiter.restart_syscall = true;
                 first_wait4.get_or_insert(index);
@@ -2052,11 +2052,11 @@ pub fn init() {
         pid: 0,
         tid: 0,
         parent: 0,
-        name: "Tiger Desktop".to_string(),
+        name: "Stoat Desktop".to_string(),
         state: State::Runnable,
         frame: None,
         entered: true,
-        caps: tiger_protocol::caps::ALL,
+        caps: stoat_protocol::caps::ALL,
         pinned_cpu: Some(0),
         ..Task::blank()
     };
@@ -2070,12 +2070,12 @@ pub fn init() {
         next_pid: 1,
         next_tid: 1,
         verified: false,
-        waiters: tiger_util::waitqueue::WaitQueue::new(),
+        waiters: stoat_util::waitqueue::WaitQueue::new(),
         idle: 0,
         worker: 0,
         prefer: None,
         next_job: 1,
-        files: tiger_fd::OpenFiles::new(),
+        files: stoat_fd::OpenFiles::new(),
         retired: Vec::new(),
         locks: filelock::Table::new(),
     };
@@ -2093,7 +2093,7 @@ pub fn init() {
     }
     assert!(SCHEDULER.set(SpinLock::new("scheduler", scheduler)).is_ok());
     // Spawn before enabling scheduling; no intermediate partial boot is visible.
-    for name in ["worker-a", "worker-b", "syscall-test", "fault-test", "tiger-status", "platform-demo"] {
+    for name in ["worker-a", "worker-b", "syscall-test", "fault-test", "stoat-status", "platform-demo"] {
         spawn_path(&format!("/bin/{name}.elf")).expect("loading bundled userspace ELF");
     }
     // A boot image may carry explicitly deployed native applications. The list
@@ -2166,10 +2166,10 @@ pub fn spawn_argv(path: &str, argv: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: &str) 
 /// the loader, and runs with no capabilities, like any other spawned program.
 pub fn spawn_installed(id: &str) -> Result<u64, String> {
     let app =
-        crate::fs::with(|vfs| tiger_pkg::load(vfs, id)).ok_or_else(|| String::from("not installed, or its installation is incomplete"))?;
+        crate::fs::with(|vfs| stoat_pkg::load(vfs, id)).ok_or_else(|| String::from("not installed, or its installation is incomplete"))?;
     let path = app.exec_path();
     let meta = crate::fs::with(|vfs| vfs.metadata(&path)).map_err(|error| format!("cannot read the executable: {error}"))?;
-    if meta.size > tiger_pkg::MAX_FILE_BYTES as u64 {
+    if meta.size > stoat_pkg::MAX_FILE_BYTES as u64 {
         return Err(String::from("the executable is larger than this system runs"));
     }
     let mut options = SpawnOptions::plain(&path);
@@ -2185,11 +2185,11 @@ pub fn spawn_installed(id: &str) -> Result<u64, String> {
     Ok(pid)
 }
 
-/// The signed package that carries Tiger Code when it is not part of the
+/// The signed package that carries Stoat Code when it is not part of the
 /// product initramfs. The 298 KiB editor is deliberately kept out of the
 /// 128 MiB boot image; installing it into `/home` makes it available without
 /// spending the constrained boot-module budget.
-pub const TIGER_CODE_PACKAGE: &str = "tigercode";
+pub const STOAT_CODE_PACKAGE: &str = "stoatcode";
 
 pub fn spawn_app(kind: crate::apps::AppKind, arg: Option<&str>) -> Result<u64, &'static str> {
     let name = kind.executable();
@@ -2206,8 +2206,8 @@ pub fn spawn_app(kind: crate::apps::AppKind, arg: Option<&str>) -> Result<u64, &
             // The editor is installed rather than built into the product image.
             // Its package executable opens the same Ring 3 window kind, and it
             // runs with no capabilities like every other installed program.
-            let pid = spawn_installed(TIGER_CODE_PACKAGE).map_err(|_| "Code isn't installed. Install the Code package from Apps.")?;
-            crate::log::info!("gui", "launched tiger-code as isolated pid={pid} (installed package)");
+            let pid = spawn_installed(STOAT_CODE_PACKAGE).map_err(|_| "Code isn't installed. Install the Code package from Apps.")?;
+            crate::log::info!("gui", "launched stoat-code as isolated pid={pid} (installed package)");
             return Ok(pid);
         }
         Err(_) => return Err("application executable missing"),
@@ -2219,7 +2219,7 @@ pub fn spawn_app(kind: crate::apps::AppKind, arg: Option<&str>) -> Result<u64, &
     let interp = options.interp.clone();
     let mut s = SCHEDULER.expect("scheduler").lock();
     let kind_id = kind as u32;
-    let pid = s.spawn(name, &program.image, interp.as_deref(), 0, Some((kind_id, tiger_protocol::caps::for_app(kind_id))), options)?;
+    let pid = s.spawn(name, &program.image, interp.as_deref(), 0, Some((kind_id, stoat_protocol::caps::for_app(kind_id))), options)?;
     let task = s.tasks.iter_mut().find(|t| t.leader && t.pid == pid).unwrap();
     task.launch_arg = launch_arg.unwrap_or_default();
     crate::log::info!("gui", "launched {name} as isolated pid={pid} arg={}", task.launch_arg);
@@ -2278,7 +2278,7 @@ pub struct JobEnd {
     pub statuses: Vec<i64>,
 }
 
-pub fn start_job(_stages: &[tiger_util::exec::Stage], _cwd: &str, _stdin_path: Option<&str>, _env: &[String]) -> Result<Job, String> {
+pub fn start_job(_stages: &[stoat_util::exec::Stage], _cwd: &str, _stdin_path: Option<&str>, _env: &[String]) -> Result<Job, String> {
     Err(String::from("external programs need the isolated desktop (not available in --legacy mode)"))
 }
 
@@ -2552,7 +2552,7 @@ fn user_launch_arg(s: &Scheduler, ptr: u64, len: u64) -> Result<String, i64> {
         return user_path(s, ptr, len);
     };
     let cwd = s.leader_index(s.current()).map_or(DEFAULT_CWD, |leader| s.tasks[leader].cwd.as_str());
-    let path = tiger_vfs::path::normalize(cwd, raw_path).map_err(|_| -22)?;
+    let path = stoat_vfs::path::normalize(cwd, raw_path).map_err(|_| -22)?;
     if let Some(policy) = current_sandbox(s)
         && !policy.permits_read(&path)
     {
@@ -2570,9 +2570,9 @@ fn user_path(s: &Scheduler, ptr: u64, len: u64) -> Result<String, i64> {
     let b = user_bytes(s, ptr, len)?;
     let text = core::str::from_utf8(&b).map_err(|_| -22i64)?;
     // Normalize before VFS dispatch. Relative paths resolve from the process's
-    // working directory, which starts as /home/tiger and changes with CHDIR.
+    // working directory, which starts as /home/stoat and changes with CHDIR.
     let cwd = s.leader_index(s.current()).map_or(DEFAULT_CWD, |leader| s.tasks[leader].cwd.as_str());
-    let path = tiger_vfs::path::normalize(cwd, text).map_err(|_| -22)?;
+    let path = stoat_vfs::path::normalize(cwd, text).map_err(|_| -22)?;
     // A restricted content process may name only its own tree (plus the small
     // read-only information allowlist). The check uses the normalised path, so
     // a `..` component cannot reach outside the root.
@@ -2597,7 +2597,7 @@ fn sandbox_socket_path(s: &Scheduler, leader: usize, path: &str, write: bool) ->
     if path.is_empty() {
         return Err(-22);
     }
-    let normalized = tiger_vfs::path::normalize(&s.tasks[leader].cwd, path).map_err(|_| -22i64)?;
+    let normalized = stoat_vfs::path::normalize(&s.tasks[leader].cwd, path).map_err(|_| -22i64)?;
     let allowed = if write { policy.permits_write(&normalized) } else { policy.permits_read(&normalized) };
     if !allowed {
         return Err(-13);
@@ -2616,7 +2616,7 @@ fn current_sandbox(s: &Scheduler) -> Option<&sandbox::Policy> {
 /// and the system configuration are not theirs to replace.
 fn user_mutable_path(s: &Scheduler, ptr: u64, len: u64) -> Result<String, i64> {
     let path = user_path(s, ptr, len)?;
-    if !tiger_vfs::path::user_may_modify(&path) {
+    if !stoat_vfs::path::user_may_modify(&path) {
         return Err(EACCES);
     }
     match current_sandbox(s) {
@@ -2662,8 +2662,8 @@ fn memory_call(s: &mut Scheduler, leader: usize, number: u64, addr: u64, len: u6
 /// resizing one from here would change the peer's view.
 fn mremap_call(s: &mut Scheduler, leader: usize, addr: u64, old_len: u64, new_len: u64, flags: u64, new_addr: u64) -> Result<i64, i64> {
     use crate::memory::user::RemapError;
-    use tiger_protocol::abi::errno::{EINVAL, ENOMEM};
-    use tiger_protocol::abi::remap;
+    use stoat_protocol::abi::errno::{EINVAL, ENOMEM};
+    use stoat_protocol::abi::remap;
     const PAGE: u64 = 4096;
     if addr == 0
         || old_len == 0
@@ -2696,16 +2696,16 @@ fn mremap_call(s: &mut Scheduler, leader: usize, addr: u64, old_len: u64, new_le
 /// private snapshot through the filesystem worker, so it works while the caller
 /// sleeps and is independent of the descriptor afterwards.
 fn mmap_call(s: &mut Scheduler, task: usize, leader: usize, args: [u64; 6]) -> Result<i64, i64> {
-    use tiger_protocol::abi::errno::{EACCES, EBADF, EINVAL, ENOMEM, ENOSYS};
+    use stoat_protocol::abi::errno::{EACCES, EBADF, EINVAL, ENOMEM, ENOSYS};
     const PAGE: u64 = 4096;
     const MAP_SHARED: u64 = 1;
     const MAP_PRIVATE: u64 = 2;
     const MAP_FIXED: u64 = 0x10;
     const MAP_ANONYMOUS: u64 = 0x20;
-    // Portable stack hint. TigerOS does not need to distinguish stack mappings
+    // Portable stack hint. StoatOS does not need to distinguish stack mappings
     // from other anonymous memory, so accepting the hint changes no state.
     const MAP_STACK: u64 = 0x20000;
-    // Linux's hint that the mapping need not reserve swap; TigerOS reserves
+    // Linux's hint that the mapping need not reserve swap; StoatOS reserves
     // lazily already, so accepting it changes no accounting.
     const MAP_NORESERVE: u64 = 0x4000;
     const MAX_FILE_MAP_BYTES: u64 = crate::memory::page_cache::MAX_FILE_BYTES;
@@ -2752,7 +2752,7 @@ fn mmap_call(s: &mut Scheduler, task: usize, leader: usize, args: [u64; 6]) -> R
             None => space.reserve(pages, prot).map(|addr| addr as i64).map_err(|_| ENOMEM),
         };
     }
-    if (fd as i64) < 0 || fd >= tiger_protocol::abi::MAX_FDS as u64 || !offset.is_multiple_of(PAGE) {
+    if (fd as i64) < 0 || fd >= stoat_protocol::abi::MAX_FDS as u64 || !offset.is_multiple_of(PAGE) {
         return Err(EINVAL);
     }
     let entry = s.tasks[leader].fds.as_deref().ok_or(EBADF)?.get(fd)?;
@@ -2762,7 +2762,7 @@ fn mmap_call(s: &mut Scheduler, task: usize, leader: usize, args: [u64; 6]) -> R
     }
     // A shared-memory descriptor is mapped as a real shared mapping; it is
     // never quietly turned into a private copy.
-    if let tiger_fd::Object::Shm { id } = &description.object {
+    if let stoat_fd::Object::Shm { id } = &description.object {
         if flags & MAP_SHARED == 0 {
             return Err(EINVAL);
         }
@@ -2781,7 +2781,7 @@ fn mmap_call(s: &mut Scheduler, task: usize, leader: usize, args: [u64; 6]) -> R
         return Err(ENOMEM);
     }
     offset.checked_add(requested).ok_or(EINVAL)?;
-    let tiger_fd::Object::File { path } = description.object.clone() else { return Err(EINVAL) };
+    let stoat_fd::Object::File { path } = description.object.clone() else { return Err(EINVAL) };
     if flags & MAP_SHARED != 0 {
         // A writable shared mapping needs a writable description; a read-only
         // shared mapping is valid. Regular-file MAP_SHARED is coherent with
@@ -2849,7 +2849,7 @@ fn shm_name(s: &Scheduler, ptr: u64, len: u64) -> Result<String, i64> {
 /// returns a descriptor. `O_CREAT` uses `size`; an existing object keeps its
 /// size, and `O_EXCL` makes creation of an existing name fail with `EEXIST`.
 fn shm_open_call(s: &mut Scheduler, leader: usize, name_ptr: u64, name_len: u64, flags: u64, size: u64) -> Result<i64, i64> {
-    use tiger_protocol::abi::open::{O_CREAT, O_EXCL, O_RDONLY, O_RDWR, O_WRONLY};
+    use stoat_protocol::abi::open::{O_CREAT, O_EXCL, O_RDONLY, O_RDWR, O_WRONLY};
     // Named shared memory is a second directory-like namespace. A restricted
     // process may only reach names created under its own sandbox root: the
     // broker hands over an object with SCM_RIGHTS, it never relies on a name a
@@ -2879,7 +2879,7 @@ fn shm_open_call(s: &mut Scheduler, leader: usize, name_ptr: u64, name_len: u64,
         crate::memory::shm::release(id);
         return Err(-9);
     };
-    match tiger_fd::open(files, table, tiger_fd::Object::Shm { id: id.to_raw() }, mode, false) {
+    match stoat_fd::open(files, table, stoat_fd::Object::Shm { id: id.to_raw() }, mode, false) {
         Ok(fd) => Ok(fd as i64),
         Err(error) => {
             crate::memory::shm::release(id);
@@ -2902,7 +2902,7 @@ fn shm_truncate_call(s: &mut Scheduler, leader: usize, fd: u64, size: u64) -> Re
     if !description.writable() {
         return Err(-9);
     }
-    let tiger_fd::Object::Shm { id } = &description.object else { return Err(-22) };
+    let stoat_fd::Object::Shm { id } = &description.object else { return Err(-22) };
     let id = crate::memory::shm::ShmId::from_raw(*id).ok_or(-9i64)?;
     crate::memory::shm::truncate(id, size).map(|()| 0)
 }
@@ -2944,8 +2944,8 @@ fn require(s: &Scheduler, capability: u32) -> Result<(), i64> {
     if s.tasks[leader].caps & capability == capability { Ok(()) } else { Err(EPERM) }
 }
 
-fn fs_error(error: tiger_vfs::VfsError) -> i64 {
-    use tiger_vfs::VfsError as E;
+fn fs_error(error: stoat_vfs::VfsError) -> i64 {
+    use stoat_vfs::VfsError as E;
     match error {
         E::NotFound => -2,
         E::NotADirectory => -20,
@@ -2979,12 +2979,12 @@ fn user_output(s: &Scheduler, addr: u64, cap: u64, bytes: &[u8]) -> Result<i64, 
 
 /// Serialises one directory entry into the 272-byte wire record shared by
 /// READ_DIR and the paged READ_AT directory path.
-fn encode_dir_record(record: &mut [u8], entry: &tiger_vfs::DirEntry) -> Result<(), i64> {
+fn encode_dir_record(record: &mut [u8], entry: &stoat_vfs::DirEntry) -> Result<(), i64> {
     if record.len() < 272 || entry.name.len() > 256 {
         return Err(-22);
     }
     record[..272].fill(0);
-    let kind: u32 = if entry.kind == tiger_vfs::NodeKind::Directory { 1 } else { 0 };
+    let kind: u32 = if entry.kind == stoat_vfs::NodeKind::Directory { 1 } else { 0 };
     record[..4].copy_from_slice(&kind.to_le_bytes());
     record[4..8].copy_from_slice(&(entry.name.len() as u32).to_le_bytes());
     record[8..16].copy_from_slice(&entry.size.to_le_bytes());
@@ -3140,12 +3140,12 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
             4 => Ok(time::uptime_ms() as i64),
             52 => Ok(time::monotonic_us() as i64),
             53 => {
-                if b != tiger_protocol::MEMORY_INFO_BYTES as u64 || c != 0 || d != 0 {
+                if b != stoat_protocol::MEMORY_INFO_BYTES as u64 || c != 0 || d != 0 {
                     return Err(-22);
                 }
                 let task = &s.tasks[leader];
                 let space = task.space.as_ref().ok_or(-14i64)?;
-                let info = tiger_protocol::MemoryInfo {
+                let info = stoat_protocol::MemoryInfo {
                     // Virtual heap reservations; committed frames are reported
                     // separately, because untouched pages cost no RAM.
                     heap_bytes: space.anonymous_reserved_bytes(),
@@ -3371,7 +3371,7 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                                 if entry.name.len() > 256 {
                                     return Err(-22);
                                 }
-                                let kind: u32 = if entry.kind == tiger_vfs::NodeKind::File { 0 } else { 1 };
+                                let kind: u32 = if entry.kind == stoat_vfs::NodeKind::File { 0 } else { 1 };
                                 record[..4].copy_from_slice(&kind.to_le_bytes());
                                 record[4..8].copy_from_slice(&(entry.name.len() as u32).to_le_bytes());
                                 record[8..16].copy_from_slice(&entry.size.to_le_bytes());
@@ -3409,7 +3409,7 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                         let info = (|| {
                             let meta = crate::fs::metadata(&path)?;
                             let space = crate::fs::with(|vfs| vfs.space(&path))?;
-                            Ok::<_, tiger_vfs::VfsError>((meta, space))
+                            Ok::<_, stoat_vfs::VfsError>((meta, space))
                         })()
                         .map_err(fs_error);
                         match info {
@@ -3723,7 +3723,7 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
         // must not publish its raw user address or start a shootdown.
         90 | 91 | 92 => result.is_ok(),
         // Pure advice changes no mapping; only DONTNEED discards leaves.
-        111 => result.is_ok() && frame.rdx == tiger_protocol::abi::advice::MADV_DONTNEED,
+        111 => result.is_ok() && frame.rdx == stoat_protocol::abi::advice::MADV_DONTNEED,
         _ => true,
     };
     if result == Err(DEFERRED) {
@@ -3804,7 +3804,7 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
 /// pure hints are accepted as no-ops; `MADV_FREE`'s lazy semantics are not
 /// implemented and are refused rather than silently made destructive.
 fn madvise_call(s: &mut Scheduler, leader: usize, addr: u64, length: u64, advice: u64) -> Result<i64, i64> {
-    use tiger_protocol::abi::{advice as adv, errno};
+    use stoat_protocol::abi::{advice as adv, errno};
     const PAGE: u64 = 4096;
     if length == 0 || !addr.is_multiple_of(PAGE) || !length.is_multiple_of(PAGE) {
         return Err(errno::EINVAL);
@@ -3823,7 +3823,7 @@ fn madvise_call(s: &mut Scheduler, leader: usize, addr: u64, length: u64, advice
 /// `SANDBOX_INFO(info, 64, root_buffer, root_capacity)`: reports the caller's
 /// class, quota and root. Returns the root path length (no terminator).
 fn sandbox_info_call(s: &Scheduler, leader: usize, info_ptr: u64, info_len: u64, root_ptr: u64, root_capacity: u64) -> Result<i64, i64> {
-    use tiger_protocol::abi::{self, SANDBOX_INFO_BYTES, SandboxInfo, sandbox_flag};
+    use stoat_protocol::abi::{self, SANDBOX_INFO_BYTES, SandboxInfo, sandbox_flag};
     if info_len != SANDBOX_INFO_BYTES as u64 || root_capacity > abi::SANDBOX_ROOT_MAX as u64 {
         return Err(abi::errno::EINVAL);
     }
@@ -3866,7 +3866,7 @@ fn sandbox_info_call(s: &Scheduler, leader: usize, info_ptr: u64, info_len: u64,
 
 /// `RANDOM_INFO(info, 64)`.
 fn random_info_call(s: &Scheduler, info_ptr: u64, info_len: u64) -> Result<i64, i64> {
-    use tiger_protocol::abi::{RANDOM_INFO_BYTES, errno};
+    use stoat_protocol::abi::{RANDOM_INFO_BYTES, errno};
     if info_len != RANDOM_INFO_BYTES as u64 {
         return Err(errno::EINVAL);
     }
@@ -3888,7 +3888,7 @@ const WAIT4_EVENT_BASE: u64 = 1 << 62;
 /// POSIX encoding: `code << 8` for a normal exit, the signal number for a
 /// process the kernel ended with a signal.
 fn wait4_call(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4], flow: &mut posix::Flow) -> Result<i64, i64> {
-    use tiger_protocol::abi::{self, errno};
+    use stoat_protocol::abi::{self, errno};
     let pid = a[0] as i64;
     let options = a[2];
     if a[3] != 0 || options & !abi::WNOHANG != 0 {
@@ -3952,8 +3952,8 @@ fn write_wait_status(s: &Scheduler, leader: usize, ptr: u64, status: i32) -> Res
 /// cannot be confused.
 fn encode_wait_status(raw: i64, wait_signal: Option<u32>) -> i32 {
     match wait_signal {
-        Some(signal) => tiger_protocol::abi::wait_status_signal(signal as i32),
-        None => tiger_protocol::abi::wait_status_exit(raw.clamp(0, 255) as i32),
+        Some(signal) => stoat_protocol::abi::wait_status_signal(signal as i32),
+        None => stoat_protocol::abi::wait_status_exit(raw.clamp(0, 255) as i32),
     }
 }
 
@@ -4128,13 +4128,13 @@ pub fn housekeeping() {
             .iter()
             .all(|name| s.tasks.iter().any(|t| &t.name == name && t.state == State::Terminated(0) && t.freed_frames > 0));
         let contained = s.tasks.iter().any(|t| t.name == "fault-test" && t.fault_vector == Some(14) && t.freed_frames > 0);
-        let gui = s.tasks.iter().any(|t| t.name == "tiger-status" && t.gui_updates > 0);
+        let gui = s.tasks.iter().any(|t| t.name == "stoat-status" && t.gui_updates > 0);
         let platform = s.tasks.iter().any(|t| t.name == "platform-demo" && t.state == State::Terminated(0) && t.freed_frames > 0);
         let a = s.tasks.iter().find(|t| t.name == "worker-a").map_or(0, |t| t.preemptions);
         let b = s.tasks.iter().find(|t| t.name == "worker-b").map_or(0, |t| t.preemptions);
-        // The criterion lives in tiger-util, where its unit tests record why it is not "at least two
+        // The criterion lives in stoat-util, where its unit tests record why it is not "at least two
         // each and within 2x": the counts depend on the timer ticks the host delivers.
-        let verdict = tiger_util::selftest::preemption_verdict(a, b);
+        let verdict = stoat_util::selftest::preemption_verdict(a, b);
         if passed && contained && gui && platform && verdict.passed() {
             s.verified = true;
             crate::log::info!("selftest", "preemption fairness: worker-a={a} worker-b={b} ({})", verdict.describe());
@@ -4306,10 +4306,10 @@ shm_peak_bytes={peak}
 shm_objects_created={created}
 ",
         s.files.live(),
-        tiger_fd::MAX_DESCRIPTIONS,
+        stoat_fd::MAX_DESCRIPTIONS,
         s.files.pipes_live(),
-        tiger_fd::MAX_PIPES,
-        tiger_fd::MAX_FDS
+        stoat_fd::MAX_PIPES,
+        stoat_fd::MAX_FDS
     )
 }
 

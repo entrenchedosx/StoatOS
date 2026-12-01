@@ -3,11 +3,11 @@
 #![no_std]
 #![no_main]
 
-use tiger_rt::{self as rt, Pages};
+use stoat_rt::{self as rt, Pages};
 
 rt::entry!(main);
 
-const PATH: &str = "/home/tiger/iostress-child.bin";
+const PATH: &str = "/home/stoat/iostress-child.bin";
 const CHUNK: usize = 64 * 1024;
 const TOTAL: usize = 640 * 1024;
 

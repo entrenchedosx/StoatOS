@@ -1,7 +1,7 @@
 #ifndef _NL_TYPES_H
 #define _NL_TYPES_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 __BEGIN_DECLS
 
 typedef int nl_catd;

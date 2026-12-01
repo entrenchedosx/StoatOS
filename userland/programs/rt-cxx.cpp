@@ -1,9 +1,9 @@
 /* Genuine C++ runtime checks: Itanium exceptions, DWARF unwinding through
  * destructors, RTTI (dynamic_cast/typeid), the standard containers, and
- * libc++'s thread/mutex/condition_variable layer over the TigerOS pthreads
+ * libc++'s thread/mutex/condition_variable layer over the StoatOS pthreads
  * implementation. Built with -fexceptions -frtti against libc++abi,
  * libunwind and libc++, and executed as a guest process. */
-// tiger-stack: 256
+// stoat-stack: 256
 #include <condition_variable>
 #include <iomanip>
 #include <limits>
@@ -96,12 +96,12 @@ extern "C" int main()
     bool caught = false;
     std::string message;
     try {
-        throw std::runtime_error("tigeros-cxx");
+        throw std::runtime_error("stoatos-cxx");
     } catch (const std::exception &error) {
         caught = true;
         message = error.what();
     }
-    rt_check("cxx-basic-throw-catch", caught && message == "tigeros-cxx");
+    rt_check("cxx-basic-throw-catch", caught && message == "stoatos-cxx");
 
     /* The exception must unwind through every frame between throw and catch. */
     bool unwound = false;

@@ -1,5 +1,5 @@
-#ifndef TIGEROS_PWD_H
-#define TIGEROS_PWD_H
+#ifndef STOATOS_PWD_H
+#define STOATOS_PWD_H
 
 #include <sys/types.h>
 

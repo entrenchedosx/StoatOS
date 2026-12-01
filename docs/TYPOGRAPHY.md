@@ -1,22 +1,22 @@
-# Native typography: FreeType, HarfBuzz and Tiger Type
+# Native typography: FreeType, HarfBuzz and Stoat Type
 
-TigerOS now has a real userspace text stack: scalable font loading, Unicode
-shaping, glyph rasterization and composited text in a native TigerGlass window.
+StoatOS now has a real userspace text stack: scalable font loading, Unicode
+shaping, glyph rasterization and composited text in a native StoatGlass window.
 The implementation uses the genuine FreeType 2.7.1 and HarfBuzz 1.4.1 sources
 already present in the Firefox 52.9esr tree. It is not a bitmap font API wrapped
 in new names, and it is not a host-rendered screenshot.
 
 Phase 29 turns that prototype into a reusable userspace engine. `fontdemo`
-(window title **Tiger Type**) remains the direct C consumer. It and the real
-**Tiger Notes** application (`tiger-notes-text`) now share `libtigertext.a`:
+(window title **Stoat Type**) remains the direct C consumer. It and the real
+**Stoat Notes** application (`stoat-notes-text`) now share `libstoattext.a`:
 face loading, script and direction runs, ICU bidi reordering, per-cluster font
 fallback, HarfBuzz shaping, FreeType rasterization, the glyph cache and editor
-layout all live in one archive. `crates/tiger-text` is the safe Rust wrapper.
+layout all live in one archive. `crates/stoat-text` is the safe Rust wrapper.
 Notes loads JetBrains Mono and Noto Naskh through the VFS, shapes and
 bidi-orders each row, and composites the glyphs into its own client surface.
-The product `tiger-notes` binary keeps the compact bitmap path because the
+The product `stoat-notes` binary keeps the compact bitmap path because the
 native archives do not fit the 128 MiB product boot budget; the shaped app is
-installable from a `.tapp` package instead. The kernel does not parse fonts and
+installable from a `.sapp` package instead. The kernel does not parse fonts and
 no privileged font parser was added.
 
 ## Status
@@ -37,11 +37,11 @@ no privileged font parser was added.
 | Caret, hit-testing and selection over shaped clusters | WORKING, GUEST-VERIFIED | `caret-roundtrip` returns every cluster start; `caret-ends`, `visual-map`, `grapheme-cluster`, `ligature-cluster`; Notes maps each glyph to its visual cluster cell |
 | Line breaking / grapheme segmentation | MISSING | The engine lays out explicit lines; caret stops use cluster boundaries, but there is no UAX #14 line breaker |
 | Fontconfig-style discovery | PARTIAL | Fixed system directory and filename-derived family/style; no cache or aliases |
-| Integration into a Rust desktop app | WORKING, GUEST-VERIFIED (feature-gated) | `tiger-notes-text` is the real Notes app with `shaped-notes`; `notes-text`: 14/14 checks, 67 glyphs in the first row, a bidi row with 59 glyphs/5 runs, and 75 rows with text ink in the capture |
-| Product Rust desktop app | NOT SHIPPED | The native archives exceed the 128 MiB product boot budget; product `tiger-notes` remains bitmap |
-| Reusable shared text library | WORKING, GUEST-VERIFIED | `libtigertext.a` (286 KiB, 11 objects) behind `userland/text/tiger_text.h`; used by the native suite, the shaped fixture and the packaged app; no IPC service and no kernel font parser |
-| Installable shaped Notes package | BUILT AND VALIDATED, NOT GUEST-INSTALLED | `cargo xtask text-package`: `tiger.notes.text-1.0.0.tapp`, 1,941 KiB, 4 files (ELF + fonts under `share/`), executable 1,466,328 bytes |
-| Release size guard | PASS, MEASURED | `app-sizes --release` (fat LTO, stripped): `tiger-terminal` 385 KiB, next largest app 289 KiB; the Terminal ceiling now records that measurement so the guard still catches whole-desktop links |
+| Integration into a Rust desktop app | WORKING, GUEST-VERIFIED (feature-gated) | `stoat-notes-text` is the real Notes app with `shaped-notes`; `notes-text`: 14/14 checks, 67 glyphs in the first row, a bidi row with 59 glyphs/5 runs, and 75 rows with text ink in the capture |
+| Product Rust desktop app | NOT SHIPPED | The native archives exceed the 128 MiB product boot budget; product `stoat-notes` remains bitmap |
+| Reusable shared text library | WORKING, GUEST-VERIFIED | `libstoattext.a` (286 KiB, 11 objects) behind `userland/text/stoat_text.h`; used by the native suite, the shaped fixture and the packaged app; no IPC service and no kernel font parser |
+| Installable shaped Notes package | BUILT AND VALIDATED, NOT GUEST-INSTALLED | `cargo xtask text-package`: `stoat.notes.text-1.0.0.sapp`, 1,941 KiB, 4 files (ELF + fonts under `share/`), executable 1,466,328 bytes |
+| Release size guard | PASS, MEASURED | `app-sizes --release` (fat LTO, stripped): `stoat-terminal` 385 KiB, next largest app 289 KiB; the Terminal ceiling now records that measurement so the guard still catches whole-desktop links |
 
 This advances Firefox requirement **GRF-004** from *bitmap text only* to
 *partial real text stack*. It does **not** make Firefox or Gecko runnable; ICU,
@@ -59,7 +59,7 @@ cargo xtask fontdemo     # builds the demo, reports its size
 cargo xtask typography   # 1024 MiB QEMU fixture + 26-check screenshot gate
 cargo xtask notes-text   # 1024 MiB shaped Notes fixture + 14-check gate
 cargo xtask text-suite   # native 512 MiB fixture, 25 engine checks
-cargo xtask text-package # build/validate the installable .tapp
+cargo xtask text-package # build/validate the installable .sapp
 cargo xtask app-sizes --release  # measure every executable against the guard
 ```
 
@@ -80,12 +80,12 @@ one caller, and the demo is a single-threaded application.
 
 The binaries are linked statically; no dynamic loader or new kernel ABI is
 involved. `fontdemo` runs with a 512 KiB stack, the loader's maximum.
-`tiger-notes-text` uses the same userspace linker script and a syscall-backed
+`stoat-notes-text` uses the same userspace linker script and a syscall-backed
 page allocator in the C bridge for FreeType/HarfBuzz heap requests.
 
 ## Font discovery
 
-`fontdemo` scans `/usr/share/fonts/tiger` (bounded to 8 faces and 16 MiB per
+`fontdemo` scans `/usr/share/fonts/stoat` (bounded to 8 faces and 16 MiB per
 file). The current system resources are:
 
 * `Inter-Regular.ttf` and `Inter-SemiBold.ttf` — Latin UI/test faces.
@@ -102,7 +102,7 @@ API.
 
 Fonts stay on disk in the image; the product initramfs does not bundle the
 test faces. The typography gate builds a separate 1024 MiB fixture and adds the
-faces only to that fixture's `/usr/share/fonts/tiger` resources. The 128 MiB
+faces only to that fixture's `/usr/share/fonts/stoat` resources. The 128 MiB
 product boot and its font bitmap tables are unchanged.
 
 ## Text pipeline
@@ -228,7 +228,7 @@ guest's own ARGB surface copied by the compositor, not a host rendering.
 
 The Notes integration has its own gate, `cargo xtask notes-text --tcg --mem
 1024`. It boots a 1024 MiB fixture with both faces, a UTF-8 typography document
-(including an Arabic paragraph) and `tiger-notes-text` as the startup app. The
+(including an Arabic paragraph) and `stoat-notes-text` as the startup app. The
 desktop also opens its Terminal, so the gate raises Notes by clicking its title
 bar — retrying if the startup Terminal attaches late — and asserts that Notes
 is the last focused window before the capture, then counts light pixels only
@@ -241,13 +241,13 @@ program is 1,466,328 bytes. Neither is part of the product image.
 
 ## Application integration
 
-`tiger-notes-text` is the same `tiger-client-apps` Notes code, compiled with
-the `shaped-notes` feature. `userland/programs/tiger_text.c` is a small C ABI
+`stoat-notes-text` is the same `stoat-client-apps` Notes code, compiled with
+the `shaped-notes` feature. `userland/programs/stoat_text.c` is a small C ABI
 over FreeType/HarfBuzz (engine create, version and metrics, row shaping,
-compositing, cache statistics, destroy); `crates/tiger-text` is the safe Rust
+compositing, cache statistics, destroy); `crates/stoat-text` is the safe Rust
 wrapper; `Canvas::raw_canvas()` exposes the Notes ARGB surface only when
-`tiger-gfx/shaped-text` is enabled. The kernel-side Notes code loads
-`/usr/share/fonts/tiger/JetBrainsMono-Regular.ttf` through the VFS, shapes a
+`stoat-gfx/shaped-text` is enabled. The kernel-side Notes code loads
+`/usr/share/fonts/stoat/JetBrainsMono-Regular.ttf` through the VFS, shapes a
 row at 13 px, and composites each glyph. A one-shot log line records the engine
 versions and glyph/miss counts; if the engine or font cannot be loaded, Notes
 falls back to its existing bitmap path and logs `shaped text unavailable`.
@@ -264,8 +264,8 @@ Noto Naskh for Arabic clusters and JetBrains Mono for Latin ones.
 
 The feature is deliberately not in the product image. The shaped debug ELF is
 1,466,328 bytes and its fixture initramfs is 3,757 KiB; the 128 MiB product
-boot has a 2,800 KiB module budget and keeps `tiger-notes` bitmap-only. The
-installable route is the `.tapp`, which carries the executable and fonts under
+boot has a 2,800 KiB module budget and keeps `stoat-notes` bitmap-only. The
+installable route is the `.sapp`, which carries the executable and fonts under
 `share/`, and it is now **GUEST-VERIFIED** as an installed application:
 `cargo xtask notes-package --tcg --mem 1024` installs the real package through
 the package manager, launches it by name, opens the package's own
@@ -273,8 +273,8 @@ the package manager, launches it by name, opens the package's own
 413 bytes back into the package directory, closes, restarts, reopens the saved
 document byte-for-byte, and uninstalls — 29 checks, 0 failures, with four
 framebuffer screenshots under `build/notes-package/screenshots/`. The packaged
-document path is a fallback in `tiger_notes_text.rs`: when
-`/usr/share/tiger/typography.txt` is absent, the application reads
+document path is a fallback in `stoat_notes_text.rs`: when
+`/usr/share/stoat/typography.txt` is absent, the application reads
 `PACKAGE/share/typography.txt` from its own install directory. Other Rust apps
 remain on the `fontdue` path; the shared archive is the reuse point for a
 future app or Gecko, without putting font parsing in the kernel.
@@ -330,7 +330,7 @@ records the exact matrix status.
   product Notes keeps its bitmap path. Fonts are still system resources rather
   than a per-user font service.
 * The shaped Notes fixture includes the fonts and native archives in a separate
-  1024 MiB image; neither is part of the 128 MiB product initramfs. The `.tapp`
+  1024 MiB image; neither is part of the 128 MiB product initramfs. The `.sapp`
   package was built and validated but not installed and launched in a guest.
 * Two applications use the shared archive (the C demo and shaped Notes); the
   second desktop-app integration was not implemented.
@@ -350,7 +350,7 @@ Expected final lines:
 
 ```text
 fontdemo: SUMMARY checks=18 fail=0
-TigerOS typography suite: PASS
+StoatOS typography suite: PASS
 checks=26 failures=0
 ```
 
@@ -359,12 +359,12 @@ And for the Notes integration, engine suite and package:
 ```text
 cargo xtask notes-text --tcg --mem 1024
 ...
-TigerOS shaped Notes suite: PASS
+StoatOS shaped Notes suite: PASS
 checks=14 failures=0
 
 cargo xtask text-suite --tcg --mem 512
 tt: SUMMARY checks=25 fail=0
 
 cargo xtask text-package
-packaged Tiger Notes (Text) 1.0.0: 1941 KiB, 4 files
+packaged Stoat Notes (Text) 1.0.0: 1941 KiB, 4 files
 ```

@@ -2,11 +2,11 @@
 #define _WCHAR_H
 
 /*
- * TigerOS wide-character support covers the C string primitives used by the
+ * StoatOS wide-character support covers the C string primitives used by the
  * C++ runtime. Locale-dependent conversion and formatting are not implemented
  * yet.
  */
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>

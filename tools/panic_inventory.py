@@ -15,14 +15,14 @@ import re
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TREES = [
     ROOT / "kernel" / "src",
-    ROOT / "crates" / "tiger-protocol" / "src",
-    ROOT / "crates" / "tiger-elf" / "src",
-    ROOT / "crates" / "tiger-fd" / "src",
-    ROOT / "crates" / "tiger-gfx" / "src",
-    ROOT / "crates" / "tiger-input" / "src",
-    ROOT / "crates" / "tiger-vfs" / "src",
-    ROOT / "crates" / "tiger-pkg" / "src",
-    ROOT / "crates" / "tiger-util" / "src",
+    ROOT / "crates" / "stoat-protocol" / "src",
+    ROOT / "crates" / "stoat-elf" / "src",
+    ROOT / "crates" / "stoat-fd" / "src",
+    ROOT / "crates" / "stoat-gfx" / "src",
+    ROOT / "crates" / "stoat-input" / "src",
+    ROOT / "crates" / "stoat-vfs" / "src",
+    ROOT / "crates" / "stoat-pkg" / "src",
+    ROOT / "crates" / "stoat-util" / "src",
 ]
 PATTERNS = [
     ("unwrap", re.compile(r"\.unwrap\s*\(\s*\)")),
@@ -93,21 +93,21 @@ def classify(path, text, line_no):
         return "justified-invariant", "Driver-owned DMA/queue invariant; offsets and indices are validated before use."
     if "/apps/" in p:
         return "justified-invariant", "Native-app internal state invariant after an explicit branch check."
-    if "tiger-protocol" in p:
+    if "stoat-protocol" in p:
         return "justified-invariant", "Fixed-size ABI record decoder; the caller supplies an exact-size array."
-    if "tiger-elf" in p:
+    if "stoat-elf" in p:
         return "justified-invariant", "ELF parser bounds-checked the slice immediately before converting it."
-    if "tiger-fd" in p:
+    if "stoat-fd" in p:
         return "justified-invariant", "Descriptor-table slot was checked immediately above the take."
-    if "tiger-gfx" in p:
+    if "stoat-gfx" in p:
         return "justified-invariant", "Renderer/Canvas API contract; buffers are constructed with matching geometry."
-    if "tiger-input" in p:
+    if "stoat-input" in p:
         return "justified-invariant", "Input decoder invariant for a complete report/matrix."
-    if "tiger-vfs" in p:
+    if "stoat-vfs" in p:
         return "justified-invariant", "Filesystem metadata decoder checked the length before the fixed-width conversion."
-    if "tiger-pkg" in p:
+    if "stoat-pkg" in p:
         return "justified-invariant", "Bounded package/archive format invariant."
-    if "tiger-util" in p:
+    if "stoat-util" in p:
         return "justified-invariant", "Firmware/utility decoder invariant with bounded input."
     if "/fs.rs" in p or "/process/" in p or "/gui" in p or "/wm/" in p or "/desktop/" in p or "/ui/" in p:
         return "justified-invariant", "Kernel state invariant checked by the enclosing branch or lock."
@@ -116,17 +116,17 @@ def classify(path, text, line_no):
 
 # Locations whose proof is specific enough to state in the ledger.
 REASONS = {
-    "kernel/src/apps/mod.rs:288": "Product builds launch TigerBrowser in Ring 3; `Wm::open` never calls this fallback without `legacy-desktop`.",
+    "kernel/src/apps/mod.rs:288": "Product builds launch StoatBrowser in Ring 3; `Wm::open` never calls this fallback without `legacy-desktop`.",
     "kernel/src/apps/terminal/mod.rs:72": "`wrap` starts with one row and appends a fresh row before every wrap, so `last_mut` is always `Some`.",
     "kernel/src/apps/terminal/mod.rs:82": "`wrap` starts with one row and only takes this path without pushing, so `last_mut` is always `Some`.",
     "kernel/src/apps/files.rs:1612": "The drag was assigned in the immediately preceding branch; the reference is taken after that assignment.",
     "kernel/src/apps/os_installer_live.rs:299": "`job` is checked for `Some` immediately above the borrow.",
     "kernel/src/desktop/mod.rs:466": "The expression is inside `if let Some(tooltip) = ...`, so the mapped value is present.",
-    "crates/tiger-protocol/src/abi.rs:709": "`AbiInfo::from_bytes` accepts the exact `ABI_INFO_BYTES` array; eight fields occupy bytes 0..64, so every `index * 8..index * 8 + 8` range is in bounds.",
-    "crates/tiger-protocol/src/abi.rs:797": "`SandboxInfo::from_bytes` accepts the exact `SANDBOX_INFO_BYTES` array; every word index is a compile-time field index inside that record.",
-    "crates/tiger-protocol/src/abi.rs:841": "`RandomInfo::from_bytes` accepts the exact `RANDOM_INFO_BYTES` array; four words occupy the whole record.",
-    "crates/tiger-protocol/src/abi.rs:894": "`SpawnSpec::from_bytes` accepts the exact `SPAWN_SPEC_BYTES` array; every word index is a fixed field index inside that record.",
-    "crates/tiger-fd/src/stack.rs:102": "The ELF argument-vector writer checks each vector slot against `strings_start` before advancing; this debug assertion verifies the stack-layout contract, not untrusted input.",
+    "crates/stoat-protocol/src/abi.rs:709": "`AbiInfo::from_bytes` accepts the exact `ABI_INFO_BYTES` array; eight fields occupy bytes 0..64, so every `index * 8..index * 8 + 8` range is in bounds.",
+    "crates/stoat-protocol/src/abi.rs:797": "`SandboxInfo::from_bytes` accepts the exact `SANDBOX_INFO_BYTES` array; every word index is a compile-time field index inside that record.",
+    "crates/stoat-protocol/src/abi.rs:841": "`RandomInfo::from_bytes` accepts the exact `RANDOM_INFO_BYTES` array; four words occupy the whole record.",
+    "crates/stoat-protocol/src/abi.rs:894": "`SpawnSpec::from_bytes` accepts the exact `SPAWN_SPEC_BYTES` array; every word index is a fixed field index inside that record.",
+    "crates/stoat-fd/src/stack.rs:102": "The ELF argument-vector writer checks each vector slot against `strings_start` before advancing; this debug assertion verifies the stack-layout contract, not untrusted input.",
     "kernel/src/boot/mod.rs:255": "Limine's supported-base-revision check is the first boot handoff invariant; an unsupported revision invalidates every response read below.",
     "kernel/src/boot/mod.rs:263": "The HHDM offset is required to translate every physical address; there is no alternative direct map in this boot path.",
     "kernel/src/boot/mod.rs:264": "The firmware memory map is required before the frame allocator can distinguish usable RAM; boot cannot continue without it.",
@@ -174,23 +174,23 @@ REASONS = {
     "kernel/src/process/sandbox.rs:88": "`TreeSlot` owns exactly one budget and calls `leave` once from `release`/`Drop`; the atomic decrement cannot go below zero unless the RAII ownership invariant is already broken.",
     "kernel/src/process/sandbox.rs:102": "`commit` consumes the `TreeSlot` and its `Option` is constructed `Some`; the only other take is `Drop`, which cannot run after the consumed commit.",
     "kernel/src/wm/window.rs:107": "`bytes_for(frame)` and `Surface::try_new(region.w, region.h)` derive from the same clamped region; the debug assertion guards that geometry contract, not untrusted input.",
-    "crates/tiger-protocol/src/lib.rs:45": "`MemoryInfo::from_bytes` accepts an exact `[u8; MEMORY_INFO_BYTES]` and every index is 0..=3, so all four eight-byte ranges are in bounds.",
-    "crates/tiger-protocol/src/lib.rs:396": "`SurfaceInfo::from_bytes` accepts an exact `[u8; SURFACE_INFO_BYTES]`; six fields occupy bytes 8..32 and all indices are 0..=5.",
-    "crates/tiger-protocol/src/lib.rs:398": "Same exact `SURFACE_INFO_BYTES` record as line 396; bytes 0..8 hold the address.",
-    "crates/tiger-protocol/src/lib.rs:443": "`SurfacePresent::from_bytes` accepts an exact `[u8; SURFACE_PRESENT_BYTES]`; six fields occupy bytes 0..24 and all indices are 0..=5.",
-    "crates/tiger-protocol/src/lib.rs:792": "Compile-time layout guard for the ABI `CreateSpec`; a size change must be an intentional ABI revision, not runtime input.",
-    "crates/tiger-protocol/src/lib.rs:793": "Compile-time layout guard for `PresentSpec`, the exact-size record consumed by the GUI syscall.",
-    "crates/tiger-protocol/src/lib.rs:794": "Compile-time layout guard for `Event`, the fixed-size event ring record.",
-    "crates/tiger-protocol/src/lib.rs:795": "Compile-time layout guard for `DirRecord`, the fixed-size directory ABI record.",
-    "crates/tiger-protocol/src/lib.rs:796": "Compile-time layout guard for `FileInfo`, the fixed-size stat record.",
-    "crates/tiger-protocol/src/lib.rs:797": "Compile-time layout guard for `FileIo`, the exact 48-byte read/write request record.",
-    "crates/tiger-protocol/src/lib.rs:798": "Compile-time layout guard tying `MemoryInfo` to its wire length.",
-    "crates/tiger-util/src/bitmap.rs:39": "`FrameBitmap::new` documents and enforces its allocation precondition: the kernel passes a bitmap sized from the firmware frame count, so a short slice is a boot allocator wiring defect.",
-    "crates/tiger-util/src/bitmap.rs:106": "Padding bits past `frames` stay set in `new`, so a clear bit found by `alloc` always names a valid frame; the debug assertion catches allocator bitmap corruption.",
-    "crates/tiger-util/src/cmdline.rs:139": "The match arm guard is `env.is_some()`, and the parser is single-threaded on this value; the unwrap cannot observe `None`.",
-    "crates/tiger-util/src/cmdline.rs:161": "The enclosing arm guard is `env.is_some()`; the parser is single-threaded and does not mutate `env` between guard and call.",
-    "crates/tiger-util/src/cmdline.rs:165": "The `~` arm is guarded by `env.is_some()` and then calls the environment accessor; no concurrent mutation is possible in this parser.",
-    "crates/tiger-util/src/waitqueue.rs:51": "`slot.is_some_and(|entry| entry.event == event)` proves the same slot is `Some` for the immediately following `take`; no other code runs between them.",
+    "crates/stoat-protocol/src/lib.rs:45": "`MemoryInfo::from_bytes` accepts an exact `[u8; MEMORY_INFO_BYTES]` and every index is 0..=3, so all four eight-byte ranges are in bounds.",
+    "crates/stoat-protocol/src/lib.rs:396": "`SurfaceInfo::from_bytes` accepts an exact `[u8; SURFACE_INFO_BYTES]`; six fields occupy bytes 8..32 and all indices are 0..=5.",
+    "crates/stoat-protocol/src/lib.rs:398": "Same exact `SURFACE_INFO_BYTES` record as line 396; bytes 0..8 hold the address.",
+    "crates/stoat-protocol/src/lib.rs:443": "`SurfacePresent::from_bytes` accepts an exact `[u8; SURFACE_PRESENT_BYTES]`; six fields occupy bytes 0..24 and all indices are 0..=5.",
+    "crates/stoat-protocol/src/lib.rs:792": "Compile-time layout guard for the ABI `CreateSpec`; a size change must be an intentional ABI revision, not runtime input.",
+    "crates/stoat-protocol/src/lib.rs:793": "Compile-time layout guard for `PresentSpec`, the exact-size record consumed by the GUI syscall.",
+    "crates/stoat-protocol/src/lib.rs:794": "Compile-time layout guard for `Event`, the fixed-size event ring record.",
+    "crates/stoat-protocol/src/lib.rs:795": "Compile-time layout guard for `DirRecord`, the fixed-size directory ABI record.",
+    "crates/stoat-protocol/src/lib.rs:796": "Compile-time layout guard for `FileInfo`, the fixed-size stat record.",
+    "crates/stoat-protocol/src/lib.rs:797": "Compile-time layout guard for `FileIo`, the exact 48-byte read/write request record.",
+    "crates/stoat-protocol/src/lib.rs:798": "Compile-time layout guard tying `MemoryInfo` to its wire length.",
+    "crates/stoat-util/src/bitmap.rs:39": "`FrameBitmap::new` documents and enforces its allocation precondition: the kernel passes a bitmap sized from the firmware frame count, so a short slice is a boot allocator wiring defect.",
+    "crates/stoat-util/src/bitmap.rs:106": "Padding bits past `frames` stay set in `new`, so a clear bit found by `alloc` always names a valid frame; the debug assertion catches allocator bitmap corruption.",
+    "crates/stoat-util/src/cmdline.rs:139": "The match arm guard is `env.is_some()`, and the parser is single-threaded on this value; the unwrap cannot observe `None`.",
+    "crates/stoat-util/src/cmdline.rs:161": "The enclosing arm guard is `env.is_some()`; the parser is single-threaded and does not mutate `env` between guard and call.",
+    "crates/stoat-util/src/cmdline.rs:165": "The `~` arm is guarded by `env.is_some()` and then calls the environment accessor; no concurrent mutation is possible in this parser.",
+    "crates/stoat-util/src/waitqueue.rs:51": "`slot.is_some_and(|entry| entry.event == event)` proves the same slot is `Some` for the immediately following `take`; no other code runs between them.",
     "kernel/src/process/sockets.rs:101": "A four-byte slice from `user_bytes` is converted after the exact length was requested.",
     "kernel/src/process/sockets.rs:150": "A four-byte slice from `user_bytes` is converted after the exact length was requested.",
     "kernel/src/process/sockets.rs:445": "A 16-byte timeval record was copied from a fixed array; the slice is exactly eight bytes.",
@@ -288,18 +288,18 @@ REASONS = {
     "kernel/src/arch/pic.rs:78": "The 8259 PIC only has IRQs 0..=15; callers pass fixed boot-time lines.",
     "kernel/src/main.rs:104": "The breakpoint self-test deliberately executes `int3` and checks the handler count.",
     "kernel/src/main.rs:171": "A framebuffer that cannot be mapped leaves no display path; this is a fatal boot condition.",
-    "crates/tiger-vfs/src/cowfs.rs:355": "`h` is a fixed 512-byte sector and `n` is one of the fixed header offsets.",
-    "crates/tiger-vfs/src/cowfs.rs:356": "Same fixed 512-byte sector and header offsets as line 355.",
-    "crates/tiger-vfs/src/cowfs.rs:412": "`Cursor::take(4)` just returned exactly four bytes.",
-    "crates/tiger-vfs/src/cowfs.rs:431": "`Cursor::take(2)` just returned exactly two bytes.",
-    "crates/tiger-vfs/src/cowfs.rs:432": "`Cursor::take(8)` just returned exactly eight bytes.",
-    "crates/tiger-elf/src/lib.rs:133": "`bytes(data, offset, 2)` returned exactly two bytes before the conversion.",
-    "crates/tiger-elf/src/lib.rs:136": "`bytes(data, offset, 4)` returned exactly four bytes before the conversion.",
-    "crates/tiger-elf/src/lib.rs:139": "`bytes(data, offset, 8)` returned exactly eight bytes before the conversion.",
-    "crates/tiger-fd/src/lib.rs:283": "The slot was checked `Some` immediately above the take.",
-    "crates/tiger-gfx/src/canvas.rs:147": "`Canvas::new` is an explicit API contract: stride must cover width. Kernel callers pass `Surface`'s own width.",
-    "crates/tiger-gfx/src/canvas.rs:149": "`Canvas::new` requires a buffer matching the stated geometry; `Surface::canvas` supplies it.",
-    "crates/tiger-gfx/src/canvas.rs:252": "The clipping path has already clamped `bx0..bx1` to the buffer; debug-only assertion.",
+    "crates/stoat-vfs/src/cowfs.rs:355": "`h` is a fixed 512-byte sector and `n` is one of the fixed header offsets.",
+    "crates/stoat-vfs/src/cowfs.rs:356": "Same fixed 512-byte sector and header offsets as line 355.",
+    "crates/stoat-vfs/src/cowfs.rs:412": "`Cursor::take(4)` just returned exactly four bytes.",
+    "crates/stoat-vfs/src/cowfs.rs:431": "`Cursor::take(2)` just returned exactly two bytes.",
+    "crates/stoat-vfs/src/cowfs.rs:432": "`Cursor::take(8)` just returned exactly eight bytes.",
+    "crates/stoat-elf/src/lib.rs:133": "`bytes(data, offset, 2)` returned exactly two bytes before the conversion.",
+    "crates/stoat-elf/src/lib.rs:136": "`bytes(data, offset, 4)` returned exactly four bytes before the conversion.",
+    "crates/stoat-elf/src/lib.rs:139": "`bytes(data, offset, 8)` returned exactly eight bytes before the conversion.",
+    "crates/stoat-fd/src/lib.rs:283": "The slot was checked `Some` immediately above the take.",
+    "crates/stoat-gfx/src/canvas.rs:147": "`Canvas::new` is an explicit API contract: stride must cover width. Kernel callers pass `Surface`'s own width.",
+    "crates/stoat-gfx/src/canvas.rs:149": "`Canvas::new` requires a buffer matching the stated geometry; `Surface::canvas` supplies it.",
+    "crates/stoat-gfx/src/canvas.rs:252": "The clipping path has already clamped `bx0..bx1` to the buffer; debug-only assertion.",
 }
 
 

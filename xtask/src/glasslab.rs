@@ -1,4 +1,4 @@
-//! TigerGlass comparison-scene evidence (`cargo xtask glasslab`).
+//! StoatGlass comparison-scene evidence (`cargo xtask glasslab`).
 //!
 //! Boots the real desktop, shows the compositor's App-Library comparison scene
 //! (Ctrl+Alt+G), captures its dark and light backgrounds, then puts real glass
@@ -34,7 +34,7 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
         None,
         &[],
         &[],
-        Some("tigeros-glasslab.img"),
+        Some("stoatos-glasslab.img"),
         &[],
     )?;
     let evidence = util::build_dir().join("validation").join("glasslab");

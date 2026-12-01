@@ -1,14 +1,14 @@
 //! `cargo xtask install-test`: the graphical-installer-to-reboot acceptance gate.
 //!
 //! Boot 1 is the installer live medium with a freshly created, zero-filled SATA
-//! target. The driver opens Install TigerOS through the real launcher search,
+//! target. The driver opens Install StoatOS through the real launcher search,
 //! advances its graphical pages with keyboard input, acknowledges the
 //! destructive confirmation and starts the install. The guest verifies every
 //! written sector by reading it back. After shutdown the host also checks that
 //! the target is byte-identical to the installable image.
 //!
 //! Boot 2 attaches that target as the normal boot disk with the same data disk.
-//! It must reach TigerGlass without the installer medium, read the persistence
+//! It must reach StoatGlass without the installer medium, read the persistence
 //! marker through Notes, and Boot 3 must read the same marker again after
 //! a complete VM restart.
 //!
@@ -23,8 +23,8 @@ use crate::scenario::verify_userspace;
 use crate::smoke::{Guest, Report};
 use crate::util::{self, Result, err};
 
-const PROOF: &str = "/home/tiger/installer-proof.txt";
-/// "installed by the TigerOS graphical installer\n"
+const PROOF: &str = "/home/stoat/installer-proof.txt";
+/// "installed by the StoatOS graphical installer\n"
 const PROOF_BYTES: usize = 45;
 
 pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
@@ -154,7 +154,79 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
             break;
         }
     }
+    if report.failures() == 0
+        && let Err(error) = verify_legacy_home(&target, &evidence, memory_mib, tcg, &mut report)
+    {
+        report.check("existing installation migration", false, error.to_string());
+    }
     finish(&report, &evidence, "installer acceptance failed")
+}
+
+fn verify_legacy_home(image: &Path, evidence: &Path, memory_mib: u32, tcg: bool, report: &mut Report) -> Result<()> {
+    use stoat_vfs::FileSystem;
+    use stoat_vfs::snapshot::{BlockDevice, crc32};
+
+    let path = evidence.join("legacy-data.img");
+    crate::image::ensure_data_image_mib(&path, 16)?;
+    let open = || std::fs::OpenOptions::new().read(true).write(true).open(&path).map(|file| crate::image::FileDisk { file });
+    let mut seed = stoat_vfs::ramfs::RamFs::new();
+    let proof = b"previously saved document\n";
+    seed.create_dir("/tiger").map_err(|error| error.to_string())?;
+    seed.create_dir("/tiger/Documents").map_err(|error| error.to_string())?;
+    seed.write_file("/tiger/Documents/migration-proof.txt", proof).map_err(|error| error.to_string())?;
+    seed.write_file("/tiger/tiger-desktop.conf", b"clock_24h=false\n").map_err(|error| error.to_string())?;
+    drop(stoat_vfs::cowfs::mount(open()?, seed).map_err(|error| error.to_string())?);
+    let mut disk = open()?;
+    for sector in 0..2 {
+        let mut header = [0; 512];
+        disk.read_sector(sector, &mut header).map_err(|error| error.to_string())?;
+        header[..8].copy_from_slice(b"TIGRCOW2");
+        let checksum = crc32(&header[..52]);
+        header[52..56].copy_from_slice(&checksum.to_le_bytes());
+        disk.write_sector(sector, &header).map_err(|error| error.to_string())?;
+    }
+    disk.flush().map_err(|error| error.to_string())?;
+    drop(disk);
+
+    for boot in 1..=2 {
+        let serial = evidence.join(format!("migration-boot{boot}.log"));
+        let mut guest = crate::smoke::boot_guest(image.to_path_buf(), path.clone(), serial, memory_mib, tcg, true)?;
+        guest.wait_for("desktop ready", Duration::from_secs(120))?;
+        guest.wait_for("clock 12-hour", Duration::from_secs(30))?;
+        let mut qmp = Qmp::from_child(&mut guest.child)?;
+        let mark = guest.log().len();
+        qmp.send_key(&["ctrl", "alt", "t"], 30)?;
+        guest.wait_after(mark, "wm: open window", Duration::from_secs(60))?;
+        qmp.type_text("open notes /home/stoat/Documents/migration-proof.txt")?;
+        qmp.send_key(&["ret"], 30)?;
+        guest.wait_after(
+            mark,
+            &format!("notes: opened /home/stoat/Documents/migration-proof.txt ({} bytes)", proof.len()),
+            Duration::from_secs(60),
+        )?;
+        qmp.quit();
+        let _ = guest.child.wait();
+        let disk = stoat_vfs::cowfs::mount(open()?, stoat_vfs::ramfs::RamFs::new()).map_err(|error| error.to_string())?;
+        let document = disk.read_file("/stoat/Documents/migration-proof.txt").map_err(|error| error.to_string())?;
+        report.check(&format!("legacy document and settings are available on boot {boot}"), document == proof, "");
+    }
+    Ok(())
+}
+
+pub fn migration_test(image: Option<&Path>, tcg: bool, memory_mib: u32) -> Result<()> {
+    let _lock = util::ValidationLock::acquire()?;
+    let default_image = util::build_dir().join("stoatos-install.img");
+    let image = image.unwrap_or(&default_image).canonicalize()?;
+    let validation = util::build_dir().join("validation");
+    std::fs::create_dir_all(&validation)?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis();
+    let evidence = validation.join(format!("home-migration-{stamp}"));
+    std::fs::create_dir(&evidence)?;
+    let mut report = Report { rows: Vec::new() };
+    if let Err(error) = verify_legacy_home(&image, &evidence, memory_mib, tcg, &mut report) {
+        report.check("existing installation migration", false, error.to_string());
+    }
+    finish(&report, &evidence, "existing installation migration failed")
 }
 
 fn run_live(
@@ -180,7 +252,7 @@ fn run_live(
     let result = (|| -> Result<()> {
         guest.wait_for("desktop ready", Duration::from_secs(240))?;
         verify_userspace(&mut guest, report)?;
-        report.check("the installer live medium booted TigerGlass", true, "");
+        report.check("the installer live medium booted StoatGlass", true, "");
         let mark = guest.log().len();
 
         // The same launcher search a user performs; no hidden command channel.
@@ -190,7 +262,7 @@ fn run_live(
         qmp.send_key(&["ret"], 30)?;
         guest.wait_after(mark, "installer: os installer opened", Duration::from_secs(60))?;
         guest.wait_after(mark, "installer: page welcome", Duration::from_secs(10))?;
-        report.check("Install TigerOS opened from the graphical launcher", true, "");
+        report.check("Install StoatOS opened from the graphical launcher", true, "");
 
         qmp.screendump(&shots.join("installer-welcome.png"), "png")?;
         qmp.send_key(&["ret"], 30)?;
@@ -319,9 +391,9 @@ fn installed_boot(guest: &mut Guest, shots: &Path, boot: u32, report: &mut Repor
     verify_userspace(guest, report)?;
     report.check(
         if boot == 1 {
-            "the installed disk booted TigerGlass without the installation medium"
+            "the installed disk booted StoatGlass without the installation medium"
         } else {
-            "the installed disk booted TigerGlass again after a complete restart"
+            "the installed disk booted StoatGlass again after a complete restart"
         },
         true,
         "",
@@ -351,7 +423,7 @@ fn installed_boot(guest: &mut Guest, shots: &Path, boot: u32, report: &mut Repor
 }
 
 fn finish(report: &Report, evidence: &Path, failure: &str) -> Result<()> {
-    let mut text = format!("TigerOS graphical installer acceptance: {} checks, {} failed\n", report.rows.len(), report.failures());
+    let mut text = format!("StoatOS graphical installer acceptance: {} checks, {} failed\n", report.rows.len(), report.failures());
     for (name, ok, detail) in &report.rows {
         text.push_str(&format!("[{}] {name} {detail}\n", if *ok { "PASS" } else { "FAIL" }));
     }

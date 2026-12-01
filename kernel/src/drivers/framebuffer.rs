@@ -1,13 +1,13 @@
 //! Linear framebuffer driver.
 //!
 //! Limine hands the kernel a framebuffer described by width, height, pitch and
-//! per-channel bit positions. `tiger-gfx` validates that description and
+//! per-channel bit positions. `stoat-gfx` validates that description and
 //! converts canonical `0x00RRGGBB` pixels into the hardware layout; this module
 //! owns the mapped memory and performs the copies. The common case — 32 bits
 //! per pixel, red at bit 16 — is a row-wise `memcpy`.
 
-use tiger_gfx::geom::Rect;
-use tiger_gfx::pixel::{Channel, FormatError, PixelFormat};
+use stoat_gfx::geom::Rect;
+use stoat_gfx::pixel::{Channel, FormatError, PixelFormat};
 
 use crate::boot::{ChannelLayout, FramebufferInfo};
 

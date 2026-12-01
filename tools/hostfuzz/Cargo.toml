@@ -8,9 +8,9 @@ publish = false
 [workspace]
 
 [dependencies]
-tiger-client-apps = { path = "../../crates/tiger-client-apps" }
-tiger-elf = { path = "../../crates/tiger-elf" }
-tiger-gfx = { path = "../../crates/tiger-gfx" }
-tiger-pkg = { path = "../../crates/tiger-pkg" }
-tiger-vfs = { path = "../../crates/tiger-vfs" }
+stoat-client-apps = { path = "../../crates/stoat-client-apps" }
+stoat-elf = { path = "../../crates/stoat-elf" }
+stoat-gfx = { path = "../../crates/stoat-gfx" }
+stoat-pkg = { path = "../../crates/stoat-pkg" }
+stoat-vfs = { path = "../../crates/stoat-vfs" }
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }

@@ -73,11 +73,11 @@ pub fn find_qemu() -> Result<PathBuf> {
     err("qemu-system-x86_64 not found; install QEMU or set QEMU_SYSTEM_X86_64")
 }
 
-/// Locates OVMF/EDK2 firmware: `TIGEROS_OVMF_CODE` / `TIGEROS_OVMF_VARS`
+/// Locates OVMF/EDK2 firmware: `STOATOS_OVMF_CODE` / `STOATOS_OVMF_VARS`
 /// override everything; otherwise the QEMU installation and common distro
 /// locations are searched.
 pub fn find_firmware(qemu: &Path) -> Result<Firmware> {
-    if let (Some(code), Some(vars)) = (std::env::var_os("TIGEROS_OVMF_CODE"), std::env::var_os("TIGEROS_OVMF_VARS")) {
+    if let (Some(code), Some(vars)) = (std::env::var_os("STOATOS_OVMF_CODE"), std::env::var_os("STOATOS_OVMF_VARS")) {
         return Ok(Firmware { code: code.into(), vars_template: vars.into() });
     }
     let mut dirs: Vec<PathBuf> = Vec::new();
@@ -101,7 +101,7 @@ pub fn find_firmware(qemu: &Path) -> Result<Firmware> {
     let find = |names: &[&str]| -> Option<PathBuf> { dirs.iter().flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| p.is_file()) };
     match (find(&code_names), find(&vars_names)) {
         (Some(code), Some(vars_template)) => Ok(Firmware { code, vars_template }),
-        _ => err("UEFI firmware (OVMF/EDK2) not found; set TIGEROS_OVMF_CODE and TIGEROS_OVMF_VARS"),
+        _ => err("UEFI firmware (OVMF/EDK2) not found; set STOATOS_OVMF_CODE and STOATOS_OVMF_VARS"),
     }
 }
 
@@ -200,17 +200,17 @@ fn command_full(config: &Config, machine: Option<&str>, smp: Option<&str>, extra
     // QEMU to reject rather than silently substituting a different machine.
     let machine = machine
         .map(str::to_string)
-        .or_else(|| std::env::var("TIGEROS_QEMU_MACHINE").ok().filter(|v| !v.trim().is_empty()))
+        .or_else(|| std::env::var("STOATOS_QEMU_MACHINE").ok().filter(|v| !v.trim().is_empty()))
         .unwrap_or_else(|| default_machine.into());
     let smp = smp
         .map(str::to_string)
-        .or_else(|| std::env::var("TIGEROS_QEMU_SMP").ok().filter(|v| !v.trim().is_empty()))
+        .or_else(|| std::env::var("STOATOS_QEMU_SMP").ok().filter(|v| !v.trim().is_empty()))
         .unwrap_or_else(|| "1".into());
-    cmd.args(["-name", "TigerOS", "-machine", &machine, "-smp", &smp]);
+    cmd.args(["-name", "StoatOS", "-machine", &machine, "-smp", &smp]);
     // A few validation runs need a CPU model with RDRAND so the kernel's
     // entropy report can be checked as strong instead of jitter-only. The
     // default model is left untouched for every other scenario.
-    if let Ok(cpu) = std::env::var("TIGEROS_QEMU_CPU")
+    if let Ok(cpu) = std::env::var("STOATOS_QEMU_CPU")
         && !cpu.trim().is_empty()
     {
         cmd.args(["-cpu", &cpu]);
@@ -220,13 +220,13 @@ fn command_full(config: &Config, machine: Option<&str>, smp: Option<&str>, extra
     // to a WAV file, which is how real samples are proven to leave the guest.
     // It is opt-in through the environment so every other scenario keeps its
     // exact device set; the audiodev must be defined before the device.
-    if let Some(path) = std::env::var_os("TIGEROS_AUDIO_WAV") {
+    if let Some(path) = std::env::var_os("STOATOS_AUDIO_WAV") {
         let path = PathBuf::from(path);
         ensure_safe_qemu_path(&path, "audio recording")?;
         // The recording runs at the rate the guest drives, so the WAV header
         // describes the guest's own format instead of a resampled 44.1 kHz.
-        cmd.arg("-audiodev").arg(format!("wav,id=tigeraudio,path={},out.frequency=48000,out.channels=2,out.format=s16", path.display()));
-        cmd.args(["-device", "AC97,audiodev=tigeraudio"]);
+        cmd.arg("-audiodev").arg(format!("wav,id=stoataudio,path={},out.frequency=48000,out.channels=2,out.format=s16", path.display()));
+        cmd.args(["-device", "AC97,audiodev=stoataudio"]);
     }
 
     match config.accel {
@@ -235,7 +235,7 @@ fn command_full(config: &Config, machine: Option<&str>, smp: Option<&str>, extra
             // with a 1 GiB guest exceeds this host's commit limit when the
             // desktop is busy. 256 MiB is ample for these tiny guests and
             // leaves the run independent of unrelated host memory pressure.
-            let tb = std::env::var("TIGEROS_QEMU_TCG_TB").unwrap_or_else(|_| String::from("256"));
+            let tb = std::env::var("STOATOS_QEMU_TCG_TB").unwrap_or_else(|_| String::from("256"));
             cmd.args(["-accel", &format!("tcg,tb-size={tb}")]);
         }
         Accel::Auto => {
@@ -256,7 +256,7 @@ fn command_full(config: &Config, machine: Option<&str>, smp: Option<&str>, extra
     cmd.args(["-device", "virtio-blk-pci,drive=boot,bootindex=0"]);
     crate::image::ensure_data_image(&config.data_image)?;
     cmd.arg("-drive").arg(format!("if=none,id=data,format=raw,cache=writeback,file={}", config.data_image.display()));
-    cmd.args(["-device", "virtio-blk-pci,drive=data,disable-modern=on,serial=TIGERDATA"]);
+    cmd.args(["-device", "virtio-blk-pci,drive=data,disable-modern=on,serial=STOATDATA"]);
     if let Some(path) = extra.sata_image {
         // q35 exposes the ICH9 AHCI controller; ide-hd is the SATA disk model
         // on that controller. This is a disposable raw fixture for the guest's
@@ -266,7 +266,7 @@ fn command_full(config: &Config, machine: Option<&str>, smp: Option<&str>, extra
     }
     if let Some(path) = extra.nvme_image {
         cmd.arg("-drive").arg(format!("if=none,id=nvme0,format=raw,file={}", path.display()));
-        cmd.args(["-device", "nvme,drive=nvme0,serial=TIGERNVME"]);
+        cmd.args(["-device", "nvme,drive=nvme0,serial=STOATNVME"]);
     }
     if extra.xhci {
         // A modern xHCI controller with one USB keyboard and one USB mouse.
@@ -311,7 +311,7 @@ fn command_full(config: &Config, machine: Option<&str>, smp: Option<&str>, extra
     } else if cfg!(target_os = "windows") {
         cmd.args(["-display", "gtk"]);
     }
-    if let Ok(events) = std::env::var("TIGEROS_QEMU_TRACE")
+    if let Ok(events) = std::env::var("STOATOS_QEMU_TRACE")
         && !events.trim().is_empty()
     {
         cmd.arg("-trace").arg(format!("enable={events}"));

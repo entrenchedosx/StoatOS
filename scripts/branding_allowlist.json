@@ -1,0 +1,508 @@
+{
+  "LICENSE": {
+    "kind": "license",
+    "matches": {
+      "tigeros": 1
+    }
+  },
+  "crates/stoat-client-apps/src/apps/stoat_code.rs": {
+    "kind": "reader",
+    "matches": {
+      "tigerfile": 1
+    }
+  },
+  "crates/stoat-elf/src/lib.rs": {
+    "kind": "reader",
+    "matches": {
+      "ld-tigeros.so": 1
+    }
+  },
+  "crates/stoat-pkg/src/lib.rs": {
+    "kind": "reader",
+    "matches": {
+      "tapp-version": 1,
+      "tigerapp": 1,
+      "tigeros-tapp-signature-v2": 1
+    }
+  },
+  "crates/stoat-pkg/src/repository.rs": {
+    "kind": "reader",
+    "matches": {
+      ".tapp": 1,
+      "tigeros-repository-index-v1": 1,
+      "tigerpkg-index": 1
+    }
+  },
+  "crates/stoat-protocol/src/lib.rs": {
+    "kind": "reader",
+    "matches": {
+      "tiger-files": 1
+    }
+  },
+  "crates/stoat-util/src/dockpins.rs": {
+    "kind": "reader",
+    "matches": {
+      "tiger": 5
+    }
+  },
+  "crates/stoat-vfs/src/cowfs.rs": {
+    "kind": "reader",
+    "matches": {
+      "tiger": 7,
+      "tiger-desktop.conf": 1,
+      "tigrcow2": 1
+    }
+  },
+  "crates/stoat-vfs/src/identity.rs": {
+    "kind": "reader",
+    "matches": {
+      ".tiger-browser": 2,
+      ".tigerwin": 1,
+      "tiger": 1,
+      "tiger-desktop-layout.conf": 1,
+      "tiger-desktop.conf": 1,
+      "tigerpkg": 1
+    }
+  },
+  "crates/stoat-vfs/src/snapshot.rs": {
+    "kind": "reader",
+    "matches": {
+      "tgrsnap1": 1
+    }
+  },
+  "docs/DESIGN_0.6.1.md": {
+    "kind": "provenance",
+    "matches": {
+      "tiger": 2,
+      "tiger-gfx": 2,
+      "tiger-kernel": 1,
+      "tiger-userspace": 2,
+      "tigermc": 1,
+      "tigeros": 2
+    }
+  },
+  "docs/DESIGN_0.6.2.md": {
+    "kind": "provenance",
+    "matches": {
+      "tigermc": 1,
+      "tigeros": 1
+    }
+  },
+  "docs/DESIGN_0.6.3.md": {
+    "kind": "provenance",
+    "matches": {
+      "tigermc": 1,
+      "tigeros": 1
+    }
+  },
+  "docs/DESIGN_0.6.4.md": {
+    "kind": "provenance",
+    "matches": {
+      "tigeros": 1
+    }
+  },
+  "docs/DESIGN_0.6.5.md": {
+    "kind": "provenance",
+    "matches": {
+      "tigeros": 2
+    }
+  },
+  "docs/DESIGN_0.6.6.md": {
+    "kind": "provenance",
+    "matches": {
+      "tigeros": 1
+    }
+  },
+  "docs/DESIGN_0.6.md": {
+    "kind": "provenance",
+    "matches": {
+      "tiger": 1,
+      "tiger-kernel": 1,
+      "tiger-userspace": 2,
+      "tigermc": 2,
+      "tigeros": 2
+    }
+  },
+  "docs/DESKTOP_0.8.md": {
+    "kind": "provenance",
+    "matches": {
+      "tiger-client-apps": 1,
+      "tiger-kernel": 1,
+      "tigeros": 1
+    }
+  },
+  "docs/DESKTOP_2_2.md": {
+    "kind": "provenance",
+    "matches": {
+      "tiger": 6,
+      "tigerui": 2
+    }
+  },
+  "docs/DESKTOP_2_3.md": {
+    "kind": "provenance",
+    "matches": {
+      "tiger": 2,
+      "tiger-notes": 1,
+      "tiger-pkg": 1,
+      "tiger-terminal": 1,
+      "tigeros": 1,
+      "tigerui": 2
+    }
+  },
+  "docs/HANDOFF_0.4.md": {
+    "kind": "provenance",
+    "matches": {
+      "tiger": 1,
+      "tiger-game": 2,
+      "tiger-gfx": 2,
+      "tiger-kernel": 2,
+      "tiger-protocol": 1,
+      "tiger-rt": 3,
+      "tiger-ui": 1,
+      "tiger-userspace": 2,
+      "tigermc": 3,
+      "tigeros": 2,
+      "tigerui": 1
+    }
+  },
+  "docs/HISTORY.md": {
+    "kind": "provenance",
+    "matches": {
+      "tigerglass.md": 2
+    }
+  },
+  "docs/LIQUID_GLASS.md": {
+    "kind": "provenance",
+    "matches": {
+      "tigerglass.md": 1
+    }
+  },
+  "docs/PERFORMANCE_0.3.md": {
+    "kind": "provenance",
+    "matches": {
+      "tigeros": 2
+    }
+  },
+  "docs/PERFORMANCE_0.7.md": {
+    "kind": "provenance",
+    "matches": {
+      "tiger-stack": 1,
+      "tigeros": 1
+    }
+  },
+  "docs/STORAGE.md": {
+    "kind": "provenance",
+    "matches": {
+      "tgrsnap1": 1,
+      "tigrcow2": 1
+    }
+  },
+  "docs/TIGERGLASS.md": {
+    "kind": "provenance",
+    "matches": {
+      "tiger-desktop.conf": 1,
+      "tiger-gfx": 1,
+      "tigerglass": 2,
+      "tigerglass-after-clean-128mib.png": 1,
+      "tigerglass-after-context-menu.png": 1,
+      "tigerglass-after-desktop.png": 1,
+      "tigerglass-after-files.png": 1,
+      "tigerglass-after-launcher-smoke02.png": 1,
+      "tigerglass-after-notes-128mib.png": 1,
+      "tigerglass-after-overlapping.png": 1,
+      "tigerglass-after-settings.png": 1,
+      "tigerglass-after-snap.png": 1,
+      "tigerglass-before-desktop.png": 1,
+      "tigerglass-before-launcher.png": 1,
+      "tigerglass-before-snap.png": 1,
+      "tigerglass.md": 1
+    }
+  },
+  "docs/UX_COHERENCE.md": {
+    "kind": "provenance",
+    "matches": {
+      "org.tigeros.ent": 1,
+      "org.tigeros.tigercode": 1,
+      "org.tigeros.tigerdev": 1,
+      "org.tigeros.yara": 1,
+      "tiger": 29,
+      "tiger-desktop.conf": 1,
+      "tiger-gfx": 1,
+      "tiger-terminal": 1,
+      "tiger_code.rs": 1,
+      "tiger_pkg": 1,
+      "tiger_util": 1,
+      "tigerbuild": 2,
+      "tigercode": 4,
+      "tigerdev": 4,
+      "tigerdev.rs": 1,
+      "tigerforge": 1,
+      "tigermc": 2,
+      "tigeros": 14,
+      "tigerwin": 1,
+      "tigerwin.rs": 1
+    }
+  },
+  "docs/evidence/ambient-disclosure-and-dispatch-guard.md": {
+    "kind": "provenance",
+    "matches": {
+      "tigeros": 1
+    }
+  },
+  "docs/evidence/descriptor-boundary.md": {
+    "kind": "provenance",
+    "matches": {
+      "tiger_spawn_sandbox": 1
+    }
+  },
+  "docs/evidence/filesystem-report-scoping.md": {
+    "kind": "provenance",
+    "matches": {
+      "tiger_vfs": 1,
+      "tigeros": 1
+    }
+  },
+  "docs/evidence/frame-lifetime-and-parser-fixes.md": {
+    "kind": "provenance",
+    "matches": {
+      "tiger-kernel": 1,
+      "tiger-vfs": 3,
+      "tigeros_hw_only": 2
+    }
+  },
+  "docs/evidence/restricted-network-entrypoints.md": {
+    "kind": "provenance",
+    "matches": {
+      "tiger_spawn_sandbox": 1
+    }
+  },
+  "docs/evidence/scm-rights-and-inflate-fixes.md": {
+    "kind": "provenance",
+    "matches": {
+      "tiger-kernel": 1,
+      "tiger-vfs": 4,
+      "tigeros": 1
+    }
+  },
+  "docs/evidence/scm-rights-boundary.md": {
+    "kind": "provenance",
+    "matches": {
+      "tiger_fd": 2
+    }
+  },
+  "docs/evidence/sigreturn-regression-pre-fix.txt": {
+    "kind": "provenance",
+    "matches": {
+      "tigeros": 1
+    }
+  },
+  "docs/evidence/tlb-ack-sequence.md": {
+    "kind": "provenance",
+    "matches": {
+      "tigeros_hw_only": 1
+    }
+  },
+  "docs/images/tigerglass-after-clean-128mib.png": {
+    "kind": "provenance",
+    "matches": {
+      "tigerglass-after-clean-128mib.png": 1
+    }
+  },
+  "docs/images/tigerglass-after-context-menu.png": {
+    "kind": "provenance",
+    "matches": {
+      "tigerglass-after-context-menu.png": 1
+    }
+  },
+  "docs/images/tigerglass-after-desktop.png": {
+    "kind": "provenance",
+    "matches": {
+      "tigerglass-after-desktop.png": 1
+    }
+  },
+  "docs/images/tigerglass-after-files.png": {
+    "kind": "provenance",
+    "matches": {
+      "tigerglass-after-files.png": 1
+    }
+  },
+  "docs/images/tigerglass-after-launcher-smoke02.png": {
+    "kind": "provenance",
+    "matches": {
+      "tigerglass-after-launcher-smoke02.png": 1
+    }
+  },
+  "docs/images/tigerglass-after-notes-128mib.png": {
+    "kind": "provenance",
+    "matches": {
+      "tigerglass-after-notes-128mib.png": 1
+    }
+  },
+  "docs/images/tigerglass-after-overlapping.png": {
+    "kind": "provenance",
+    "matches": {
+      "tigerglass-after-overlapping.png": 1
+    }
+  },
+  "docs/images/tigerglass-after-settings.png": {
+    "kind": "provenance",
+    "matches": {
+      "tigerglass-after-settings.png": 1
+    }
+  },
+  "docs/images/tigerglass-after-snap.png": {
+    "kind": "provenance",
+    "matches": {
+      "tigerglass-after-snap.png": 1
+    }
+  },
+  "docs/images/tigerglass-before-desktop.png": {
+    "kind": "provenance",
+    "matches": {
+      "tigerglass-before-desktop.png": 1
+    }
+  },
+  "docs/images/tigerglass-before-launcher.png": {
+    "kind": "provenance",
+    "matches": {
+      "tigerglass-before-launcher.png": 1
+    }
+  },
+  "docs/images/tigerglass-before-snap.png": {
+    "kind": "provenance",
+    "matches": {
+      "tigerglass-before-snap.png": 1
+    }
+  },
+  "docs/images/tigermc-native.png": {
+    "kind": "provenance",
+    "matches": {
+      "tigermc-native.png": 1
+    }
+  },
+  "docs/images/tigermc-relaunched.png": {
+    "kind": "provenance",
+    "matches": {
+      "tigermc-relaunched.png": 1
+    }
+  },
+  "docs/images/tigeros-3.1.0-clean-desktop.png": {
+    "kind": "provenance",
+    "matches": {
+      "tigeros-3.1.0-clean-desktop.png": 1
+    }
+  },
+  "docs/images/tigeros-3.1.0-files.png": {
+    "kind": "provenance",
+    "matches": {
+      "tigeros-3.1.0-files.png": 1
+    }
+  },
+  "docs/images/tigeros-3.1.0-launcher.png": {
+    "kind": "provenance",
+    "matches": {
+      "tigeros-3.1.0-launcher.png": 1
+    }
+  },
+  "docs/images/tigeros-3.1.0-settings.png": {
+    "kind": "provenance",
+    "matches": {
+      "tigeros-3.1.0-settings.png": 1
+    }
+  },
+  "horizon-source/crates/horizon-client-render/src/gfx.rs": {
+    "kind": "upstream",
+    "matches": {
+      "tiger": 1
+    }
+  },
+  "horizon-source/crates/horizon-client-render/src/gfx/flat.rs": {
+    "kind": "upstream",
+    "matches": {
+      "tiger": 3
+    }
+  },
+  "horizon-source/crates/horizon-client/assets/horizon/lang/da_dk.json": {
+    "kind": "upstream",
+    "matches": {
+      "hurtigere": 5,
+      "kraftigere.": 1
+    }
+  },
+  "horizon-source/launcher/lang/da.json": {
+    "kind": "upstream",
+    "matches": {
+      "hurtigere": 3
+    }
+  },
+  "kernel/src/drivers/virtio_blk.rs": {
+    "kind": "reader",
+    "matches": {
+      "tigerdata": 1
+    }
+  },
+  "ports/tigermc-core.patch": {
+    "kind": "provenance",
+    "matches": {
+      "tigermc": 122,
+      "tigermc-core.patch": 1
+    }
+  },
+  "scripts/check_stoatmc_source.py": {
+    "kind": "provenance",
+    "matches": {
+      "tigermc-core.patch": 1
+    }
+  },
+  "tools/hostfuzz/src/main.rs": {
+    "kind": "fixture",
+    "matches": {
+      "tgrsnap1": 1,
+      "tigrcow2": 1
+    }
+  },
+  "userland/devtools/stoatbuild.c": {
+    "kind": "reader",
+    "matches": {
+      "tigerfile": 1
+    }
+  },
+  "userland/tests/stoatwin/bad-import.exe": {
+    "kind": "fixture",
+    "matches": {
+      "tigeros": 1
+    }
+  },
+  "userland/tests/stoatwin/bad-overlap.exe": {
+    "kind": "fixture",
+    "matches": {
+      "tigeros": 1
+    }
+  },
+  "userland/tests/stoatwin/bad-wx.exe": {
+    "kind": "fixture",
+    "matches": {
+      "tigeros": 1
+    }
+  },
+  "xtask/fixtures/security/exif.jpg": {
+    "kind": "fixture",
+    "matches": {
+      "tigeros": 1
+    }
+  },
+  "xtask/src/installer.rs": {
+    "kind": "fixture",
+    "matches": {
+      "tiger": 4,
+      "tiger-desktop.conf": 1,
+      "tigrcow2": 1
+    }
+  },
+  "xtask/src/sdk.rs": {
+    "kind": "reader",
+    "matches": {
+      "tapp.manifest": 1
+    }
+  }
+}

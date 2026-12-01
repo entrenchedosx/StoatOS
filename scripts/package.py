@@ -59,12 +59,12 @@ def main():
         if source.is_file():
             members["source/" + path] = source
     for profile in ("debug", "release"):
-        image = BUILD / f"tigeros-{profile}.img"
+        image = BUILD / f"stoatos-{profile}.img"
         if not image.is_file():
             raise RuntimeError(f"Build normal {profile} image first")
         members[f"images/{image.name}"] = image
         users = ROOT / "target/userspace/x86_64-unknown-none" / profile
-        for name in ("worker-a", "worker-b", "syscall-test", "fault-test", "tiger-status", "fault-null", "fault-write", "fault-nx", "fault-syscall", "fault-privileged"):
+        for name in ("worker-a", "worker-b", "syscall-test", "fault-test", "stoat-status", "fault-null", "fault-write", "fault-nx", "fault-syscall", "fault-privileged"):
             members[f"userspace/{profile}/{name}.elf"] = users / name
     evidence = BUILD / "validation"
     for source in evidence.rglob("*"):
@@ -78,7 +78,7 @@ def main():
         members["patches/" + name] = BUILD / name
     checksums = "".join(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {name}\n" for name, path in sorted(members.items()))
     (BUILD / "SHA256SUMS.txt").write_text(checksums, encoding="utf-8")
-    archive = BUILD / "TigerOS-development.zip"
+    archive = BUILD / "StoatOS-development.zip"
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as output:
         for name, path in sorted(members.items()):
             info = zipfile.ZipInfo(name, date_time=(2026, 11, 6, 0, 0, 0))

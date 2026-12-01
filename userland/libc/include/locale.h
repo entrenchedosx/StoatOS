@@ -1,7 +1,7 @@
 #ifndef _LOCALE_H
 #define _LOCALE_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 #include <stddef.h>
 
 struct tm;
@@ -25,8 +25,8 @@ __BEGIN_DECLS
 #define LC_ALL_MASK                                                                                                              \
     (LC_CTYPE_MASK | LC_NUMERIC_MASK | LC_TIME_MASK | LC_COLLATE_MASK | LC_MONETARY_MASK | LC_MESSAGES_MASK)
 
-/* TigerOS implements the "C" locale only; locale_t is an opaque handle to it. */
-typedef struct __tiger_locale *locale_t;
+/* StoatOS implements the "C" locale only; locale_t is an opaque handle to it. */
+typedef struct __stoat_locale *locale_t;
 #define LC_GLOBAL_LOCALE ((locale_t)-1)
 
 struct lconv {

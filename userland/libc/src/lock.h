@@ -6,8 +6,8 @@
  * 32-bit word (0 free, 1 held, 2 held and a waiter may be asleep) and sleeping
  * uses FUTEX_WAIT / FUTEX_WAKE (docs/ABI.md).
  */
-#ifndef TIGER_LIBC_LOCK_H
-#define TIGER_LIBC_LOCK_H
+#ifndef STOAT_LIBC_LOCK_H
+#define STOAT_LIBC_LOCK_H
 
 #include "internal.h"
 
@@ -16,12 +16,12 @@
 
 static inline long __futex_wait(volatile uint32_t *word, uint32_t expected, long timeout_ms)
 {
-    return tiger_syscall(TIGER_SYS_FUTEX_WAIT_50, (long)word, (long)expected, timeout_ms, 0);
+    return stoat_syscall(STOAT_SYS_FUTEX_WAIT_50, (long)word, (long)expected, timeout_ms, 0);
 }
 
 static inline long __futex_wake(volatile uint32_t *word, long count)
 {
-    return tiger_syscall(TIGER_SYS_FUTEX_WAKE_51, (long)word, count, 0, 0);
+    return stoat_syscall(STOAT_SYS_FUTEX_WAKE_51, (long)word, count, 0, 0);
 }
 
 typedef volatile uint32_t __lock_t;
@@ -54,11 +54,11 @@ static inline void __unlock(__lock_t *lock)
 /* One word of thread-local storage whose address differs in every thread: the
  * cheapest unique identity for "who owns this lock". It needs no start-up work,
  * so it also identifies threads that were not made by pthread_create. */
-extern __thread char __tiger_thread_marker;
+extern __thread char __stoat_thread_marker;
 
 static inline uintptr_t __thread_token(void)
 {
-    return (uintptr_t)&__tiger_thread_marker;
+    return (uintptr_t)&__stoat_thread_marker;
 }
 
 /* A lock the owning thread may take again (stdio streams: flockfile). */

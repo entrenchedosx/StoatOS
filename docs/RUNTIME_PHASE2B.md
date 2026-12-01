@@ -1,4 +1,4 @@
-# TigerOS 3.0 phase 2B: C++ ABI, Rust std and application runtime
+# StoatOS 3.0 phase 2B: C++ ABI, Rust std and application runtime
 
 Status labels: **GUEST-VERIFIED**, **COMPILED ONLY**, **PARTIAL**, **BLOCKED**, **NOT IMPLEMENTED**.
 All guest checks below were produced by `cargo xtask firefox-runtime --tcg --mem 1024`
@@ -48,24 +48,24 @@ Mozilla should not assume full glibc `ld.so` behaviour.
 
 ## Rust std — PARTIAL (Linux-ABI PAL), guest execution GUEST-VERIFIED
 
-The custom `x86_64-unknown-tigeros` target previously had `core`/`alloc` only.
-`userland/rust/x86_64-unknown-tigeros-std.json` builds real `std` with
+The custom `x86_64-unknown-stoatos` target previously had `core`/`alloc` only.
+`userland/rust/x86_64-unknown-stoatos-std.json` builds real `std` with
 `cargo -Z build-std=std,panic_abort` from the installed `rust-src`. The target
 selects std's Linux PAL (`os = linux`); `userland/rust/linux_shim.c` provides the
-Linux-ABI names/layouts that PAL needs on TigerOS:
+Linux-ABI names/layouts that PAL needs on StoatOS:
 
 - `stat64`/`fstat64` translation to the Linux x86_64 layout, `open64`, `lseek64`,
   `mmap64`;
 - `__errno_location`, `__xpg_strerror_r`, `realpath`, `readlink`;
-- `gettid` and futex through TigerOS syscall 49/50/51; `statx` reports `ENOSYS`
+- `gettid` and futex through StoatOS syscall 49/50/51; `statx` reports `ENOSYS`
   so std falls back to `stat64`;
 - `getauxval(AT_PAGESZ)`, `sigaltstack`, `pause`, `pthread_setname_np`;
 - `pthread_getattr_np` deliberately fails so std does not invent stack bounds.
 
 `xtask` compiles the shim, creates the empty `-lgcc_s/-lpthread/...` archives,
-links the TigerOS `crt0.o`, libc, libc++ and a separately compiled C FFI object,
+links the StoatOS `crt0.o`, libc, libc++ and a separately compiled C FFI object,
 and patches ELF OS/ABI from GNU/Linux (3) to System V (0). This is a Linux-ABI
-platform layer, not yet a native `sys/pal/tigeros`; a native PAL remains required
+platform layer, not yet a native `sys/pal/stoatos`; a native PAL remains required
 for full target parity, and `RUSTC_BOOTSTRAP=1` is still needed with the pinned
 stable toolchain.
 
@@ -104,23 +104,23 @@ shell and executed JavaScript in the guest (`cargo xtask js`, 22/22 checks); see
 
 Exact configure sequence on the host:
 
-1. Unpatched `build/autoconf/config.sub` rejects `x86_64-unknown-tigeros`:
-   `Invalid configuration ... OS 'tigeros' not recognized`.
-2. After adding `tigeros*` to `config.sub`, `build/moz.configure/init.configure`
-   rejects it: `Unknown OS: tigeros`.
-3. After adding a canonical `TigerOS` branch there, mozbuild rejects the value:
-   `'TigerOS' is not a valid value for Kernel` (the `OS` and `Kernel` enums and
+1. Unpatched `build/autoconf/config.sub` rejects `x86_64-unknown-stoatos`:
+   `Invalid configuration ... OS 'stoatos' not recognized`.
+2. After adding `stoatos*` to `config.sub`, `build/moz.configure/init.configure`
+   rejects it: `Unknown OS: stoatos`.
+3. After adding a canonical `StoatOS` branch there, mozbuild rejects the value:
+   `'StoatOS' is not a valid value for Kernel` (the `OS` and `Kernel` enums and
    their preprocessor tables in `mozbuild/configure/constants.py` need entries).
 4. With those local probe entries added, configure reaches the compiler check and
    stops with `Target C compiler target kernel (unknown) does not match --target
-   kernel (TigerOS)`: clang maps `--target=x86_64-tigeros` but does not predefine
-   `__TigerOS__`, and the TigerOS freestanding target is `x86_64-unknown-none-elf`,
-   not the `x86_64-tigeros` triple Gecko derives.
+   kernel (StoatOS)`: clang maps `--target=x86_64-stoatos` but does not predefine
+   `__StoatOS__`, and the StoatOS freestanding target is `x86_64-unknown-none-elf`,
+   not the `x86_64-stoatos` triple Gecko derives.
 
 So the first real port task is a supported clang target triple and predefined OS
 macro (plus matching Rust target plumbing), not a source-level compile fix. These
 changes were made only in the ignored `build/ext/gecko-dev` probe tree and are not
-part of the TigerOS commit. The Rust `std` and C++ ABI requirements above were not
+part of the StoatOS commit. The Rust `std` and C++ ABI requirements above were not
 reached. NSPR 4.35 remains the genuine Mozilla C library exercised by the existing
 `nspr` gate.
 
@@ -160,7 +160,7 @@ reached. NSPR 4.35 remains the genuine Mozilla C library exercised by the existi
 2. Loader symbol versioning/GNU hash/`PT_INTERP` decision and constructor/destructor
    ordering beyond the current in-process model.
 3. SQLite durability across a real reboot and cross-process locking tests.
-4. ~~A first-class clang target triple and OS predefine for TigerOS, then Gecko
+4. ~~A first-class clang target triple and OS predefine for StoatOS, then Gecko
    configure support (`config.sub`, mozbuild OS/Kernel enums) and an actual
    SpiderMonkey/Gecko build and execution.~~ Done for the standalone
    SpiderMonkey shell in Phase 2E; full Gecko embedding remains open.

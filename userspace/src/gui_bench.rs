@@ -13,9 +13,9 @@ extern crate alloc;
 
 use alloc::format;
 use alloc::string::String;
-use tiger_gfx::color::Color;
-use tiger_rt::{self as rt};
-use tiger_ui::Window;
+use stoat_gfx::color::Color;
+use stoat_rt::{self as rt};
+use stoat_ui::Window;
 
 rt::entry!(main);
 

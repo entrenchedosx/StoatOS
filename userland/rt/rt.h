@@ -3,8 +3,8 @@
  * scans the sources for every rt_check("<name>" call and requires a PASS line
  * for each one, so a check that is skipped, renamed or never reached fails the
  * suite instead of silently vanishing. */
-#ifndef TIGER_RT_H
-#define TIGER_RT_H
+#ifndef STOAT_RT_H
+#define STOAT_RT_H
 
 #include <stdio.h>
 

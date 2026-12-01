@@ -1,5 +1,5 @@
 /*
- * tsh: the TigerOS script interpreter.
+ * tsh: the StoatOS script interpreter.
  *
  * A deliberately small shell language, not a Bash clone: blank lines and
  * comments, `echo`, `true`/`false`/`:`, and `exit [status]`. It is a real
@@ -11,7 +11,7 @@
  * shell that could not find the command. There is no variable expansion,
  * pipeline or redirection: none of that is claimed.
  */
-// tiger-stack: 64
+// stoat-stack: 64
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>

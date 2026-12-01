@@ -1,5 +1,5 @@
 /*
- * POSIX threads for TigerOS, built on the kernel's THREAD_CREATE/JOIN and
+ * POSIX threads for StoatOS, built on the kernel's THREAD_CREATE/JOIN and
  * FUTEX calls. Docs: docs/POSIX_COMPATIBILITY.md and docs/C_PROGRAMS.md.
  *
  * Limits that come from the kernel: at most 16 threads per process (15
@@ -14,7 +14,7 @@
 #ifndef _PTHREAD_H
 #define _PTHREAD_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 __BEGIN_DECLS
 
 #include <limits.h>

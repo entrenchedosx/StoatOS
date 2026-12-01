@@ -1,7 +1,7 @@
 #ifndef _SYS_UIO_H
 #define _SYS_UIO_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 __BEGIN_DECLS
 
 #include <stddef.h>

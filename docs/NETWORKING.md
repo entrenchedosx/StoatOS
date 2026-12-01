@@ -1,9 +1,9 @@
-# TigerOS 0.8 networking
+# StoatOS 0.8 networking
 
-TigerOS speaks IPv4 on its own kernel. There is no host proxy and no Linux
+StoatOS speaks IPv4 on its own kernel. There is no host proxy and no Linux
 network stack underneath the guest: the NIC is driven by a native virtio-mmio
 compatible PCI driver, and Ethernet, ARP, IPv4, ICMP, UDP, TCP and DHCP are
-processed by smoltcp 0.12 inside the TigerOS kernel. Applications use BSD-style
+processed by smoltcp 0.12 inside the StoatOS kernel. Applications use BSD-style
 sockets exposed through ABI 1.2.
 
 ## Architecture
@@ -25,14 +25,14 @@ sockets exposed through ABI 1.2.
   keys `ip=`, `gateway=`, `dns=`, `dns_port=` and `dhcp=on|off`; QEMU-specific
   addresses are not compiled into the stack.
 - Socket objects live in a kernel table and are referenced from the per-process
-  descriptor table as `tiger_fd::Object::Socket`. The last descriptor close,
+  descriptor table as `stoat_fd::Object::Socket`. The last descriptor close,
   `dup2` replacement or process exit queues the socket for teardown. Nothing
   from a network packet is trusted for lengths, offsets or flags.
 
 ## ABI 1.2 sockets
 
-Numbers 73–88 are documented in `crates/tiger-protocol/src/abi.rs` and
-`userland/libc/include/tiger/syscall.h`:
+Numbers 73–88 are documented in `crates/stoat-protocol/src/abi.rs` and
+`userland/libc/include/stoat/syscall.h`:
 
 | Call | Number | Notes |
 | --- | ---: | --- |
@@ -105,7 +105,7 @@ request alone cannot pass the test. Evidence is written to
 
 `nettest` resolves `example.com` through QEMU's DNS proxy and the host's own resolver, which that test does not
 control; a lookup there sometimes timed out. That check is now labelled **external and optional**: a timeout is
-reported as `UNAVAILABLE` (not a guest failure) unless `TIGEROS_REQUIRE_EXTERNAL_DNS=1`, and any other error still
+reported as `UNAVAILABLE` (not a guest failure) unless `STOATOS_REQUIRE_EXTERNAL_DNS=1`, and any other error still
 fails. Resolver correctness is tested deterministically by `cargo xtask dnstest`: a UDP server on the host loopback
 plays the resolver (the guest has a static address and `dns=10.0.2.2`, `dns_port=<fixture port>` in
 `/etc/network.conf`), the guest program `c-dnstest` resolves 12 scripted names, and both sides are compared. No
@@ -140,7 +140,7 @@ replies of flows the guest opened, so the fixture cannot inject one); that check
 ## Limits (explicit)
 
 - IPv4 only. IPv6 is not implemented.
-- The kernel socket API provides no TLS. Tiger Browser implements HTTPS with
+- The kernel socket API provides no TLS. Stoat Browser implements HTTPS with
   certificate validation in its own userspace rustls process
   ([BROWSER.md](BROWSER.md)); that is not a general TLS API and is not Mozilla NSS
   TLS. A generic TLS service, a certificate trust store for arbitrary

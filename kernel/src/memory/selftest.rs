@@ -250,7 +250,7 @@ fn kernel_heap() {
     // Collections and strings.
     let mut map = BTreeMap::new();
     for i in 0..2000u32 {
-        map.insert(i.wrapping_mul(2_654_435_761), String::from("tiger"));
+        map.insert(i.wrapping_mul(2_654_435_761), String::from("stoat"));
     }
     assert_eq!(map.len(), 2000);
     drop(map);

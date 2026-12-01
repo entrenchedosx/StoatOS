@@ -1,5 +1,5 @@
 /*
- * X.509 certificate verification with authentic NSS 3.28.6 on TigerOS.
+ * X.509 certificate verification with authentic NSS 3.28.6 on StoatOS.
  *
  * A real CA -> intermediate -> localhost chain is imported into NSS's SQLite
  * certificate DB and verified with NSS's classic chain verifier
@@ -51,7 +51,7 @@ static const char *error_text(void)
 
 static void fresh_db(const char *dir, const char *config)
 {
-    mkdir("/home/tiger", 0755);
+    mkdir("/home/stoat", 0755);
     mkdir(dir, 0700);
     char path[256];
     snprintf(path, sizeof(path), "%s/cert9.db", dir);
@@ -61,12 +61,12 @@ static void fresh_db(const char *dir, const char *config)
     snprintf(path, sizeof(path), "%s/pkcs11.txt", dir);
     unlink(path);
     {
-        int fd = open("/home/tiger/nssdb-cert/plain.txt", O_CREAT | O_RDWR | O_TRUNC, 0600);
+        int fd = open("/home/stoat/nssdb-cert/plain.txt", O_CREAT | O_RDWR | O_TRUNC, 0600);
         int wr = fd >= 0 ? (int)write(fd, "x", 1) : -1;
         printf("certverify: pre-init plain open=%d write=%d errno=%d\n", fd, wr, errno);
         if (fd >= 0) close(fd);
         sqlite3 *pre = NULL;
-        int pr = sqlite3_open("/home/tiger/nssdb-cert/pre.db", &pre);
+        int pr = sqlite3_open("/home/stoat/nssdb-cert/pre.db", &pre);
         if (pr == SQLITE_OK) {
             char *message = NULL;
             pr = sqlite3_exec(pre, "CREATE TABLE t(x); INSERT INTO t VALUES(1);", NULL, NULL, &message);
@@ -87,19 +87,19 @@ static void fresh_db(const char *dir, const char *config)
     check(db != NULL, "certificate DB handle is available");
     {
         struct stat st;
-        int sr = stat("/home/tiger/nssdb-cert/cert9.db", &st);
+        int sr = stat("/home/stoat/nssdb-cert/cert9.db", &st);
         struct stat ds;
-        int dsr = stat("/home/tiger/nssdb-cert", &ds);
+        int dsr = stat("/home/stoat/nssdb-cert", &ds);
         printf("certverify: cert9 stat=%d mode=%o ino=%llu accessW=%d dirStat=%d dirMode=%o dirW=%d\n", sr, (unsigned)st.st_mode,
-               (unsigned long long)st.st_ino, access("/home/tiger/nssdb-cert/cert9.db", W_OK), dsr, (unsigned)ds.st_mode,
-               access("/home/tiger/nssdb-cert", W_OK));
-        int cert_fd = open("/home/tiger/nssdb-cert/cert9.db", O_RDONLY);
+               (unsigned long long)st.st_ino, access("/home/stoat/nssdb-cert/cert9.db", W_OK), dsr, (unsigned)ds.st_mode,
+               access("/home/stoat/nssdb-cert", W_OK));
+        int cert_fd = open("/home/stoat/nssdb-cert/cert9.db", O_RDONLY);
         struct stat fst;
         int frc = cert_fd >= 0 ? fstat(cert_fd, &fst) : -1;
         int dup_fd = cert_fd >= 0 ? dup(cert_fd) : -1;
         struct stat dst;
         int drc = dup_fd >= 0 ? fstat(dup_fd, &dst) : -1;
-        int key_fd = open("/home/tiger/nssdb-cert/key4.db", O_RDONLY);
+        int key_fd = open("/home/stoat/nssdb-cert/key4.db", O_RDONLY);
         struct stat kst;
         int krc = key_fd >= 0 ? fstat(key_fd, &kst) : -1;
         check(frc == 0 && fst.st_ino == st.st_ino, "fstat(cert9) reports the stat path inode");
@@ -109,7 +109,7 @@ static void fresh_db(const char *dir, const char *config)
         if (dup_fd >= 0) close(dup_fd);
         if (cert_fd >= 0) close(cert_fd);
         sqlite3 *direct = NULL;
-        int dr = sqlite3_open("/home/tiger/nssdb-cert/cert9.db", &direct);
+        int dr = sqlite3_open("/home/stoat/nssdb-cert/cert9.db", &direct);
         if (dr == SQLITE_OK) {
             char *message = NULL;
             dr = sqlite3_exec(direct, "PRAGMA user_version=7", NULL, NULL, &message);
@@ -120,7 +120,7 @@ static void fresh_db(const char *dir, const char *config)
             printf("certverify: direct cert9 open=%d (%s)\n", dr, direct ? sqlite3_errmsg(direct) : "no handle");
         }
         sqlite3 *fresh = NULL;
-        int fr = sqlite3_open("/home/tiger/nssdb-cert/fresh.db", &fresh);
+        int fr = sqlite3_open("/home/stoat/nssdb-cert/fresh.db", &fresh);
         if (fr == SQLITE_OK) {
             char *message = NULL;
             fr = sqlite3_exec(fresh, "CREATE TABLE t(x); INSERT INTO t VALUES(1);", NULL, NULL, &message);
@@ -210,7 +210,7 @@ int main(void)
     check(tm.tm_year + 1900 >= 2024 && tm.tm_year + 1900 < 2035, "guest clock is inside the positive chain's validity window");
 
     PR_Init(PR_USER_THREAD, PR_PRIORITY_NORMAL, 0);
-    fresh_db("/home/tiger/nssdb-cert", "sql:/home/tiger/nssdb-cert");
+    fresh_db("/home/stoat/nssdb-cert", "sql:/home/stoat/nssdb-cert");
     if (db == NULL) {
         printf("certverify: SUMMARY fail=%d\n", failures);
         printf("certverify: DONE\n");
@@ -222,7 +222,7 @@ int main(void)
         CERTDB_TRUSTED_CA | CERTDB_VALID_CA,
         CERTDB_TRUSTED_CA | CERTDB_VALID_CA,
     };
-    CERTCertificate *root = import(cert_root_der, cert_root_der_len, "TigerOS Test Root CA", NULL);
+    CERTCertificate *root = import(cert_root_der, cert_root_der_len, "StoatOS Test Root CA", NULL);
     if (root) {
         SECStatus trust_rv = CERT_ChangeCertTrust(db, root, &ca_trust);
         check(trust_rv == SECSuccess, "root CA trust can be set after import");
@@ -231,12 +231,12 @@ int main(void)
         }
     }
     CERTCertificate *intermediate = import(cert_intermediate_der, cert_intermediate_der_len,
-                                           "TigerOS Test Intermediate CA", NULL);
+                                           "StoatOS Test Intermediate CA", NULL);
     CERTCertificate *leaf = import(cert_leaf_der, cert_leaf_der_len, "localhost", NULL);
     CERTCertificate *expired = import(cert_expired_der, cert_expired_der_len, "expired.localhost", NULL);
     CERTCertificate *future = import(cert_future_der, cert_future_der_len, "future.localhost", NULL);
     CERTCertificate *untrusted_root = import(cert_untrusted_root_der, cert_untrusted_root_der_len,
-                                             "TigerOS Untrusted Root CA", NULL);
+                                             "StoatOS Untrusted Root CA", NULL);
     CERTCertificate *untrusted_leaf = import(cert_untrusted_leaf_der, cert_untrusted_leaf_der_len,
                                              "untrusted.localhost", NULL);
     CERTCertificate *tampered = import(cert_tampered_leaf_der, cert_tampered_leaf_der_len,
@@ -288,11 +288,11 @@ int main(void)
     check(NSS_Shutdown() == SECSuccess, "first NSS shutdown succeeds");
 
     /* Reopen with the read-only NSS_Init and verify through persisted certs. */
-    SECStatus rv = NSS_Init("sql:/home/tiger/nssdb-cert");
+    SECStatus rv = NSS_Init("sql:/home/stoat/nssdb-cert");
     check(rv == SECSuccess, "NSS_Init reopens the persisted certificate DB");
     if (rv == SECSuccess) {
         db = CERT_GetDefaultCertDB();
-        CERTCertificate *persisted_root = CERT_FindCertByNickname(db, "TigerOS Test Root CA");
+        CERTCertificate *persisted_root = CERT_FindCertByNickname(db, "StoatOS Test Root CA");
         CERTCertificate *persisted_leaf = CERT_FindCertByNickname(db, "localhost");
         check(persisted_root != NULL, "root CA is found by nickname after reopen");
         check(persisted_leaf != NULL, "localhost leaf is found by nickname after reopen");
@@ -311,10 +311,10 @@ int main(void)
     }
 
     /* A chain missing its intermediate must be rejected by chain building. */
-    fresh_db("/home/tiger/nssdb-missing", "sql:/home/tiger/nssdb-missing");
+    fresh_db("/home/stoat/nssdb-missing", "sql:/home/stoat/nssdb-missing");
     if (db != NULL) {
         CERTCertificate *missing_root = import(cert_root_der, cert_root_der_len,
-                                               "TigerOS Test Root CA", &ca_trust);
+                                               "StoatOS Test Root CA", &ca_trust);
         CERTCertificate *orphan_leaf = import(cert_leaf_der, cert_leaf_der_len, "localhost", NULL);
         if (missing_root && orphan_leaf) {
             expect_verify(orphan_leaf, "chain without its intermediate is rejected", PR_FALSE,

@@ -27,7 +27,7 @@ pub fn run(opts: &crate::Options) -> Result<()> {
     println!("adversarial: host unit and property tests");
     crate::test()?;
 
-    let rounds = std::env::var("TIGER_ADVERSARIAL_ROUNDS").unwrap_or_else(|_| String::from("20000"));
+    let rounds = std::env::var("STOAT_ADVERSARIAL_ROUNDS").unwrap_or_else(|_| String::from("20000"));
     println!("adversarial: deterministic host fuzzing ({rounds} rounds)");
     let mut command = Command::new(util::cargo());
     command.current_dir(util::repo_root()).args([

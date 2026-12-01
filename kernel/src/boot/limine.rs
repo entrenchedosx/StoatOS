@@ -1,6 +1,6 @@
 //! Bindings for the Limine boot protocol (base revision 6).
 //!
-//! This is TigerOS's own implementation of the documented ABI
+//! This is StoatOS's own implementation of the documented ABI
 //! (<https://github.com/limine-bootloader/limine-protocol>), written against
 //! `PROTOCOL.md` of Limine v12. Only the features the kernel uses are defined.
 //!
@@ -92,7 +92,7 @@ impl<R, E> Request<R, E> {
 
     /// The bootloader's response, or `None` if the request was not honoured.
     ///
-    /// Responses live in bootloader-reclaimable memory which TigerOS never
+    /// Responses live in bootloader-reclaimable memory which StoatOS never
     /// reclaims, so the `'static` lifetime is accurate.
     pub fn response(&self) -> Option<&'static R> {
         // SAFETY: the slot is a valid, aligned pointer-sized cell; the pointer

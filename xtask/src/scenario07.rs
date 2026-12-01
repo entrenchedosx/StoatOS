@@ -20,14 +20,14 @@ use crate::util::{self, Result, err};
 
 const PACKAGES: &str = "/usr/share/packages";
 const GUI_PACKAGES: &str = "/usr/share/packages-gui";
-const ID: &str = "hello-tiger";
+const ID: &str = "hello-stoat";
 
 pub struct Fixtures {
     pub image: PathBuf,
 }
 
-fn tapp_name(version: &str) -> String {
-    format!("hello-{version}.tapp")
+fn package_name(version: &str) -> String {
+    format!("hello-{version}.sapp")
 }
 
 /// Recomputes a package's trailing checksum after a test alters its bytes, so
@@ -40,7 +40,7 @@ fn retrail(bytes: &mut [u8]) {
 }
 
 fn set_manifest_version(project: &Path, version: &str) -> Result<()> {
-    let path = project.join("tapp.manifest");
+    let path = project.join("sapp.manifest");
     let text = std::fs::read_to_string(&path)?;
     let updated: Vec<String> =
         text.lines().map(|l| if l.trim_start().starts_with("version") { format!("version = {version}") } else { l.to_string() }).collect();
@@ -52,47 +52,47 @@ fn set_manifest_version(project: &Path, version: &str) -> Result<()> {
 pub fn prepare(release: bool) -> Result<Fixtures> {
     let dir = util::build_dir().join("apps-e2e");
     let _ = std::fs::remove_dir_all(&dir);
-    let project = dir.join("hello-tiger");
-    crate::sdk::generate("hello-tiger", &project)?;
+    let project = dir.join("hello-stoat");
+    crate::sdk::generate("hello-stoat", &project)?;
     let mut resources: Vec<(String, Vec<u8>)> = Vec::new();
     let mut add = |path: String, bytes: Vec<u8>| resources.push((path, bytes));
     let v1 = crate::sdk::package_project(&project, release)?;
     let unsigned = std::fs::read(&v1)?;
     let v1_bytes = crate::trust::sign(&unsigned)?;
-    add(format!("{PACKAGES}/{}", tapp_name("0.1.0")), v1_bytes.clone());
-    add(format!("{GUI_PACKAGES}/hello-gui.tapp"), v1_bytes.clone());
+    add(format!("{PACKAGES}/{}", package_name("0.1.0")), v1_bytes.clone());
+    add(format!("{GUI_PACKAGES}/hello-gui.sapp"), v1_bytes.clone());
     set_manifest_version(&project, "0.2.0")?;
     let v2 = crate::sdk::package_project(&project, release)?;
-    add(format!("{PACKAGES}/{}", tapp_name("0.2.0")), crate::trust::sign(&std::fs::read(&v2)?)?);
+    add(format!("{PACKAGES}/{}", package_name("0.2.0")), crate::trust::sign(&std::fs::read(&v2)?)?);
     // Trust negative fixtures: nothing signed, signed by a key this image does
     // not trust, and altered after signing (with the checksum recomputed).
-    add(format!("{PACKAGES}/unsigned.tapp"), unsigned);
-    add(format!("{PACKAGES}/foreign.tapp"), crate::trust::sign_with(&std::fs::read(&v1)?, &crate::trust::foreign_key())?);
+    add(format!("{PACKAGES}/unsigned.sapp"), unsigned);
+    add(format!("{PACKAGES}/foreign.sapp"), crate::trust::sign_with(&std::fs::read(&v1)?, &crate::trust::foreign_key())?);
     let mut tampered = v1_bytes.clone();
     let at = tampered.windows(5).position(|window| window == b"0.1.0").ok_or("the version string is not in the package")?;
     tampered[at + 4] = b'1';
     retrail(&mut tampered);
-    add(format!("{PACKAGES}/tampered.tapp"), tampered);
+    add(format!("{PACKAGES}/tampered.sapp"), tampered);
     // Broken packages, each wrong in a different way.
     let mut corrupt = v1_bytes.clone();
     let middle = corrupt.len() / 2;
     corrupt[middle] ^= 0x5a;
-    add(format!("{PACKAGES}/corrupt.tapp"), corrupt);
-    add(format!("{PACKAGES}/truncated.tapp"), v1_bytes[..v1_bytes.len() * 6 / 10].to_vec());
+    add(format!("{PACKAGES}/corrupt.sapp"), corrupt);
+    add(format!("{PACKAGES}/truncated.sapp"), v1_bytes[..v1_bytes.len() * 6 / 10].to_vec());
     // A package whose icon file is damaged (cut short): refused whole, nothing installed.
-    let abi = (tiger_protocol::abi::ABI_MAJOR, tiger_protocol::abi::ABI_MINOR);
-    let parsed = tiger_pkg::parse(&v1_bytes, abi).map_err(|e| e.to_string())?;
+    let abi = (stoat_protocol::abi::ABI_MAJOR, stoat_protocol::abi::ABI_MINOR);
+    let parsed = stoat_pkg::parse(&v1_bytes, abi).map_err(|e| e.to_string())?;
     let mut with_bad_icon: Vec<(String, Vec<u8>)> = parsed.files.iter().map(|f| (f.path.clone(), f.data.to_vec())).collect();
     for file in &mut with_bad_icon {
-        if file.0 == tiger_pkg::icon::ICON_FILE {
+        if file.0 == stoat_pkg::icon::ICON_FILE {
             file.1.truncate(40);
         }
     }
-    add(format!("{PACKAGES}/badicon.tapp"), tiger_pkg::build(&parsed.manifest, &with_bad_icon).map_err(|e| e.to_string())?);
-    let manifest = |capabilities: Vec<String>| tiger_pkg::Manifest {
+    add(format!("{PACKAGES}/badicon.sapp"), stoat_pkg::build(&parsed.manifest, &with_bad_icon).map_err(|e| e.to_string())?);
+    let manifest = |capabilities: Vec<String>| stoat_pkg::Manifest {
         id: "bad".to_string(),
         name: "Bad".to_string(),
-        version: tiger_pkg::Version { major: 1, minor: 0, patch: 0 },
+        version: stoat_pkg::Version { major: 1, minor: 0, patch: 0 },
         description: String::new(),
         publisher: String::new(),
         exec: "bin/bad".to_string(),
@@ -106,19 +106,19 @@ pub fn prepare(release: bool) -> Result<Fixtures> {
     dependent_manifest.depends = vec!["base".to_string()];
     let dependent_files: Vec<(String, Vec<u8>)> = parsed.files.iter().map(|file| (file.path.clone(), file.data.to_vec())).collect();
     add(
-        format!("{PACKAGES}/dependent.tapp"),
-        crate::trust::sign(&tiger_pkg::build(&dependent_manifest, &dependent_files).map_err(|e| e.to_string())?)?,
+        format!("{PACKAGES}/dependent.sapp"),
+        crate::trust::sign(&stoat_pkg::build(&dependent_manifest, &dependent_files).map_err(|e| e.to_string())?)?,
     );
-    let script = tiger_pkg::build(&manifest(Vec::new()), &[("bin/bad".to_string(), b"#!/bin/sh\necho not an executable\n".to_vec())])?;
-    add(format!("{PACKAGES}/notelf.tapp"), script);
+    let script = stoat_pkg::build(&manifest(Vec::new()), &[("bin/bad".to_string(), b"#!/bin/sh\necho not an executable\n".to_vec())])?;
+    add(format!("{PACKAGES}/notelf.sapp"), script);
     let elf =
-        std::fs::read(project.join("target/x86_64-unknown-none").join(if release { "release" } else { "debug" }).join("hello-tiger"))?;
+        std::fs::read(project.join("target/x86_64-unknown-none").join(if release { "release" } else { "debug" }).join("hello-stoat"))?;
     let privileged =
-        tiger_pkg::build(&manifest(vec!["settings".to_string()]), &[("bin/bad".to_string(), elf)]).map_err(|e| e.to_string())?;
-    add(format!("{PACKAGES}/privileged.tapp"), privileged);
+        stoat_pkg::build(&manifest(vec!["settings".to_string()]), &[("bin/bad".to_string(), elf)]).map_err(|e| e.to_string())?;
+    add(format!("{PACKAGES}/privileged.sapp"), privileged);
     // The one publisher this image trusts: the validation key.
     resources.push(crate::trust::resource());
-    let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("tigeros-apps.img"), &resources)?;
+    let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("stoatos-apps.img"), &resources)?;
     Ok(Fixtures { image })
 }
 
@@ -216,7 +216,7 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
     for (name, why) in [
         ("corrupt", "the package is damaged"),
         ("truncated", "the package is incomplete"),
-        ("notelf", "cannot run on TigerOS"),
+        ("notelf", "cannot run on StoatOS"),
         ("privileged", "asks for the"),
         ("badicon", "icon is invalid"),
         ("unsigned", "not signed by any trusted publisher"),
@@ -224,7 +224,7 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
         ("tampered", "no trusted publisher signed this package"),
         ("dependent", "needs base"),
     ] {
-        type_command(&mut d, terminal, &format!("install {PACKAGES}/{name}.tapp"), &format!("the {name} package is refused: {why}"), why)?;
+        type_command(&mut d, terminal, &format!("install {PACKAGES}/{name}.sapp"), &format!("the {name} package is refused: {why}"), why)?;
     }
     let log = d.guest.log();
     d.report.check("no broken package was installed", !log.contains("installer: installed"), "");
@@ -237,7 +237,7 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
     let (fx, fy, _, _) = d.frame(files)?;
     let mark = d.mark();
     d.double_click_at((fx + 1 + 150 + 180, fy + d.layout.title_h + 48 + 32 + 28 + 15))?;
-    d.expect("double-clicking a .tapp in Files opens it in Apps", mark, "open package");
+    d.expect("double-clicking a .sapp in Files opens it in Apps", mark, "open package");
     std::thread::sleep(Duration::from_millis(1500));
     d.shot("a01-installer-review")?;
     let installer = latest_window(&d.guest.log(), "Apps").ok_or("the installer window did not open")?;
@@ -264,32 +264,32 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "p"], 40)?;
     d.expect("Ctrl+P in the launcher pins the application to the dock", mark, &format!("desktop: dock: pinned {ID}"));
-    d.expect("the dock shows the new pin after the defaults", mark, "desktop: dock pins: Files, Terminal, Hello Tiger");
+    d.expect("the dock shows the new pin after the defaults", mark, "desktop: dock pins: Files, Terminal, Hello Stoat");
     std::thread::sleep(Duration::from_millis(500));
     let mark = d.mark();
     d.qmp.send_key(&["ret"], 20)?;
     d.expect("the launcher starts the installed application", mark, &format!("launcher: open installed app {ID}"));
-    d.expect("the application opens its window", mark, "hello-tiger WINDOW 480x320");
+    d.expect("the application opens its window", mark, "hello-stoat WINDOW 480x320");
     std::thread::sleep(Duration::from_millis(1200));
-    let app = latest_window(&d.guest.log(), "Hello Tiger").ok_or("the installed app has no window")?;
+    let app = latest_window(&d.guest.log(), "Hello Stoat").ok_or("the installed app has no window")?;
     d.shot("a03-installed-app")?;
     let (ax, ay, _, _) = d.frame(app)?;
     let mark = d.mark();
     d.click_at((ax + 1 + 120, ay + d.layout.title_h + 170))?;
-    d.expect("the installed application receives mouse input", mark, "hello-tiger CLICK");
+    d.expect("the installed application receives mouse input", mark, "hello-stoat CLICK");
 
     // 4. Same version again is refused; an update replaces it.
     type_command(
         &mut d,
         terminal,
-        &format!("install {PACKAGES}/{}", tapp_name("0.1.0")),
+        &format!("install {PACKAGES}/{}", package_name("0.1.0")),
         "installing the same version again is refused",
         "already installed",
     )?;
     type_command(
         &mut d,
         terminal,
-        &format!("install {PACKAGES}/{}", tapp_name("0.2.0")),
+        &format!("install {PACKAGES}/{}", package_name("0.2.0")),
         "a newer package updates the application",
         &format!("installer: installed {ID} 0.2.0"),
     )?;
@@ -320,9 +320,9 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
     type_command(
         &mut d,
         terminal,
-        &format!("install {PACKAGES}/{}", tapp_name("0.1.0")),
+        &format!("install {PACKAGES}/{}", package_name("0.1.0")),
         "the application can be installed again, and the Terminal names the verified publisher",
-        "signed by TigerOS Test Publisher",
+        "signed by StoatOS Test Publisher",
     )?;
     launch_from_search(&mut d, "hello", 1)?;
     let mark = d.mark();
@@ -352,14 +352,14 @@ fn second_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<(
     launch_from_search(&mut d, "hello", 1)?;
     let mark = d.mark();
     d.qmp.send_key(&["ret"], 20)?;
-    d.expect("after a reboot it still launches from the launcher", mark, "hello-tiger WINDOW 480x320");
+    d.expect("after a reboot it still launches from the launcher", mark, "hello-stoat WINDOW 480x320");
     std::thread::sleep(Duration::from_millis(1200));
     d.shot("a05-after-reboot")?;
     let log = d.guest.log();
     d.report.check("the interrupted-install recovery pass found nothing to clean", !log.contains("cleaned up"), "");
     d.report.check(
         "the dock pin survived the reboot",
-        log.contains("desktop: dock pins: Files, Terminal, Hello Tiger"),
+        log.contains("desktop: dock pins: Files, Terminal, Hello Stoat"),
         log.lines().filter(|l| l.contains("dock pins")).collect::<Vec<_>>().join(" | "),
     );
     d.shot("a06-dock-after-reboot")?;
@@ -372,7 +372,7 @@ pub fn run_single(package: PathBuf, id: &str, name: &str, tcg: bool, memory_mib:
     let _lock = util::ValidationLock::acquire()?;
     let file = package.file_name().ok_or("bad package path")?.to_string_lossy().into_owned();
     let resources = vec![(format!("{PACKAGES}/{file}"), crate::trust::sign(&std::fs::read(&package)?)?), crate::trust::resource()];
-    let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("tigeros-app-run.img"), &resources)?;
+    let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("stoatos-app-run.img"), &resources)?;
     let evidence = util::build_dir().join("validation").join("app-run");
     let _ = std::fs::remove_dir_all(&evidence);
     std::fs::create_dir_all(evidence.join("screenshots"))?;

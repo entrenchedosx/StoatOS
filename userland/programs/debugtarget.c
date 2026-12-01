@@ -1,5 +1,5 @@
 /*
- * debugtarget: a small multi-function program used by the TigerOS debugging
+ * debugtarget: a small multi-function program used by the StoatOS debugging
  * acceptance test. It exits normally (status 0) unless its first argument is
  * "crash", in which case it deliberately dereferences a null pointer so the
  * kernel has a real #PF to report to the tracer.

@@ -1,4 +1,4 @@
-Coast is original AI-generated artwork made for TigerOS using the built-in image generation tool. No KDE assets or screenshot pixels are included. Runtime asset: 800 x 450 RGB565 little endian, with a separate 160 x 90 Settings preview, generated from coast.png with Lanczos reduction. Prompt: photorealistic dramatic Atlantic coastline, sweeping green rugged cliffs, turquoise ocean bay, sea stacks, golden evening sunlight, cool blue sky; panoramic landscape with no text, branding or UI.
+Coast is original AI-generated artwork made for StoatOS using the built-in image generation tool. No KDE assets or screenshot pixels are included. Runtime asset: 800 x 450 RGB565 little endian, with a separate 160 x 90 Settings preview, generated from coast.png with Lanczos reduction. Prompt: photorealistic dramatic Atlantic coastline, sweeping green rugged cliffs, turquoise ocean bay, sea stacks, golden evening sunlight, cool blue sky; panoramic landscape with no text, branding or UI.
 
 Full generation prompt (built-in image tool):
 

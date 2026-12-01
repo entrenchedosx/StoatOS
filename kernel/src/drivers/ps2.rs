@@ -2,16 +2,16 @@
 //!
 //! The controller is reset and configured explicitly rather than trusting the
 //! firmware's state. It is left in *translation* mode so keyboards (which speak
-//! scancode set 2) deliver set 1 codes, which `tiger-input` decodes. The mouse
+//! scancode set 2) deliver set 1 codes, which `stoat-input` decodes. The mouse
 //! is put into IntelliMouse mode when it supports the wheel.
 //!
 //! At run time both devices raise interrupts (IRQ 1 and IRQ 12); the handler
 //! drains the controller's output buffer, demultiplexes bytes by the "aux"
 //! status bit, and pushes decoded events into [`crate::input`].
 
-use tiger_input::InputEvent;
-use tiger_input::keyboard::Keyboard;
-use tiger_input::mouse::{MouseDecoder, Pointer};
+use stoat_input::InputEvent;
+use stoat_input::keyboard::Keyboard;
+use stoat_input::mouse::{MouseDecoder, Pointer};
 use x86_64::instructions::port::Port;
 
 use crate::arch::interrupts::register_irq;

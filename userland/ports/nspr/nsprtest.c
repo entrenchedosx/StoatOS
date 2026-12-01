@@ -1,5 +1,5 @@
 /*
- * TigerOS NSPR guest test.
+ * StoatOS NSPR guest test.
  *
  * Every call below is Mozilla NSPR's public API and resolves to NSPR 4.35's own
  * implementation linked into this executable. The program prints
@@ -11,7 +11,7 @@
  * guest reaches them through its own virtio-net driver and TCP/IP stack; no
  * request is made on the guest's behalf.
  */
-// tiger-stack: 384
+// stoat-stack: 384
 #include <obsolete/pralarm.h>
 #include <pratom.h>
 #include <prcvar.h>
@@ -180,7 +180,7 @@ static void test_locks_and_threads(void)
     }
     check("threads-and-locks", created && joined && counter == 10, "created=%d joined=%d counter=%d", created, joined, counter);
 
-    /* Sequential create/join rounds exercise thread-slot reuse: TigerOS allows
+    /* Sequential create/join rounds exercise thread-slot reuse: StoatOS allows
      * 64 live threads per process, so a leak here would fail after a few rounds. */
     int reuse_ok = 1;
     counter = 0;
@@ -229,7 +229,7 @@ static void test_locks_and_threads(void)
 static void test_file_io(void)
 {
     const char *path = "/tmp/nspr-runtime.txt";
-    const char payload[] = "Mozilla NSPR running natively on TigerOS";
+    const char payload[] = "Mozilla NSPR running natively on StoatOS";
     PR_Delete(path);
 
     PRFileDesc *file = PR_Open(path, PR_RDWR | PR_CREATE_FILE | PR_TRUNCATE, 0600);
@@ -341,8 +341,8 @@ static void test_tcp_client(void)
         const char *space = strchr(response, ' ');
         status = space ? atoi(space + 1) : 0;
     }
-    check("tcp-receive", status == 200 && strstr(response, "Mozilla NSPR on TigerOS") != NULL,
-          "status=%d bytes=%d body=%s", status, length, strstr(response, "Mozilla NSPR on TigerOS") ? "ok" : "missing");
+    check("tcp-receive", status == 200 && strstr(response, "Mozilla NSPR on StoatOS") != NULL,
+          "status=%d bytes=%d body=%s", status, length, strstr(response, "Mozilla NSPR on StoatOS") ? "ok" : "missing");
     check("tcp-close", PR_Close(socket) == PR_SUCCESS, "PR_Close failed");
 }
 
@@ -431,12 +431,12 @@ static void test_tcp_listen(void)
     check("tcp-sockname", PR_GetSockName(listener, &bound) == PR_SUCCESS && PR_ntohs(bound.inet.port) == 9090,
           "PR_GetSockName port=%u error=%d", (unsigned)PR_ntohs(bound.inet.port), PR_GetError());
 
-    /* TigerOS's `poll` reports a listening TCP socket readable even with an
+    /* StoatOS's `poll` reports a listening TCP socket readable even with an
      * empty backlog, so the answer is recorded, not asserted; a blocking accept
      * on such a socket would spin. See docs/NSPR.md. */
     PRPollDesc descriptor = {listener, PR_POLL_READ, 0};
     PRInt32 ready = PR_Poll(&descriptor, 1, PR_MillisecondsToInterval(100));
-    printf("nspr: NOTE listener-poll ready=%d (TigerOS reports listeners readable)\n", (int)ready);
+    printf("nspr: NOTE listener-poll ready=%d (StoatOS reports listeners readable)\n", (int)ready);
 
     /* With no inbound path from the host, a nonblocking accept must report
      * that nothing is pending rather than hand back a socket. */
@@ -462,7 +462,7 @@ static void test_udp(void)
     PRNetAddr address;
     PR_InitializeNetAddr(PR_IpAddrAny, 8091, &address);
     address.inet.ip = PR_htonl(GATEWAY_IP);
-    const char payload[] = "TIGER-UDP-ECHO";
+    const char payload[] = "STOAT-UDP-ECHO";
     /* The interface may not have a lease yet, so retry like the TCP checks. */
     PRInt32 sent = -1;
     for (int attempt = 0; attempt < 20; attempt++) {
@@ -566,7 +566,7 @@ static void test_thread_exhaustion(void)
         threads[made++] = thread;
     }
     PRErrorCode error = PR_GetError();
-    /* TigerOS permits 64 live threads per process; NSPR must report the limit
+    /* StoatOS permits 64 live threads per process; NSPR must report the limit
      * with an error rather than crash or succeed. A platform with a higher
      * limit would simply never reach it here. */
     check("thread-exhaustion", made >= 4 && error != 0, "created=%d error=%d", made, (int)error);
@@ -610,7 +610,7 @@ static void test_private_data_and_memory(void)
     check("pr-malloc", memory_ok, "PR_Malloc failed");
 }
 
-/* Runs the integrated Mozilla-portability application through TigerOS's real
+/* Runs the integrated Mozilla-portability application through StoatOS's real
  * fork + execve + waitpid path and reports its exit status. */
 static void test_integration_app(void)
 {
@@ -640,7 +640,7 @@ static void test_integration_app(void)
  * the dedicated gate requires them to pass. */
 static int fixture_present(void)
 {
-    PRFileDesc *file = PR_Open("/usr/share/tiger/nspr-mozilla.conf", PR_RDONLY, 0);
+    PRFileDesc *file = PR_Open("/usr/share/stoat/nspr-mozilla.conf", PR_RDONLY, 0);
     if (!file) {
         return 0;
     }

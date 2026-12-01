@@ -1,4 +1,4 @@
-# Prepares a Windows machine to build and run TigerOS, then reports what is
+# Prepares a Windows machine to build and run StoatOS, then reports what is
 # still missing. Safe to run repeatedly. Run from PowerShell.
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")

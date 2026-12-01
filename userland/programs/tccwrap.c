@@ -1,8 +1,8 @@
 /*
- * `cc`: the installed TigerDev driver.
+ * `cc`: the installed StoatDev driver.
  *
  * The package's compiler and SDK live under
- * /home/tiger/Applications/tigerdev. TinyCC finds its runtime
+ * /home/stoat/Applications/stoatdev. TinyCC finds its runtime
  * helper next to `-B` and its headers/libraries on the explicit search paths.
  * Startup objects are the one thing it only looks for in its compile-time
  * `/usr/lib`, so for a final link this driver supplies crt1.o/crti.o itself,
@@ -18,8 +18,8 @@
 #include <string.h>
 #include <unistd.h>
 
-#define TIGERDEV_ROOT "/home/tiger/Applications/tigerdev"
-#define TIGERDEV_TCC TIGERDEV_ROOT "/bin/tcc"
+#define STOATDEV_ROOT "/home/stoat/Applications/stoatdev"
+#define STOATDEV_TCC STOATDEV_ROOT "/bin/tcc"
 
 static int compile_only(const char *arg)
 {
@@ -37,7 +37,7 @@ int main(int argc, char **argv)
     /* `cc --version` is the conventional spelling; TinyCC spells it `-v` and
      * prints its real version banner. */
     if (argc == 2 && strcmp(argv[1], "--version") == 0) {
-        execl(TIGERDEV_TCC, "tcc", "-v", (char *)NULL);
+        execl(STOATDEV_TCC, "tcc", "-v", (char *)NULL);
         perror("cc");
         return 127;
     }
@@ -52,19 +52,19 @@ int main(int argc, char **argv)
     if (!args) {
         return 127;
     }
-    args[n++] = TIGERDEV_TCC;
+    args[n++] = STOATDEV_TCC;
     args[n++] = "-B";
-    args[n++] = TIGERDEV_ROOT "/lib";
+    args[n++] = STOATDEV_ROOT "/lib";
     args[n++] = "-I";
-    args[n++] = TIGERDEV_ROOT "/include";
+    args[n++] = STOATDEV_ROOT "/include";
     args[n++] = "-I";
-    args[n++] = TIGERDEV_ROOT "/lib/tcc/include";
+    args[n++] = STOATDEV_ROOT "/lib/tcc/include";
     args[n++] = "-L";
-    args[n++] = TIGERDEV_ROOT "/lib";
+    args[n++] = STOATDEV_ROOT "/lib";
     if (link) {
         args[n++] = "-nostdlib";
-        args[n++] = TIGERDEV_ROOT "/lib/crt1.o";
-        args[n++] = TIGERDEV_ROOT "/lib/crti.o";
+        args[n++] = STOATDEV_ROOT "/lib/crt1.o";
+        args[n++] = STOATDEV_ROOT "/lib/crti.o";
     }
     for (i = 1; i < argc; i++) {
         args[n++] = strcmp(argv[i], "--version") == 0 ? "-v" : argv[i];
@@ -72,7 +72,7 @@ int main(int argc, char **argv)
     if (link) {
         args[n++] = "-lc";
         args[n++] = "-ltcc1";
-        args[n++] = TIGERDEV_ROOT "/lib/crtn.o";
+        args[n++] = STOATDEV_ROOT "/lib/crtn.o";
     }
     args[n] = NULL;
     execv(args[0], args);

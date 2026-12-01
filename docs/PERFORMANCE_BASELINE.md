@@ -1,10 +1,10 @@
-# TigerOS performance baseline — Phases 12–14
+# StoatOS performance baseline — Phases 12–14
 
-This is a measurement record, not a claim that TigerOS is optimized.
+This is a measurement record, not a claim that StoatOS is optimized.
 
 ## Environment
 
-- Host: Windows desktop, repository at `C:\Users\aawad\Desktop\TigerOS`.
+- Host: Windows desktop, repository at `C:\Users\aawad\Desktop\StoatOS`.
 - Emulator: QEMU, **TCG software emulation** (not accelerated, not physical hardware).
 - Guest: debug/optimized kernel (opt-level 2), 1024 MiB RAM, 1280x800, 128 MiB data disk.
 - Comparison points:
@@ -54,7 +54,7 @@ The optimization removes one full CR3 reload per acknowledging CPU for a single-
 - Timer barrier suppressed, page invalidation suppressed: the fixture fails (`phase12-tlb-page-timerless-negative-serial.log`). RW→RO and RW→RX still passed in that disposable build, then RW→NONE reported `TLB FAIL no fault`; the partial pass is recorded rather than hidden.
 - All-shootdown negative control from Phase 11: `TLB FAIL no fault` (`phase11-tlb-negative-final-serial.log`).
 
-The page-specific change is only used where the syscall changes exactly one page and the page-table leaf remains in an existing table. `unmap` does not free page-table frames, so a one-page invalidation cannot leave another address covered by a freed intermediate table. TigerOS does not enable PCID. A CPU running a different address space also reloads CR3 when switching to the changed space.
+The page-specific change is only used where the syscall changes exactly one page and the page-table leaf remains in an existing table. `unmap` does not free page-table frames, so a one-page invalidation cannot leave another address covered by a freed intermediate table. StoatOS does not enable PCID. A CPU running a different address space also reloads CR3 when switching to the changed space.
 
 ## Phase 13 — direct TLB barrier measurement
 
@@ -123,8 +123,8 @@ confirm end to end.
 - `HEAD` at the start: **`3e633ba`** ("Docs: drag optimisation, final measurements,
   and the maximised title-bar bug"), the commit after `580e55d`.
 - The working tree already held unrelated changes that were **kept**: the
-  TigerWeb and TigerMC trees, `kernel/src/net/mod.rs` (fallible socket buffers),
-  `userland/libc/src/start.c`, `crates/tiger-vfs/src/cowfs.rs`,
+  StoatWeb and StoatMC trees, `kernel/src/net/mod.rs` (fallible socket buffers),
+  `userland/libc/src/start.c`, `crates/stoat-vfs/src/cowfs.rs`,
   `.cargo/config.toml`, `xtask/src/native.rs` and others. Every image measured
   here therefore contains `3e633ba` **plus those pre-existing edits**.
 - Disk: 2.3 GiB free. The repository's bounded cleanup
@@ -160,10 +160,10 @@ measured again on the same host within the hour:
 
 | Metric | Baseline campaign | Original kernel, re-measured | Optimized kernel, same session |
 |---|---:|---:|---:|
-| Launch Tiger Notes (median ms) | 141.0 | **77.6** | 79.3 |
-| Launch Tiger Files | 152.6 | **94.4** | 33.1 |
+| Launch Stoat Notes (median ms) | 141.0 | **77.6** | 79.3 |
+| Launch Stoat Files | 152.6 | **94.4** | 33.1 |
 | Launch Calculator | 131.9 | **79.2** | 124.7 |
-| Launch Tiger Help | 146.0 | **79.3** | 78.4 |
+| Launch Stoat Help | 146.0 | **79.3** | 78.4 |
 | Launch Settings | 159.6 | **89.3** | 93.8 |
 | Launch Processes | 155.7 | **45.8** | 49.1 |
 | Install a small package | 162.6 | **709.7** | 682.1 |
@@ -185,7 +185,7 @@ changed code path.
 
 ### 1. The executable loader's cost was segment staging
 
-The new per-stage profiler reported, for the first launch of Tiger Notes:
+The new per-stage profiler reported, for the first launch of Stoat Notes:
 
 ```text
 loader: load 10973 us (parse 11 space 26 map 1 copy 10866 stack 55 tls 12) 131 frames
@@ -396,7 +396,7 @@ New permanent instruments (no behaviour change when nothing is measured):
 | Frame split | paint (into the back buffer) vs present (to video memory) | `/sys/latency`: `frame_paint_mean_us`, `frame_paint_max_us`, `frame_present_mean_us`, `frame_present_max_us`; `desktop: compose:` line gains `paint max`, `present max` |
 | Paint groups | backdrop, windows, shell chrome | `/sys/latency`: `paint_backdrop_mean_us`, `paint_windows_mean_us`, `paint_chrome_mean_us`, `paint_other_mean_us`; `desktop: paint:` line |
 | Window split | shadow, glass, client content, rim light | `desktop: paint:` line (`windows ... (shadow, glass, content, light)`) |
-| Glass split | blur grid, lensed edge records, body write | `desktop: liquid:` line: `tiger_gfx::liquid::liquid_stages()` |
+| Glass split | blur grid, lensed edge records, body write | `desktop: liquid:` line: `stoat_gfx::liquid::liquid_stages()` |
 
 The paint means divide by **frames that painted**, including frames a
 preemption cut short — those frames still did the work, and `FRAME_COUNT`
@@ -481,7 +481,7 @@ recurring cost in the system after application work itself.
 
 ## What was optimized
 
-### Interior fast path in the glass lens sampler (`crates/tiger-gfx/src/liquid.rs`)
+### Interior fast path in the glass lens sampler (`crates/stoat-gfx/src/liquid.rs`)
 
 The lens band samples the sharp backdrop up to three times per edge pixel
 (once per channel when dispersion is non-zero) through `sample()`, which
@@ -678,7 +678,7 @@ fewer of them.
 ### Gates
 
 On the shipped source: `cargo xtask lint` clean, `cargo test --workspace
---exclude tiger-kernel` 26 suites ok (98 in `tiger-gfx`, including the bit-exact
+--exclude stoat-kernel` 26 suites ok (98 in `stoat-gfx`, including the bit-exact
 test), `cargo xtask ctest --tcg --mem 1024` 63/63, `cargo xtask smoke02 --tcg
 --mem 1024` 150/150, `cargo xtask ux --tcg --mem 1024` 135/135. Evidence is in
 `build/validation/phase16-*.log`.

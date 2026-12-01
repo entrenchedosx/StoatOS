@@ -1,4 +1,4 @@
-//! `cargo xtask elf-inspect --path <file>`: reports what the TigerOS loaders
+//! `cargo xtask elf-inspect --path <file>`: reports what the StoatOS loaders
 //! (the kernel's static ELF loader and the in-process dynamic linker in
 //! userland/libc/src/dlfcn.c) would do with an ELF64 file, and everything they
 //! would refuse. It never executes the file.
@@ -89,7 +89,7 @@ pub fn run(path: &Path) -> Result<()> {
                 if flags & 1 != 0 {
                     problems.push("executable stack requested".into());
                 }
-                // Mirror tiger_elf's bounds: a zero size means "no preference".
+                // Mirror stoat_elf's bounds: a zero size means "no preference".
                 if memsz != 0 && !(16 * 1024..=512 * 1024).contains(&memsz) {
                     problems.push(format!("stack request of {memsz} bytes is outside 16 KiB..512 KiB"));
                 }
@@ -120,7 +120,7 @@ pub fn run(path: &Path) -> Result<()> {
             println!("interpreter: {name}");
             problems.push("PT_INTERP: the kernel never launches an interpreter; the dynamic linker is part of the C library".into());
         }
-        None => println!("interpreter: none (correct for TigerOS)"),
+        None => println!("interpreter: none (correct for StoatOS)"),
     }
     let vaddr_to_off =
         |v: u64| loads.iter().find(|(va, _, _, _, fsz)| v >= *va && v < va + fsz).map(|(va, _, _, off, _)| (off + (v - va)) as usize);
@@ -220,7 +220,7 @@ pub fn run(path: &Path) -> Result<()> {
         }
     }
     if problems.is_empty() {
-        println!("verdict:    loadable by TigerOS");
+        println!("verdict:    loadable by StoatOS");
         Ok(())
     } else {
         println!("verdict:    NOT loadable");

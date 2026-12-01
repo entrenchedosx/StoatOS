@@ -6,7 +6,7 @@
  * and the fact that closing a registered descriptor drops the registration
  * instead of reporting it forever.
  */
-// tiger-stack: 128
+// stoat-stack: 128
 #include <errno.h>
 #include <poll.h>
 #include <signal.h>

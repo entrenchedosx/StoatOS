@@ -1,4 +1,4 @@
-# TigerOS adversarial security and fault resilience
+# StoatOS adversarial security and fault resilience
 
 **Purpose:** the canonical record for hostile-input hardening: attack surfaces,
 enforced privilege boundaries, confirmed findings, fuzzing coverage, stateful
@@ -17,13 +17,13 @@ or gate exercises the real entry path.
 
 | Boundary | Untrusted input | Enforced boundary | Primary evidence |
 | --- | --- | --- | --- |
-| Web content → browser | HTML, CSS, SVG, PNG, HTTP/TLS bodies, scripts | `/bin/tiger-browser.elf` is Ring 3 with no launcher capabilities; page source never executes in the kernel | `cargo xtask browser`, `docs/BROWSER.md` |
+| Web content → browser | HTML, CSS, SVG, PNG, HTTP/TLS bodies, scripts | `/bin/stoat-browser.elf` is Ring 3 with no launcher capabilities; page source never executes in the kernel | `cargo xtask browser`, `docs/BROWSER.md` |
 | Page script → browser | SpiderMonkey stdout (DOM ops, fetch requests, storage) | One helper process per document, kernel `SANDBOX_SPAWN`, line protocol, bounded buffers, browser validates every operation | `cargo xtask browser`, this document |
 | Content process → kernel | Every syscall | Restricted policy: path root, no spawn/exec, no raw network/DNS, no clipboard, no window, frame/thread/tree quotas | `cargo xtask firefox-foundation` (`ff-sandbox`) |
 | Renderer → network | URLs, headers, cookies, responses | Browser owns the sockets; the content process has no ambient network; scheme allowlist (`http`/`https`), `file:` blocked from web origins; deny-by-default CORS with an origin model | `docs/BROWSER.md`, `ff-sandbox`, `cargo xtask browser` |
 | Network → guest | IP/TCP/UDP/DNS/TLS bytes | Bounded parsers; DNS transaction/question validation; TLS certificate verification with no bypass | `cargo xtask dnstest`, `cargo xtask nsstls`, `ff-sandbox` |
 | Userspace → kernel | Pointers, lengths, flags, descriptors, IPC records | Canonical-address, mapped/aliasing and length validation; descriptor ownership; capability checks | `cargo xtask ctest`, `cargo xtask security`, `syscall-test` |
-| File/disk → VFS | Paths, tar, ELF, COWFS/snapshot metadata, `.tapp` | Bounded parsers, checksum validation, path policy, per-root confinement | `tools/hostfuzz`, `cargo xtask ctest` |
+| File/disk → VFS | Paths, tar, ELF, COWFS/snapshot metadata, `.sapp` | Bounded parsers, checksum validation, path policy, per-root confinement | `tools/hostfuzz`, `cargo xtask ctest` |
 | Device → driver | MMIO capability fields, queue pointers, completion entries | Checked `drivers::bounds`, BAR validation, slot bounds; no MMIO outside a claimed BAR | `drivers::bounds::selftest`, `cargo xtask hardware` |
 | Application crash → OS | Faulting Ring 3 threads | Per-process address spaces, NX/W^X, guard stacks, fault containment; kernel faults remain fatal | `cargo xtask gui-fault`, `cargo xtask ctest` |
 
@@ -39,7 +39,7 @@ kernel-enforced grant.
 
 ### Product browser runs in Ring 3
 
-The product desktop launches the installed `/bin/tiger-browser.elf`; the desktop
+The product desktop launches the installed `/bin/stoat-browser.elf`; the desktop
 does not launch the in-kernel compatibility browser. `kernel/src/apps/mod.rs`
 returns an unreachable branch for the product `AppKind::Browser`, and the kernel
 browser module is only compiled for the `legacy-desktop` feature. The browser is
@@ -59,8 +59,8 @@ The helper now starts through `SANDBOX_SPAWN` (ABI 1.13) with these properties:
 
 | Property | Value / effect |
 | --- | --- |
-| Root | `/home/tiger/.tiger-browser` — the helper may read/write only this tree, plus a read-only allowlist of five `/sys` information files and `/dev/urandom`/`/dev/random` (kernel CSPRNG; writes denied) |
-| Driver | `/home/tiger/.tiger-browser/run.js`, rewritten per document; page source only |
+| Root | `/home/stoat/.stoat-browser` — the helper may read/write only this tree, plus a read-only allowlist of five `/sys` information files and `/dev/urandom`/`/dev/random` (kernel CSPRNG; writes denied) |
+| Driver | `/home/stoat/.stoat-browser/run.js`, rewritten per document; page source only |
 | Spawn / exec | denied; the content process cannot create an unsandboxed child or replace its image |
 | Raw network / DNS | denied; the browser owns sockets and returns fetched data over the validated protocol |
 | Clipboard | denied |
@@ -71,12 +71,12 @@ The helper now starts through `SANDBOX_SPAWN` (ABI 1.13) with these properties:
 | Stdio | only the two mapped pipes; inherited file descriptors outside the root are replaced with a console |
 | Integrity | the helper's SHA-256 is checked by the browser before launch; a mismatch refuses execution |
 
-The kernel logs `sandbox: pid=<n> restricted root=/home/tiger/.tiger-browser`
+The kernel logs `sandbox: pid=<n> restricted root=/home/stoat/.stoat-browser`
 and `/sys/sandbox` reports the same policy. `ff-sandbox` proves the kernel side
 behaviorally (outside reads, `..`, `/sys/kmsg`, kill/exec/spawn, raw sockets,
 DNS, clipboard, window, shared memory and AF_UNIX names, fork inheritance, tree
 and thread limits). The browser gate additionally runs a page script that calls
-the real SpiderMonkey `snarf()` primitive on `/bin/tiger-browser.elf`; the read
+the real SpiderMonkey `snarf()` primitive on `/bin/stoat-browser.elf`; the read
 is refused, proving the helper is confined on its actual launch path.
 
 ### Message-boundary validation
@@ -155,7 +155,7 @@ unaffected; B's `Origin` echo is `http://10.0.2.2:8081` even though the page tri
 to set `Origin: http://evil.example`; `Access-Control-Expose-Headers` exposes the
 named header and hides the other; a credentialed request round-trips its cookie
 while a denied response's `Set-Cookie` never reaches the jar; the granted
-preflight reaches B as `OPTIONS … acrm=POST acrh=x-tiger` and is followed by the
+preflight reaches B as `OPTIONS … acrm=POST acrh=x-stoat` and is followed by the
 real POST, while a denied preflight never sends its POST. Navigating to B shows
 A's local and session storage as `null`; navigating back shows A's values intact
 and B's storage absent. The unchanged bad-certificate check still reports
@@ -199,7 +199,7 @@ Every pixel-read command (`row`/`getImageData`, `pngsize`+`pngchunk`/
 refusal when the canvas is tainted. The content process turns that into a
 `SecurityError` and throws before any pixel byte is filled in or any base64
 string is built, so there is no script-visible check to skip and no branch that
-returns tainted bytes. TigerBrowser exposes no `toBlob`; both implemented read paths are
+returns tainted bytes. StoatBrowser exposes no `toBlob`; both implemented read paths are
 gated. The existing fetch response policy, content-root confinement,
 `/dev/urandom` allowlist, sandbox markers, TLS verification and origin-keyed
 storage are unchanged.
@@ -233,13 +233,13 @@ image request carried no `Origin` while the CORS request carried
 
 | ID | Severity | Component | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| TIG-ADV-001 | HIGH | Page JS helper launched with unrestricted `SPAWNV` | **FIXED** | Content process now uses `SANDBOX_SPAWN`; browser gate asserts the kernel log, sandbox root and a denied `snarf()` of `/bin/tiger-browser.elf`; `ff-sandbox` covers the policy |
+| TIG-ADV-001 | HIGH | Page JS helper launched with unrestricted `SPAWNV` | **FIXED** | Content process now uses `SANDBOX_SPAWN`; browser gate asserts the kernel log, sandbox root and a denied `snarf()` of `/bin/stoat-browser.elf`; `ff-sandbox` covers the policy |
 | TIG-ADV-002 | MEDIUM | `MAY_USE_WINDOW` reported but never checked | **FIXED** | `Policy::restricted` clear by default; syscall 16 returns `EACCES`; `ff-sandbox` checks both the flag and the real create call |
 | TIG-ADV-003 | HIGH | SVG `parse_path` infinite loop on `Z` followed by a non-command byte | **FIXED** | A single attribute (`M0 0 Z.`) hung the browser UI thread; progress guard + 256 KiB data/100k point caps; unit test `close_path_followed_by_non_command_terminates`; corpus `tools/hostfuzz/corpus/svg-close-hang.html` |
 | TIG-ADV-004 | MEDIUM | Unbounded JS protocol line/buffer accumulation | **FIXED** | 512 KiB line / 2 MiB buffer caps kill the content process; 20,000-line hostile parser test; `MAX_DRIVER_BYTES`, node and fetch caps |
 | TIG-ADV-005 | HIGH | No CORS / origin isolation for scripted fetch/XHR | **FIXED** | `origin::Origin` (scheme/host/port, default-port and case normalization, opaque local origins) is installed per document; `cors::allow_response`/`preflight_allows` deny by default and grant only an exact `Access-Control-Allow-Origin` (or `*` without credentials); credentials, `Set-Cookie` and exposed headers are gated; method/header protocol validation added; storage and `sessionStorage` keyed by origin. Unit tests: `origin::tests`, `cors::tests`, `a_script_cannot_forge_framing_or_origin_headers`. Browser gate: two-origin suite (denied body absent, granted read, same-origin read, preflight, storage isolation, bad cert) |
 | TIG-ADV-006 | MEDIUM (open) | Content root has no disk quota; helper binary is inside the writable root | **OPEN** | Frame/thread quotas are enforced; disk quota is not implemented. Integrity check prevents executing a modified helper |
-| TIG-ADV-007 | LOW | Legacy in-kernel browser still contains the parser code | **CONTAINED** | Compiled only with `legacy-desktop`; product images launch `/bin/tiger-browser.elf`. Any future product use must revisit this |
+| TIG-ADV-007 | LOW | Legacy in-kernel browser still contains the parser code | **CONTAINED** | Compiled only with `legacy-desktop`; product images launch `/bin/stoat-browser.elf`. Any future product use must revisit this |
 | TIG-ADV-008 | HIGH (fixed) | No ASLR/KASLR, stack canaries or RELRO | **FIXED** | The kernel is an ET_DYN with only `R_X86_64_RELATIVE` relocations and boots under Limine KASLR; every process randomizes stack, mmap, TLS and thread-stack windows independently; static C/C++/SDK builds use strong canaries plus full RELRO, and Rust images carry full RELRO, enforced by the kernel after relocations and observed by `ff-mitigations`. Evidence: foundation 30/30 with `mitigation-kaslr/aslr/canary/relro`; browser and adversarial gates green (see §11) |
 | TIG-ADV-009 | MEDIUM (open) | Kernel allocation exhaustion remains fatal | **OPEN** | The sandbox frame quota protects against a content-process OOM; a global kernel-heap exhaustion still reaches the fatal handler |
 | TIG-ADV-010 | INFO | Panic-site inventory was previously over-broad | **FIXED IN PRIOR PASS** | 331 sites: 0 reachable panic macros, 208 justified invariants, 116 self-test-only, 7 legacy exclusions; see `ARCHITECTURE_HARDENING.md` |
@@ -269,7 +269,7 @@ passes), but a plain `cargo run` cannot link libFuzzer's entry point on MSVC
 | JS bridge protocol | `hostfuzz` + `fuzz/js_protocol` | arbitrary bytes, unknown ops, over-long fields, malformed hex, oversized fetch/canvas tails | 20,000 hostile lines in `js::tests`; host fuzz target |
 | URL / HTTP | `hostfuzz` | control characters, authority/port edges, chunked/`Content-Length` contradictions, overlong values | same run |
 | DNS | `hostfuzz` | truncated names, compression loops, wrong question/id, malformed records | same run; production codec |
-| ELF / tar / `.tapp` / icon | `hostfuzz` + `fuzz/binary` | truncated headers, overflowed offsets, duplicate paths, decompression bounds | same run |
+| ELF / tar / `.sapp` / icon | `hostfuzz` + `fuzz/binary` | truncated headers, overflowed offsets, duplicate paths, decompression bounds | same run |
 | COWFS / snapshot | `hostfuzz` | checksum-valid random metadata, corrupted blocks, traversal paths | same run |
 | Devices (NVMe/xHCI) | `drivers::bounds` host tests + boot selftest | hostile doorbell stride, capability windows, slot bounds | host tests 3/3; every hardware variant asserts `driver MMIO bounds: PASS` |
 
@@ -309,7 +309,7 @@ should be run under an external timeout; `cargo xtask adversarial` does that.
 | Control | State | Evidence / limit |
 | --- | --- | --- |
 | NX / W^X kernel and user mappings | ENFORCED | Boot section-permission self-test; `vmtest`/crash probes |
-| SMEP / SMAP | ENFORCED (CPUID-gated) | Boot assertion, `TIGEROS_QEMU_CPU=max` guest runs; no deliberate #PF negative control |
+| SMEP / SMAP | ENFORCED (CPUID-gated) | Boot assertion, `STOATOS_QEMU_CPU=max` guest runs; no deliberate #PF negative control |
 | Guard pages / stack overflow containment | ENFORCED | Guard-page self-test and fault run; kernel worker stack lacks a guard (documented) |
 | User pointer / descriptor validation | ENFORCED | `syscall-test`, `badptr`, `fdtest`, host tests |
 | Secure randomness | PARTIAL | Kernel CSPRNG; TCG default has no RDRAND, so boot entropy is timing-derived; TLS refuses weak policy |
@@ -336,7 +336,7 @@ Existing evidence, not re-run in this pass unless stated:
 
 ## 8. Validation record (29 November 2026)
 
-* `cargo check -p tiger-rt -p tiger-client-apps` and `cargo check -p tiger-kernel --features nvme-test,usb-input-test`: pass.
+* `cargo check -p stoat-rt -p stoat-client-apps` and `cargo check -p stoat-kernel --features nvme-test,usb-input-test`: pass.
 * `cargo xtask build`: pass; `cargo xtask users`: pass.
 * `hostfuzz --rounds 20000`: 99,969 cases in 13.7 s, no panic; the SVG close-path hang was found before the fix and no longer reproduces.
 * `cargo check --manifest-path fuzz/Cargo.toml`: pass. A libFuzzer run is blocked because this host has no `cargo-fuzz`/nightly and the MSVC link has no entry point; the targets are not claimed as executed.
@@ -375,7 +375,7 @@ Existing evidence, not re-run in this pass unless stated:
   sandbox/IPC/stress suite all completed with no new failure. The browser
   sandbox, restricted filesystem and OOM/quota behaviour were not changed by
   this fix.
-* `cargo test -p tiger-client-apps --lib apps::browser`: 123 passed, 0 failed
+* `cargo test -p stoat-client-apps --lib apps::browser`: 123 passed, 0 failed
   (`build/test-taint-final2.log`). The new regressions are
   `image::tests::a_bitmap_is_only_readable_when_its_response_allows_the_document`
   (same-origin, cross-origin without a grant, cross-origin with a grant,
@@ -418,7 +418,7 @@ Prioritised, in order:
    Stable Rust emits no stack canary, so Rust userspace relies on memory safety
    and bounds checks. PIE/dynamic C executables, shared objects and the static
    interpreter keep RELRO with their loader: the kernel only protects images it
-   relocates itself, and the in-process Tiger loader does not yet apply a RELRO
+   relocates itself, and the in-process Stoat loader does not yet apply a RELRO
    policy (enabling `-z relro` on those lld links produced non-page-aligned LOAD
    segments, so it was deliberately not forced). The kernel links with readable `.rela.dyn`/`.dynamic` data and
    is not RELRO-protected after Limine applies relocations. These are recorded
@@ -461,7 +461,7 @@ command body that does not advance the parser breaks the loop; path data over
 256 KiB is refused before allocation.
 
 ```
-cargo test -p tiger-client-apps --lib close_path_followed_by_non_command_terminates
+cargo test -p stoat-client-apps --lib close_path_followed_by_non_command_terminates
 cargo run --release --manifest-path tools/hostfuzz/Cargo.toml -- --replay tools/hostfuzz/corpus/svg-close-hang.html
 ```
 
@@ -471,13 +471,13 @@ A page script calls the real shell primitive:
 
 ```js
 console.log("sandbox-file-api=" + typeof snarf);
-try { snarf("/bin/tiger-browser.elf"); console.log("sandbox-file-escape"); }
+try { snarf("/bin/stoat-browser.elf"); console.log("sandbox-file-escape"); }
 catch (e) { console.log("sandbox-file-denied"); }
 ```
 
 The browser gate requires `sandbox-file-api=function`, `sandbox-file-denied`, no
-`sandbox-file-escape`, the browser's `js sandbox root=/home/tiger/.tiger-browser`
-marker and the kernel's `restricted root=/home/tiger/.tiger-browser` log. The
+`sandbox-file-escape`, the browser's `js sandbox root=/home/stoat/.stoat-browser`
+marker and the kernel's `restricted root=/home/stoat/.stoat-browser` log. The
 `ff-sandbox` child separately verifies the window syscall returns `EACCES` and
 `SANDBOX_INFO` does not advertise `MAY_USE_WINDOW`.
 
@@ -560,14 +560,14 @@ What is enforced and where:
 * **Stack canaries.** `xtask/src/cbuild.rs` compiles every C/C++/SDK
   translation unit with `-fstack-protector-strong` and
   `-mstack-protector-guard=global`. `userland/libc/src/compat.c` seeds the
-  global guard from `getrandom` in `__tiger_init_stack_guard`, called from
-  `__tiger_start` before dynamic linking and constructors; both the initializer
+  global guard from `getrandom` in `__stoat_init_stack_guard`, called from
+  `__stoat_start` before dynamic linking and constructors; both the initializer
   and `__stack_chk_fail` are `no_stack_protector`, and initialization is
   one-shot so re-seeding cannot invalidate a saved frame. A smash aborts only
   the offending process (`SIGABRT`/134) and the kernel stays up.
 * **RELRO.** Static/C links use `-z relro -z now`; `userland/linker.ld` and
   `userspace/linker.ld` page-align `.data.rel.ro` and `.got` so a protected
-  range cannot take neighbouring writable data. `tiger-elf` parses
+  range cannot take neighbouring writable data. `stoat-elf` parses
   `PT_GNU_RELRO`, requires it to lie inside a writable `PT_LOAD`, rounds it to
   pages, and rejects overflow/duplicate/out-of-range requests. After applying
   static-PIE relocations, `process::load_image` calls
@@ -581,7 +581,7 @@ Reproduction:
 
 ```
 cargo xtask firefox-foundation --tcg --mem 1024
-cargo test -p tiger-elf relro_is_bounded_to_a_writable_load
+cargo test -p stoat-elf relro_is_bounded_to_a_writable_load
 # Negative control: remove -fstack-protector-strong from xtask/src/cbuild.rs
 # COMMON_FLAGS and the canary child exits 0; remove -z relro/-z now and the
 # relro child's write succeeds. Both make the corresponding mitigation check
@@ -593,5 +593,5 @@ exit 0) and `build/adv008-adversarial-final2.log` (host tests, 99,969 fuzz
 cases with no panic, foundation 30/30, exit 0). The adversarial log contains all
 four mitigation checks as `[PASS]`, the real `*** stack smashing detected ***`
 line, and no secret or guest file content.
-Unit evidence: `cargo test -p tiger-elf` 19/19 including the RELRO bounds test;
+Unit evidence: `cargo test -p stoat-elf` 19/19 including the RELRO bounds test;
 `kernel/src/memory/selftest.rs` runs the layout boundary test on every boot.

@@ -1,8 +1,8 @@
 # POSIX and C compatibility table
 
-Source compatibility and binary compatibility are different goals. TigerOS 0.7 targets
+Source compatibility and binary compatibility are different goals. StoatOS 0.7 targets
 **source** compatibility for portable C programs that use a modest subset of C11 and POSIX:
-they are recompiled against `userland/libc` and run as native TigerOS processes. **Linux binary
+they are recompiled against `userland/libc` and run as native StoatOS processes. **Linux binary
 compatibility is not a goal of this release and does not exist**: a Linux executable uses other
 system call numbers and conventions, a dynamic loader and glibc, and cannot run unchanged.
 A working native C program says nothing about Linux binaries.
@@ -51,10 +51,10 @@ Statuses: **WORKING** (implemented and exercised by a test that ran in the guest
 | `waitpid(-1)`, `wait`, `WNOHANG` | WORKING | `WAIT4` (ABI 1.13) matches any child; `WNOHANG` returns 0; `ff-ipc` reaps a signalled child with `waitpid(-1, WNOHANG)`. `wait()` is `waitpid(-1, status, 0)` |
 | process groups, sessions, `WUNTRACED`/`WCONTINUED`, job control | NOT IMPLEMENTED | no `setpgid`, no stopped state |
 | `fork` | WORKING | COW child of a single-threaded leader; parent and child return distinct values, private memory is isolated, descriptor offsets are shared, and the child's status is reaped by `waitpid`. No fork from a multithreaded process (`EAGAIN`). `forktest`; the standard `fork`+`execve`+`waitpid` sequence is `exectest` and `orphantest` |
-| `execve`, `execv`, `execl`, `execle` | WORKING | ABI 1.10: the image is replaced in place, keeping PID, descriptors (minus `FD_CLOEXEC`), working directory, signal mask and window; argv, environment and an optional working directory come from a `tiger_spawn_spec`. An empty argv is accepted (`argc = 0`); an optional descriptor map is refused with `EINVAL`; `EAGAIN` for a process with more than one live thread. Transactional: a failed call returns the right errno and leaves the old image, memory and descriptors intact. `exectest` covers pipe/eventfd/timerfd/socket inheritance, CLOEXEC, malformed ELF images, raw `EFAULT`/`EINVAL`/`E2BIG`, and repeated exec reclamation |
-| `execvp`, `execvpe`, `execlp` | WORKING | POSIX `PATH` search for a name without `/` (default `/bin:/home/tiger/bin`), with `ENOEXEC`/`EACCES`/`ENOENT` precedence; `execvpe` uses the supplied environment. No shebang interpreter and no `fexecve` |
+| `execve`, `execv`, `execl`, `execle` | WORKING | ABI 1.10: the image is replaced in place, keeping PID, descriptors (minus `FD_CLOEXEC`), working directory, signal mask and window; argv, environment and an optional working directory come from a `stoat_spawn_spec`. An empty argv is accepted (`argc = 0`); an optional descriptor map is refused with `EINVAL`; `EAGAIN` for a process with more than one live thread. Transactional: a failed call returns the right errno and leaves the old image, memory and descriptors intact. `exectest` covers pipe/eventfd/timerfd/socket inheritance, CLOEXEC, malformed ELF images, raw `EFAULT`/`EINVAL`/`E2BIG`, and repeated exec reclamation |
+| `execvp`, `execvpe`, `execlp` | WORKING | POSIX `PATH` search for a name without `/` (default `/bin:/home/stoat/bin`), with `ENOEXEC`/`EACCES`/`ENOENT` precedence; `execvpe` uses the supplied environment. No shebang interpreter and no `fexecve` |
 | `system`, `popen` | NOT IMPLEMENTED | return `ENOSYS`; there is no shell binary. Use `fork` + `execve` + `waitpid`, or the native `execrun` launcher |
-| `posix_spawn` (+ `adddup2`, `addclose` file actions) | WORKING | runner exercises `tiger_spawnv`, which it wraps; `posix_spawn` itself is PARTIAL (not called in a guest test) |
+| `posix_spawn` (+ `adddup2`, `addclose` file actions) | WORKING | runner exercises `stoat_spawnv`, which it wraps; `posix_spawn` itself is PARTIAL (not called in a guest test) |
 | `getpid`, `sleep`, `usleep`, `isatty`, `sysconf` | WORKING | `sysconf` knows only a few names; there is no `getppid`, `getuid` or similar (no users) |
 | `select` | WORKING | implemented over `poll` in `src/select.c`: read/write/except readiness, a descriptor count, `nfds`/`timeval` validation, `EINTR`, a bare timeout that behaves as a sleep, `POLLHUP`/`POLLERR` marked in every set that watched the descriptor and `EBADF` for a descriptor that names no open file. Guest test `selecttest`. Limits: no `pselect`; epoll and shared-memory descriptors are not selectable (the kernel reports `POLLNVAL` for them, as `poll` does); the two 1024-entry arrays are on the caller's stack (~12 KiB) |
 | `pselect`, `alarm` | NOT IMPLEMENTED | no signal-mask-aware wait and no timer signal to deliver |
@@ -82,7 +82,7 @@ Statuses: **WORKING** (implemented and exercised by a test that ran in the guest
 
 | Capability | Status | Notes |
 | --- | --- | --- |
-| Launch a program by path with arguments, wait, report the exit status | WORKING | Tiger Terminal (`terminal: ran N program(s): exit status ...` in the smoke02 scenario) |
+| Launch a program by path with arguments, wait, report the exit status | WORKING | Stoat Terminal (`terminal: ran N program(s): exit status ...` in the smoke02 scenario) |
 | Working directory per process, inherited by children | WORKING | `fileio`, `args` |
 | `|`, `<`, `>`, `>>` in the Terminal | WORKING | pipelines of external programs, plus a builtin as the first stage; no `&&`, `;`, `$VAR`, globbing, job control or scripting |
 | `fork`, COW process creation, `execve`, `waitpid` of the child | WORKING | `forktest`, `exectest`, `orphantest`; single-threaded fork/exec only, no job control or shell language |

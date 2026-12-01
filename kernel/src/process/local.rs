@@ -1,6 +1,6 @@
 //! Bounded local (AF_UNIX) stream endpoints.
 //!
-//! Local sockets use the same `tiger_fd::Object::Socket` description as network
+//! Local sockets use the same `stoat_fd::Object::Socket` description as network
 //! sockets; their ids set [`LOCAL_FLAG`] so the socket-call layer can route them
 //! without a second descriptor type. Every endpoint owns one bounded receive
 //! buffer; a send writes into the peer's buffer. Closing or shutting down an
@@ -17,8 +17,8 @@ use crate::sync::SpinLock;
 use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
-use tiger_fd::DescId;
-use tiger_protocol::abi::{errno::*, net::AF_UNIX};
+use stoat_fd::DescId;
+use stoat_protocol::abi::{errno::*, net::AF_UNIX};
 
 pub const LOCAL_FLAG: u32 = 0x8000_0000;
 const MAX_ENDPOINTS: usize = 64;
@@ -579,13 +579,13 @@ pub fn selftest() {
     // A listener is readable only while a connection is queued, and a second
     // connect fails instead of orphaning the first server end.
     let listener = socket(u64::from(AF_UNIX), 1, 0).expect("listener");
-    bind(listener, String::from("/tmp/tiger-selftest.sock")).expect("bind");
-    assert_eq!(bind(listener, String::from("/tmp/tiger-selftest.sock")), Err(EADDRINUSE));
+    bind(listener, String::from("/tmp/stoat-selftest.sock")).expect("bind");
+    assert_eq!(bind(listener, String::from("/tmp/stoat-selftest.sock")), Err(EADDRINUSE));
     listen(listener, 4).expect("listen");
     assert_eq!(ready(listener, 0x001), Ok(0), "an idle listener is not readable");
     let client = socket(u64::from(AF_UNIX), 1, 0).expect("client");
-    connect(client, String::from("/tmp/tiger-selftest.sock")).expect("connect");
-    assert_eq!(connect(client, String::from("/tmp/tiger-selftest.sock")), Err(EISCONN));
+    connect(client, String::from("/tmp/stoat-selftest.sock")).expect("connect");
+    assert_eq!(connect(client, String::from("/tmp/stoat-selftest.sock")), Err(EISCONN));
     assert_eq!(ready(listener, 0x001), Ok(0x001), "a queued connection must poll readable");
     let server = accept(listener).expect("accept").expect("a connection is queued");
     assert_eq!(ready(listener, 0x001), Ok(0), "accept drains the queue");
@@ -601,10 +601,10 @@ pub fn selftest() {
     // Closing a listener *before* accept closes the queued connection, which
     // wakes the connecting client with EOF instead of leaving it blocked.
     let listener = socket(u64::from(AF_UNIX), 1, 0).expect("listener");
-    bind(listener, String::from("/tmp/tiger-pending.sock")).expect("bind");
+    bind(listener, String::from("/tmp/stoat-pending.sock")).expect("bind");
     listen(listener, 4).expect("listen");
     let client = socket(u64::from(AF_UNIX), 1, 0).expect("client");
-    connect(client, String::from("/tmp/tiger-pending.sock")).expect("connect");
+    connect(client, String::from("/tmp/stoat-pending.sock")).expect("connect");
     close(listener);
     assert_eq!(recv(client, &mut out).map(|(count, _)| count), Ok(0), "closing the listener must close the pending connection");
     close(client);

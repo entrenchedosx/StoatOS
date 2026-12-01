@@ -1,7 +1,7 @@
 /* Square root entry points for compilers without a sqrt builtin.
  *
  * Clang and GCC inline `__builtin_sqrt` (math.h exposes the inline wrappers),
- * so the TigerOS runtime never needed linker symbols for these functions. A
+ * so the StoatOS runtime never needed linker symbols for these functions. A
  * compiler without the builtin (TinyCC) calls them instead, and the same is
  * true for code built with -fno-builtin. The instruction is part of the SSE2
  * baseline this ABI requires; negative inputs produce the IEEE NaN and raise

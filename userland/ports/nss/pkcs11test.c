@@ -1,4 +1,4 @@
-// Native Mozilla softoken PKCS#11 in TigerOS userspace.
+// Native Mozilla softoken PKCS#11 in StoatOS userspace.
 //
 // This calls NSS's real NSC_* entry points from lib/softoken. The module,
 // sessions, mechanism dispatch, RSA verification and key objects are Mozilla's
@@ -156,7 +156,7 @@ static void test_random(void)
     // Note: softoken 3.28.6's C_GenerateRandom is session-independent and does
     // not validate the session handle. It also dereferences a NULL output
     // buffer rather than returning CKR_ARGUMENTS_BAD. Neither is exercised as
-    // a TigerOS success: invalid-mechanism and invalid-slot errors are covered
+    // a StoatOS success: invalid-mechanism and invalid-slot errors are covered
     // below, where NSS does implement the PKCS#11 contract.
 }
 
@@ -223,7 +223,7 @@ static void test_signature(void)
     CK_RV rv = api->C_CreateObject(session, attributes, sizeof attributes / sizeof attributes[0], &key);
     check("create-rsa-public-key-object", rv == CKR_OK && key != CK_INVALID_HANDLE, "");
 
-    static const char message[] = "TigerOS NSS RSA vector";
+    static const char message[] = "StoatOS NSS RSA vector";
     char detail[64];
     CK_MECHANISM mechanism = { CKM_SHA256_RSA_PKCS, NULL, 0 };
     rv = api->C_VerifyInit(session, &mechanism, key);
@@ -280,7 +280,7 @@ static void test_errors_and_cleanup(void)
 
 int main(void)
 {
-    printf("pkcs11test: NSS 3.28.6 softoken PKCS#11 in TigerOS userspace\n");
+    printf("pkcs11test: NSS 3.28.6 softoken PKCS#11 in StoatOS userspace\n");
     CK_RV rv = NSC_GetFunctionList(&api);
     check("get-function-list", rv == CKR_OK && api != NULL, "");
     if (rv != CKR_OK || api == NULL) {

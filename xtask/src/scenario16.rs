@@ -134,7 +134,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
 
     // 4. More windows: overlapping, one active.
     for (command, name, shot) in [
-        ("open notes /home/tiger/scratch.txt", "Notes", "l06-notes"),
+        ("open notes /home/stoat/scratch.txt", "Notes", "l06-notes"),
         ("open settings", "Settings", "l07-settings"),
         ("open about", "System Information", "l08-about"),
     ] {

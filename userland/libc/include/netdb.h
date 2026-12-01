@@ -1,7 +1,7 @@
 #ifndef _NETDB_H
 #define _NETDB_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 __BEGIN_DECLS
 
 #include <netinet/in.h>
@@ -16,7 +16,7 @@ struct hostent {
 };
 #define h_addr h_addr_list[0]
 
-/* TigerOS has one resolver: an A-record lookup over the interface's DNS
+/* StoatOS has one resolver: an A-record lookup over the interface's DNS
  * server. The result is static storage, so this is not thread-safe (allowed by
  * POSIX for gethostbyname). A PTR (reverse) lookup is not implemented: there
  * is no reverse resolver, so gethostbyaddr reports HOST_NOT_FOUND instead of

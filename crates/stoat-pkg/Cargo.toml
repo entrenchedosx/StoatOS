@@ -1,0 +1,17 @@
+[package]
+name = "stoat-pkg"
+description = "StoatOS application packages (.sapp): format, validation and the transactional installer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+stoat-elf = { path = "../stoat-elf" }
+stoat-vfs = { path = "../stoat-vfs" }
+sha2 = { version = "0.10", default-features = false }
+p256 = { version = "0.14", default-features = false, features = ["alloc", "ecdsa", "sha256"] }
+
+[lints]
+workspace = true

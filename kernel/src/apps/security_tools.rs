@@ -1,15 +1,15 @@
-//! Tiger Security Tools: the installed security collection, read from the real
+//! Stoat Security Tools: the installed security collection, read from the real
 //! package registry.
 //!
 //! There are no demonstration rows here. Each entry is a package this system
-//! knows how to use; the window asks TigerPKG what is actually installed, shows
+//! knows how to use; the window asks StoatPKG what is actually installed, shows
 //! the version it found, and launches the installed executable through the same
 //! fork+exec path the Terminal's `launch` command uses. A tool that is not
 //! installed is shown as unavailable with the package to install, and a tool
 //! whose installation is incomplete is reported as such instead of being
 //! offered.
 //!
-//! The window is kernel-hosted, like Tiger Installer, because reading the
+//! The window is kernel-hosted, like Stoat Installer, because reading the
 //! installed-application registry and starting a registered executable are
 //! trusted desktop actions. It grants no new privilege to any Ring 3 process,
 //! and the tools it starts run unprivileged in Ring 3.
@@ -18,17 +18,17 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use tiger_gfx::canvas::Canvas;
-use tiger_gfx::font::Align;
-use tiger_gfx::geom::{Point, Rect, Size};
-use tiger_input::{Button, Key, PointerKind};
+use stoat_gfx::canvas::Canvas;
+use stoat_gfx::font::Align;
+use stoat_gfx::geom::{Point, Rect, Size};
+use stoat_input::{Button, Key, PointerKind};
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
 use crate::ui::theme::{Fonts, palette};
 use crate::ui::widgets::{self, ButtonKind, Interaction};
 
 /// The tools this build of the operating system knows how to present. An entry
-/// is not a claim that the tool is installed: that comes from TigerPKG.
+/// is not a claim that the tool is installed: that comes from StoatPKG.
 struct Known {
     id: &'static str,
     name: &'static str,
@@ -95,7 +95,7 @@ impl SecurityTools {
     /// Reads the installed-application registry. This is the only source of the
     /// installed state shown in the window.
     fn refresh(&mut self) {
-        let (apps, broken) = crate::fs::with(|fs| tiger_pkg::list(fs));
+        let (apps, broken) = crate::fs::with(|fs| stoat_pkg::list(fs));
         self.broken = broken;
         self.rows = KNOWN
             .iter()
@@ -128,14 +128,14 @@ impl SecurityTools {
             return;
         }
         let id = entry.id;
-        let Some(app) = crate::fs::with(|fs| tiger_pkg::load(fs, id)) else {
+        let Some(app) = crate::fs::with(|fs| stoat_pkg::load(fs, id)) else {
             self.notice = Some((String::from("This tool didn't finish installing"), String::from(id)));
             self.refresh();
             return;
         };
         let path = app.exec_path();
         let argv = alloc::vec![path.clone().into_bytes()];
-        match crate::process::spawn_argv(&path, argv, Vec::new(), "/home/tiger") {
+        match crate::process::spawn_argv(&path, argv, Vec::new(), "/home/stoat") {
             Ok(pid) => {
                 crate::log::info!("security-tools", "launched {} as PID {pid}", entry.id);
                 self.notice = Some((format!("{} started", app.manifest.name), format!("{path} - PID {pid}")));
@@ -243,63 +243,63 @@ impl App for SecurityTools {
     fn paint(&mut self, canvas: &mut Canvas, ctx: &PaintCtx) {
         let size = canvas.size();
         self.size = size;
-        canvas.clear(palette::SURFACE);
-        canvas.fill_rect(Rect::new(0, 0, size.w, 56), palette::SURFACE_RAISED);
-        canvas.hline(0, 56, size.w, palette::BORDER);
-        canvas.draw_text(Fonts::HEADING, Point::new(18, 14), "Security Tools", palette::TEXT);
+        canvas.clear(palette::surface());
+        canvas.fill_rect(Rect::new(0, 0, size.w, 56), palette::surface_raised());
+        canvas.hline(0, 56, size.w, palette::border());
+        canvas.draw_text(Fonts::HEADING, Point::new(18, 14), "Security Tools", palette::text());
         let installed = self.rows.iter().filter(|row| row.installed).count();
         canvas.draw_text(
             Fonts::SMALL,
             Point::new(18, 38),
             &format!("{installed} of {} tools installed", self.rows.len()),
-            palette::TEXT_DIM,
+            palette::text_dim(),
         );
 
         for (index, row) in self.rows.iter().enumerate() {
             let entry = &KNOWN[row.known];
             let rect = self.row_rect(index);
             let selected = index == self.selected;
-            canvas.fill_rounded_rect(rect, 8, if selected { ctx.theme.accent_lo } else { palette::SURFACE_RAISED });
+            canvas.fill_rounded_rect(rect, 8, if selected { ctx.theme.accent_lo } else { palette::surface_raised() });
             if selected {
                 canvas.stroke_rounded_rect(rect, 8, 1, ctx.theme.accent);
             }
-            canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(rect.x + 12, rect.y + 6), entry.name, palette::TEXT);
+            canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(rect.x + 12, rect.y + 6), entry.name, palette::text());
             let status = if row.installed { format!("version {}", row.version) } else { String::from("Not installed") };
             canvas.draw_text(
                 Fonts::SMALL,
                 Point::new(rect.x + 12, rect.y + 26),
                 &format!("{} · {status}", entry.category),
-                if row.installed { palette::TEXT_DIM } else { palette::TEXT_FAINT },
+                if row.installed { palette::text_dim() } else { palette::text_faint() },
             );
         }
 
         // Detail panel.
         let panel = Rect::new(332, 74, size.w - 348, size.h - 146);
-        canvas.fill_rounded_rect(panel, 10, palette::SURFACE_RAISED);
+        canvas.fill_rounded_rect(panel, 10, palette::surface_raised());
         if let Some(row) = self.selected_row() {
             let entry = &KNOWN[row.known];
             let mut y = panel.y + 14;
-            canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(panel.x + 14, y), entry.name, palette::TEXT);
+            canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(panel.x + 14, y), entry.name, palette::text());
             y += 26;
-            canvas.draw_text(Fonts::SMALL, Point::new(panel.x + 14, y), entry.category, palette::TEXT_DIM);
+            canvas.draw_text(Fonts::SMALL, Point::new(panel.x + 14, y), entry.category, palette::text_dim());
             y += 24;
             for line in wrap(entry.description, (panel.w - 28) as usize) {
-                canvas.draw_text(Fonts::SMALL, Point::new(panel.x + 14, y), &line, palette::TEXT);
+                canvas.draw_text(Fonts::SMALL, Point::new(panel.x + 14, y), &line, palette::text());
                 y += 18;
             }
             y += 10;
-            canvas.draw_text(Fonts::SMALL, Point::new(panel.x + 14, y), "Usage", palette::TEXT_DIM);
+            canvas.draw_text(Fonts::SMALL, Point::new(panel.x + 14, y), "Usage", palette::text_dim());
             y += 20;
-            canvas.draw_text(Fonts::MONO_SMALL, Point::new(panel.x + 14, y), entry.usage, palette::TEXT);
+            canvas.draw_text(Fonts::MONO_SMALL, Point::new(panel.x + 14, y), entry.usage, palette::text());
             y += 26;
             if row.installed {
-                canvas.draw_text(Fonts::SMALL, Point::new(panel.x + 14, y), &format!("Publisher: {}", row.publisher), palette::TEXT_DIM);
+                canvas.draw_text(Fonts::SMALL, Point::new(panel.x + 14, y), &format!("Publisher: {}", row.publisher), palette::text_dim());
             } else {
                 canvas.draw_text(
                     Fonts::SMALL,
                     Point::new(panel.x + 14, y),
                     "Not installed. Install its package from Apps.",
-                    palette::TEXT_FAINT,
+                    palette::text_faint(),
                 );
             }
         }
@@ -308,8 +308,8 @@ impl App for SecurityTools {
             canvas.draw_text(
                 Fonts::SMALL,
                 Point::new(16, size.h - 86),
-                &format!("{} didn't finish installing. Remove and reinstall.", tiger_util::human::count(self.broken.len(), "tool")),
-                palette::DANGER,
+                &format!("{} didn't finish installing. Remove and reinstall.", stoat_util::human::count(self.broken.len(), "tool")),
+                palette::danger(),
             );
         }
 
@@ -318,9 +318,9 @@ impl App for SecurityTools {
         if can_launch {
             widgets::button(canvas, self.launch_rect(), "Open", ButtonKind::Primary, Interaction::new(self.hover_launch, false), ctx.theme);
         } else {
-            canvas.fill_rounded_rect(self.launch_rect(), 8, palette::SURFACE_RAISED);
-            canvas.stroke_rounded_rect(self.launch_rect(), 8, 1, palette::BORDER);
-            canvas.draw_text_in(Fonts::BODY, self.launch_rect(), Align::Center, "Open", palette::TEXT_FAINT);
+            canvas.fill_rounded_rect(self.launch_rect(), 8, palette::surface_raised());
+            canvas.stroke_rounded_rect(self.launch_rect(), 8, 1, palette::border());
+            canvas.draw_text_in(Fonts::BODY, self.launch_rect(), Align::Center, "Open", palette::text_faint());
         }
     }
 }

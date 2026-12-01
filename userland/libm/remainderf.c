@@ -1,4 +1,4 @@
-#include "features.h" /* TigerOS: weak_alias */
+#include "features.h" /* StoatOS: weak_alias */
 #include <math.h>
 
 float remainderf(float x, float y)

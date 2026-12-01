@@ -1,4 +1,4 @@
-//! Host-side acceptance for the first-class `x86_64-unknown-tigeros` toolchain.
+//! Host-side acceptance for the first-class `x86_64-unknown-stoatos` toolchain.
 //!
 //! These checks do not boot QEMU. They prove that the patched clang recognises
 //! the OS, emits the right ELF/unwind objects, and that the Rust and Mozilla
@@ -71,7 +71,7 @@ fn run_tool(program: &Path, args: &[&str], stdin: Option<&str>) -> Result<(bool,
 fn candidate_clang() -> Option<PathBuf> {
     let root = util::repo_root();
     let mut candidates = Vec::new();
-    if let Ok(value) = std::env::var("TIGEROS_CLANG") {
+    if let Ok(value) = std::env::var("STOATOS_CLANG") {
         candidates.push(PathBuf::from(value));
     }
     candidates.push(root.join("build/llvm-build/bin/clang.exe"));
@@ -93,21 +93,21 @@ fn readobj() -> Option<PathBuf> {
 
 pub fn run() -> Result<()> {
     let clang = candidate_clang()
-        .ok_or_else(|| "no TigerOS clang found: build it with `cargo xtask toolchain-build`, or set TIGEROS_TIGEROS_CLANG".to_string())?;
+        .ok_or_else(|| "no StoatOS clang found: build it with `cargo xtask toolchain-build`, or set STOATOS_STOATOS_CLANG".to_string())?;
     let mut report = Report { passed: 0, failed: 0, skipped: 0 };
-    println!("TigerOS target acceptance: {}", clang.display());
+    println!("StoatOS target acceptance: {}", clang.display());
 
     let (ok, out) = run_tool(&clang, &["--version"], None)?;
     report.check("clang runs", ok && out.contains("22.1.8"), out.lines().next().unwrap_or(""));
 
-    let (ok, out) = run_tool(&clang, &["--target=x86_64-unknown-tigeros", "-dumpmachine"], None)?;
-    report.check("triple is x86_64-unknown-tigeros", ok && out.trim() == "x86_64-unknown-tigeros", out.trim());
+    let (ok, out) = run_tool(&clang, &["--target=x86_64-unknown-stoatos", "-dumpmachine"], None)?;
+    report.check("triple is x86_64-unknown-stoatos", ok && out.trim() == "x86_64-unknown-stoatos", out.trim());
 
-    let (ok, macros) = run_tool(&clang, &["--target=x86_64-unknown-tigeros", "-dM", "-E", "-x", "c", "-"], Some(""))?;
-    let has_tigeros = macros.lines().any(|l| l.trim() == "#define __TigerOS__ 1");
+    let (ok, macros) = run_tool(&clang, &["--target=x86_64-unknown-stoatos", "-dM", "-E", "-x", "c", "-"], Some(""))?;
+    let has_stoatos = macros.lines().any(|l| l.trim() == "#define __StoatOS__ 1");
     let has_linux = macros.lines().any(|l| l.starts_with("#define __linux__"));
     let has_freebsd = macros.lines().any(|l| l.starts_with("#define __FreeBSD__"));
-    report.check("__TigerOS__ macro is defined", ok && has_tigeros, "");
+    report.check("__StoatOS__ macro is defined", ok && has_stoatos, "");
     report.check("no __linux__ identity", ok && !has_linux, "patched target leaked __linux__");
     report.check("no __FreeBSD__ identity", ok && !has_freebsd, "patched target leaked __FreeBSD__");
 
@@ -115,11 +115,11 @@ pub fn run() -> Result<()> {
     std::fs::create_dir_all(&scratch)?;
     let c_source = scratch.join("probe.c");
     let c_object = scratch.join("probe.o");
-    std::fs::write(&c_source, "int tigeros_probe(int x) { return x + 42; }\n")?;
+    std::fs::write(&c_source, "int stoatos_probe(int x) { return x + 42; }\n")?;
     let (ok, out) = run_tool(
         &clang,
         &[
-            "--target=x86_64-unknown-tigeros",
+            "--target=x86_64-unknown-stoatos",
             "-ffreestanding",
             "-fno-stack-protector",
             "-fno-pic",
@@ -144,7 +144,7 @@ pub fn run() -> Result<()> {
     let (ok, out) = run_tool(
         &clang,
         &[
-            "--target=x86_64-unknown-tigeros",
+            "--target=x86_64-unknown-stoatos",
             "-std=c++17",
             "-ffreestanding",
             "-fno-stack-protector",
@@ -180,7 +180,7 @@ pub fn run() -> Result<()> {
     let (ok, out) = run_tool(
         &clang,
         &[
-            "--target=x86_64-unknown-tigeros",
+            "--target=x86_64-unknown-stoatos",
             "-std=c++17",
             "-ffreestanding",
             "-fno-stack-protector",
@@ -207,18 +207,18 @@ pub fn run() -> Result<()> {
         report.check("C++ object has .eh_frame", ok && sections.contains(".eh_frame"), "");
         report.check("C++ object has .gcc_except_table", ok && sections.contains(".gcc_except_table"), "");
     } else {
-        report.check("llvm-readobj is available", false, "set TIGEROS_LLVM_READOBJ or build it");
+        report.check("llvm-readobj is available", false, "set STOATOS_LLVM_READOBJ or build it");
     }
 
-    // PIC plus a real shared-object link through the patched TigerOS driver.
+    // PIC plus a real shared-object link through the patched StoatOS driver.
     let pic_source = scratch.join("probe-pic.cpp");
     let pic_object = scratch.join("probe-pic.o");
     let shared_object = scratch.join("probe.so");
-    std::fs::write(&pic_source, "extern \"C\" int tigeros_shared(int x) { return x * 3; }\n")?;
+    std::fs::write(&pic_source, "extern \"C\" int stoatos_shared(int x) { return x * 3; }\n")?;
     let (ok, _out) = run_tool(
         &clang,
         &[
-            "--target=x86_64-unknown-tigeros",
+            "--target=x86_64-unknown-stoatos",
             "-std=c++17",
             "-fPIC",
             "-ffreestanding",
@@ -235,7 +235,7 @@ pub fn run() -> Result<()> {
     let (link_ok, link_out) = run_tool(
         &clang,
         &[
-            "--target=x86_64-unknown-tigeros",
+            "--target=x86_64-unknown-stoatos",
             "-fuse-ld=lld",
             "-nostdlib",
             "-shared",
@@ -256,32 +256,32 @@ pub fn run() -> Result<()> {
         if link_ok { "the shared object is not ET_DYN" } else { link_out.lines().next().unwrap_or("") },
     );
 
-    let rust_spec = util::repo_root().join("userland/rust/x86_64-unknown-tigeros.json");
+    let rust_spec = util::repo_root().join("userland/rust/x86_64-unknown-stoatos.json");
     let rust_native = std::fs::read_to_string(&rust_spec).unwrap_or_default();
     report.check(
-        "native Rust spec names tigeros/tigeros",
-        rust_native.contains("\"llvm-target\": \"x86_64-unknown-tigeros\"") && rust_native.contains("\"os\": \"tigeros\""),
-        "userland/rust/x86_64-unknown-tigeros.json",
+        "native Rust spec names stoatos/stoatos",
+        rust_native.contains("\"llvm-target\": \"x86_64-unknown-stoatos\"") && rust_native.contains("\"os\": \"stoatos\""),
+        "userland/rust/x86_64-unknown-stoatos.json",
     );
     let mut rust_cfg = Command::new("rustc");
     rust_cfg.env("RUSTC_BOOTSTRAP", "1").args(["-Zunstable-options", "--print", "cfg", "--target", rust_spec.to_str().unwrap()]);
     let rust_cfg = rust_cfg.output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     report.check(
-        "rustc reports target_os=tigeros",
-        rust_cfg.contains("target_os=\"tigeros\"") && !rust_cfg.contains("target_os=\"linux\""),
+        "rustc reports target_os=stoatos",
+        rust_cfg.contains("target_os=\"stoatos\"") && !rust_cfg.contains("target_os=\"linux\""),
         "native target JSON needs -Zjson-target-spec and rust-src for std",
     );
 
     let gecko = util::repo_root().join("build/ext/gecko-dev");
     if gecko.is_dir() {
         let config_sub = gecko.join("build/autoconf/config.sub");
-        let (ok, out) = run_tool(Path::new("sh"), &[config_sub.to_str().unwrap(), "x86_64-unknown-tigeros"], None)?;
-        report.check("Mozilla config.sub accepts TigerOS", ok && out.trim() == "x86_64-unknown-tigeros", out.trim());
+        let (ok, out) = run_tool(Path::new("sh"), &[config_sub.to_str().unwrap(), "x86_64-unknown-stoatos"], None)?;
+        report.check("Mozilla config.sub accepts StoatOS", ok && out.trim() == "x86_64-unknown-stoatos", out.trim());
         let init = std::fs::read_to_string(gecko.join("build/moz.configure/init.configure")).unwrap_or_default();
         let constants = std::fs::read_to_string(gecko.join("python/mozbuild/mozbuild/configure/constants.py")).unwrap_or_default();
         report.check(
-            "mozbuild knows the TigerOS OS and kernel",
-            init.contains("os.startswith(\"tigeros\")") && constants.contains("\"TigerOS\""),
+            "mozbuild knows the StoatOS OS and kernel",
+            init.contains("os.startswith(\"stoatos\")") && constants.contains("\"StoatOS\""),
             "apply toolchain/mozilla patches to the probe checkout",
         );
     } else {
@@ -294,24 +294,24 @@ pub fn run() -> Result<()> {
     if objdir.join("config.status").is_file() {
         let config = std::fs::read_to_string(objdir.join("config.status")).unwrap_or_default();
         report.check(
-            "SpiderMonkey configure completed for TigerOS",
-            config.contains("x86_64-unknown-tigeros"),
-            "config.status does not record the TigerOS target",
+            "SpiderMonkey configure completed for StoatOS",
+            config.contains("x86_64-unknown-stoatos"),
+            "config.status does not record the StoatOS target",
         );
         let objects = count_files(&objdir.join("js"), "o");
         report.check("SpiderMonkey C++ objects compiled", objects > 0, "no object files under build/ext/gecko-build/js");
         if objects > 0 {
             println!("         {objects} SpiderMonkey object files");
         }
-        let jsrust = util::repo_root().join("build/tigeros-sysroot/usr/lib/libjsrust.a");
+        let jsrust = util::repo_root().join("build/stoatos-sysroot/usr/lib/libjsrust.a");
         if jsrust.is_file() {
             report.check(
-                "jsrust staticlib present in the TigerOS sysroot",
+                "jsrust staticlib present in the StoatOS sysroot",
                 std::fs::read(&jsrust).map(|bytes| bytes.starts_with(b"!<arch>")).unwrap_or(false),
                 "libjsrust.a is not an ar archive",
             );
         } else {
-            report.skip("jsrust staticlib present in the TigerOS sysroot", "no libjsrust.a in the sysroot yet");
+            report.skip("jsrust staticlib present in the StoatOS sysroot", "no libjsrust.a in the sysroot yet");
         }
         let shell = ["dist/bin/js", "js/src/shell/js"].into_iter().map(|path| objdir.join(path)).find(|path| path.is_file());
         match shell {
@@ -328,18 +328,18 @@ pub fn run() -> Result<()> {
         }
     } else {
         for name in [
-            "SpiderMonkey configure completed for TigerOS",
+            "SpiderMonkey configure completed for StoatOS",
             "SpiderMonkey C++ objects compiled",
-            "jsrust staticlib present in the TigerOS sysroot",
+            "jsrust staticlib present in the StoatOS sysroot",
             "SpiderMonkey js shell linked",
         ] {
             report.skip(name, "build/ext/gecko-build is absent");
         }
     }
 
-    println!("TigerOS target acceptance: {} passed, {} failed, {} skipped", report.passed, report.failed, report.skipped);
+    println!("StoatOS target acceptance: {} passed, {} failed, {} skipped", report.passed, report.failed, report.skipped);
     if report.failed != 0 {
-        return err("TigerOS target acceptance failed");
+        return err("StoatOS target acceptance failed");
     }
     Ok(())
 }

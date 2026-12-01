@@ -1,7 +1,7 @@
 //! Authentic Mozilla NSS softoken, initialization and certificate stack.
 //!
 //! The source is the checksum-pinned NSS 3.28.6 tree from Firefox 52.9.0esr.
-//! TigerOS links softoken into the executable instead of loading
+//! StoatOS links softoken into the executable instead of loading
 //! `libsoftokn3.so`; `userland/ports/nss/pk11load_static.c` is NSS's own
 //! module loader with only that internal-module branch replaced. Everything
 //! else - PKCS#11, softoken, the SQLite certificate database, PKIX-free
@@ -278,25 +278,25 @@ const SSL: &[&str] = &[
 
 const NSS_INIT: &[&str] = &["lib/nss/nssinit.c", "lib/nss/nssoptions.c", "lib/nss/nssver.c"];
 
-const PLATFORM: &[&str] = &["userland/ports/nss/tiger_rand.c", "userland/ports/nss/tiger_softoken_glue.c"];
+const PLATFORM: &[&str] = &["userland/ports/nss/stoat_rand.c", "userland/ports/nss/stoat_softoken_glue.c"];
 
 const DEFINES: &[&str] = &[
     "XP_UNIX",
-    "TIGER",
+    "STOAT",
     "NSS_USE_64",
     "NSS_X64",
     "NSS_X86_OR_X64",
     "MP_API_COMPATIBLE",
     "MP_NO_DEV_ASM",
     "RIJNDAEL_INCLUDE_TABLES",
-    // TigerOS uses NSS's classic certificate-chain verifier, not libpkix.
+    // StoatOS uses NSS's classic certificate-chain verifier, not libpkix.
     "NSS_DISABLE_LIBPKIX",
     "SHLIB_PREFIX=\"\"",
     "SHLIB_SUFFIX=\"so\"",
     "SHLIB_VERSION=\"3\"",
     "SOFTOKEN_LIB_NAME=\"libsoftokn3.so\"",
-    // softoken's sdb.c tightens a new DB to 0600; TigerOS has no mode bits.
-    "chmod=tiger_chmod",
+    // softoken's sdb.c tightens a new DB to 0600; StoatOS has no mode bits.
+    "chmod=stoat_chmod",
     "SOFTOKEN_SHLIB_VERSION=\"3\"",
 ];
 
@@ -310,7 +310,7 @@ fn sqlite_source() -> Result<PathBuf> {
 
 fn includes(nss: &Path, nspr: &Path, sqlite: &Path) -> Vec<PathBuf> {
     let mut dirs = vec![
-        // The NSS SSL sources include <syslog.h> on Unix; TigerOS has no
+        // The NSS SSL sources include <syslog.h> on Unix; StoatOS has no
         // syslog service, so the port supplies its declaration-only header.
         util::repo_root().join("userland/ports/nss/include"),
         nss.join("lib/softoken"),
@@ -588,11 +588,11 @@ fn run_guest(test: &Path, program: &str, prefix: &str, opts: &Options) -> Result
     if opts.mode.needs_network() {
         // The TLS fixtures' CAs are trusted only by this disposable test image.
         let fixtures = util::repo_root().join("tests/fixtures/tls");
-        resources.push(("/etc/ssl/certs/tiger-test-ca.der".to_string(), std::fs::read(fixtures.join("ca.der"))?));
-        resources.push(("/etc/ssl/certs/tiger-test-future-ca.der".to_string(), std::fs::read(fixtures.join("futureca.der"))?));
+        resources.push(("/etc/ssl/certs/stoat-test-ca.der".to_string(), std::fs::read(fixtures.join("ca.der"))?));
+        resources.push(("/etc/ssl/certs/stoat-test-future-ca.der".to_string(), std::fs::read(fixtures.join("futureca.der"))?));
     }
     let image =
-        crate::build_image_with_resources(false, &[], None, &programs, &startup, Some(&format!("tigeros-{prefix}.img")), &resources)?;
+        crate::build_image_with_resources(false, &[], None, &programs, &startup, Some(&format!("stoatos-{prefix}.img")), &resources)?;
 
     let evidence = util::build_dir().join("nssstack");
     std::fs::create_dir_all(&evidence)?;
@@ -623,7 +623,7 @@ fn run_guest(test: &Path, program: &str, prefix: &str, opts: &Options) -> Result
         serve_interrupted(&tls_stop)?;
         serve_abrupt(&tls_stop)?;
     }
-    println!("booting TigerOS with {prefix} ({} MiB)...", opts.memory_mib);
+    println!("booting StoatOS with {prefix} ({} MiB)...", opts.memory_mib);
     let mut child = qemu::command(&config)?.spawn().map_err(|e| format!("cannot start QEMU: {e}"))?;
     let mut qmp = qemu::Qmp::from_child(&mut child)?;
     let started = Instant::now();

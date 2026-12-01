@@ -6,14 +6,14 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use tiger_gfx::color::Color;
-use tiger_gfx::font::FontFace;
-use tiger_gfx::fonts::{
+use stoat_gfx::color::Color;
+use stoat_gfx::font::FontFace;
+use stoat_gfx::fonts::{
     INTER_REGULAR_11, INTER_REGULAR_12, INTER_REGULAR_13, INTER_REGULAR_14, INTER_REGULAR_16, INTER_REGULAR_20, INTER_REGULAR_28,
     INTER_SEMIBOLD_12, INTER_SEMIBOLD_13, INTER_SEMIBOLD_14, INTER_SEMIBOLD_16, INTER_SEMIBOLD_20, INTER_SEMIBOLD_28, INTER_SEMIBOLD_40,
     INTER_SEMIBOLD_56, MONO_BOLD_13, MONO_REGULAR_12, MONO_REGULAR_13, MONO_REGULAR_14, MONO_REGULAR_16,
 };
-use tiger_gfx::geom::Rect;
+use stoat_gfx::geom::Rect;
 
 use super::css::{Affine, AlignContent, BackgroundClip, Cross, Display, Gradient, Justify, Len, Position, Style, TextAlign, Track, Wrap};
 use super::html::{Document, NodeKind};

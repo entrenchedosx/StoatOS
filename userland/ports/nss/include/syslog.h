@@ -1,8 +1,8 @@
-/* TigerOS has no syslog service. NSS's SSL session-cache source includes the
+/* StoatOS has no syslog service. NSS's SSL session-cache source includes the
  * header on Unix but does not use it unless its private debug build is enabled;
  * this declaration-only shim keeps the upstream source unmodified. */
-#ifndef TIGEROS_SYSLOG_H
-#define TIGEROS_SYSLOG_H
+#ifndef STOATOS_SYSLOG_H
+#define STOATOS_SYSLOG_H
 
 #define LOG_EMERG 0
 #define LOG_ALERT 1

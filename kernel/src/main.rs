@@ -1,9 +1,9 @@
-//! TigerOS kernel.
+//! StoatOS kernel.
 //!
 //! A small, modular monolithic x86-64 kernel written in Rust. It is booted by
 //! Limine, owns its page tables and heap, drives PS/2 input and the boot
 //! framebuffer directly, and schedules isolated Ring 3 ELF programs alongside
-//! the kernel-resident Tiger Desktop and its original applications.
+//! the kernel-resident Stoat Desktop and its original applications.
 
 #![no_std]
 #![no_main]
@@ -30,11 +30,11 @@ fn clip_get(buffer: &mut [u8]) -> usize {
     buffer[..n].copy_from_slice(&text.as_bytes()[..n]);
     n
 }
-#[path = "../../crates/tiger-ui/src/controls.rs"]
+#[path = "../../crates/stoat-ui/src/controls.rs"]
 #[allow(dead_code)]
 mod controls;
 mod desktop;
-#[path = "../../crates/tiger-ui/src/dialog.rs"]
+#[path = "../../crates/stoat-ui/src/dialog.rs"]
 #[allow(dead_code)]
 mod dialog;
 mod display;
@@ -55,7 +55,7 @@ mod net;
 mod panic;
 mod panic_screen;
 mod pci;
-#[path = "../../crates/tiger-ui/src/picker.rs"]
+#[path = "../../crates/stoat-ui/src/picker.rs"]
 #[allow(dead_code)]
 mod picker;
 mod power;
@@ -73,13 +73,13 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use display::Display;
-use tiger_gfx::geom::Rect;
+use stoat_gfx::geom::Rect;
 use wm::SystemAction;
 
 /// Kernel entry, called from `_start` on the boot stack with interrupts disabled.
 pub extern "C" fn kernel_main() -> ! {
     arch::serial::init();
-    log::info!("kernel", "TigerOS {} starting (git {} {})", sysinfo::Build::VERSION, sysinfo::Build::GIT_COMMIT, sysinfo::Build::GIT_STATE);
+    log::info!("kernel", "StoatOS {} starting (git {} {})", sysinfo::Build::VERSION, sysinfo::Build::GIT_COMMIT, sysinfo::Build::GIT_STATE);
 
     let boot = boot::init();
     memory::set_hhdm_offset(boot.hhdm_offset);
@@ -187,6 +187,21 @@ pub extern "C" fn kernel_main() -> ! {
     };
     panic_screen::install(fb);
     log::info!("display", "{}x{} {} bpp framebuffer, write-combined", fb.width, fb.height, fb.bits_per_pixel);
+    {
+        use stoat_gfx::{Color, Point};
+        use ui::theme::{Fonts, Theme};
+
+        let size = display.size();
+        let bounds = Rect::new(0, 0, size.w, size.h);
+        let mut canvas = display.canvas();
+        canvas.clear(Color::hex(0x17241e));
+        let mark = Rect::new((size.w - 56) / 2, (size.h - 100) / 2, 56, 56);
+        ui::icons::draw_logo(&mut canvas, mark, &Theme::default());
+        let name = "StoatOS";
+        let name_width = Fonts::HEADING.text_width(name);
+        canvas.draw_text(Fonts::HEADING, Point::new((size.w - name_width) / 2, mark.bottom() + 12), name, Color::hex(0xf3eee0));
+        display.present(&[bounds]);
+    }
 
     #[cfg(not(feature = "usb-input-test"))]
     let ps2 = drivers::ps2::init(fb.width as i32, fb.height as i32);
@@ -237,12 +252,12 @@ pub extern "C" fn kernel_main() -> ! {
     net::init();
     process::init();
     process::kernel_thread_selftest();
-    let recovered = fs::with(tiger_pkg::recover);
+    let recovered = fs::with(stoat_pkg::recover);
     if recovered != 0 {
         log::info!("installer", "cleaned up {recovered} interrupted installation file set(s)");
     }
     // A Security installation installs its signed tools here, through the same
-    // authenticated TigerPKG path `install` uses, before any user program runs.
+    // authenticated StoatPKG path `install` uses, before any user program runs.
     #[cfg(feature = "security-edition")]
     provision::first_boot();
     desktop.open_app(apps::AppKind::Terminal, None, time::uptime_ms());
@@ -266,7 +281,7 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
     #[cfg(feature = "glass-cache-check")]
     let mut glass_reference = {
         let size = display.size();
-        match tiger_gfx::canvas::Surface::try_new(size.w, size.h) {
+        match stoat_gfx::canvas::Surface::try_new(size.w, size.h) {
             Ok(surface) => {
                 log::info!("glass-check", "same-frame reference enabled: {}x{}", size.w, size.h);
                 Some(surface)
@@ -332,7 +347,7 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
                 let size = display.size();
                 let screen = Rect::new(0, 0, size.w, size.h);
                 let mut source = display.canvas();
-                let copied = source.copy_out_rect(screen, reference, tiger_gfx::geom::Point::new(0, 0));
+                let copied = source.copy_out_rect(screen, reference, stoat_gfx::geom::Point::new(0, 0));
                 drop(source);
                 if copied && !desktop.is_animating() {
                     desktop.paint_reference(&mut reference.canvas(), screen);
@@ -381,7 +396,7 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
                         latency::glass_rebuilds()
                     );
                 }
-                let (calls, grid, lens, write, total) = tiger_gfx::liquid::liquid_stages();
+                let (calls, grid, lens, write, total) = stoat_gfx::liquid::liquid_stages();
                 let surfaces = calls.max(1);
                 let per_us = time::tsc_per_us().max(1);
                 log::info!(
@@ -435,7 +450,7 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
                     );
                 }
                 latency::reset_paint();
-                tiger_gfx::liquid::reset_stages();
+                stoat_gfx::liquid::reset_stages();
                 let wire = log::stats();
                 // A record the wire could not take is a hole in every log-based
                 // test; report it next to the frame it disturbed.

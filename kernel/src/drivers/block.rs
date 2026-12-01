@@ -1,6 +1,6 @@
 //! Common block-device registry and bounded read-only inspection.
 //!
-//! `tiger_vfs::snapshot::BlockDevice` is the transport trait used by the
+//! `stoat_vfs::snapshot::BlockDevice` is the transport trait used by the
 //! filesystem and installer. This module adds the kernel-side inventory that
 //! distinguishes a controller from the logical unit presented by it, and the
 //! range checks shared by every driver probe. It is deliberately metadata-only:
@@ -10,8 +10,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use tiger_vfs::Result;
-use tiger_vfs::snapshot::{BlockDevice, SECTOR_SIZE};
+use stoat_vfs::Result;
+use stoat_vfs::snapshot::{BlockDevice, SECTOR_SIZE};
 
 use crate::sync::SpinLock;
 
@@ -48,12 +48,12 @@ pub fn register(info: DeviceInfo) {
 /// address past the end of one transport but not another.
 pub fn validate_read(device: &dyn BlockDevice, sector: u64, len: usize) -> Result<()> {
     if len == 0 || !len.is_multiple_of(SECTOR_SIZE) {
-        return Err(tiger_vfs::VfsError::Io);
+        return Err(stoat_vfs::VfsError::Io);
     }
     let count = (len / SECTOR_SIZE) as u64;
-    let end = sector.checked_add(count).ok_or(tiger_vfs::VfsError::Io)?;
+    let end = sector.checked_add(count).ok_or(stoat_vfs::VfsError::Io)?;
     if end > device.sector_count() {
-        return Err(tiger_vfs::VfsError::Io);
+        return Err(stoat_vfs::VfsError::Io);
     }
     Ok(())
 }

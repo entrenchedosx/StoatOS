@@ -1,4 +1,4 @@
-//! Tiny rustc front-end used by the native TigerOS build.
+//! Tiny rustc front-end used by the native StoatOS build.
 //!
 //! Cargo invokes one compiler command for every crate.  Passing `--sysroot` to
 //! Cargo itself would affect host build scripts, so this wrapper adds it only to
@@ -12,8 +12,8 @@ use std::process::{Command, exit};
 use std::env;
 
 fn main() {
-    let real = env::var("TIGER_REAL_RUSTC").unwrap_or_else(|_| "rustc".to_string());
-    let sysroot = env::var("TIGER_SYSROOT").expect("TIGER_SYSROOT must name the private sysroot");
+    let real = env::var("STOAT_REAL_RUSTC").unwrap_or_else(|_| "rustc".to_string());
+    let sysroot = env::var("STOAT_SYSROOT").expect("STOAT_SYSROOT must name the private sysroot");
     // Cargo uses this compiler for build scripts as well as target crates.  The
     // private sysroot contains the host std that cargo needs to run build scripts
     // (it is a complete copy of the installed toolchain), so adding it

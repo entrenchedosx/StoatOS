@@ -1,12 +1,12 @@
 /* exec in a process with live sibling threads.
  *
- * POSIX would terminate the other threads and replace the image. TigerOS does
+ * POSIX would terminate the other threads and replace the image. StoatOS does
  * not implement that safely, so the kernel refuses with EAGAIN. This test
  * proves the refusal happens before any state changes: the calling thread
  * returns, its memory is untouched, the sibling thread is still alive and
  * usable, and it can be joined normally.
  */
-// tiger-stack: 128
+// stoat-stack: 128
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>

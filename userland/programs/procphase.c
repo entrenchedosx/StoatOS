@@ -12,7 +12,7 @@
  *    slots until the parent exited, and a launcher that ignores SIGCHLD could
  *    not start anything after about 120 children.
  */
-// tiger-stack: 128
+// stoat-stack: 128
 #include <errno.h>
 #include <pthread.h>
 #include <signal.h>
@@ -20,7 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
-#include <tiger/syscall.h>
+#include <stoat/syscall.h>
 #include <unistd.h>
 
 #define SPAWN 9
@@ -141,8 +141,8 @@ int main(void)
     }
 
     /* 2. The legacy SPAWN call must keep a script's interpreter argv. */
-    const char *script = "/home/tiger/phase25/hello.tsh";
-    long pid = tiger_syscall(SPAWN, (long)script, (long)strlen(script), 0, 0);
+    const char *script = "/home/stoat/phase25/hello.tsh";
+    long pid = stoat_syscall(SPAWN, (long)script, (long)strlen(script), 0, 0);
     int observed = -1;
     int script_ok = expect_exit((pid_t)pid, 3, &observed);
     snprintf(detail, sizeof detail, "pid=%ld observed=%d", pid, observed);

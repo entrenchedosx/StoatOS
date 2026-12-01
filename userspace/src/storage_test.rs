@@ -2,14 +2,14 @@
 //! allowing the same ELF to prove persistence in a completely fresh VM.
 #![no_std]
 #![no_main]
-use tiger_rt as rt;
+use stoat_rt as rt;
 rt::entry!(main);
-const ROOT: &str = "/home/tiger/Storage02";
-const FILE: &str = "/home/tiger/Storage02/large.bin";
-const STAGING: &str = "/home/tiger/Storage02/large.tmp";
-const OPS: &str = "/home/tiger/Storage02/operations.txt";
-const RENAMED: &str = "/home/tiger/Storage02/renamed.txt";
-const FULL: &str = "/home/tiger/Storage02/full.tmp";
+const ROOT: &str = "/home/stoat/Storage02";
+const FILE: &str = "/home/stoat/Storage02/large.bin";
+const STAGING: &str = "/home/stoat/Storage02/large.tmp";
+const OPS: &str = "/home/stoat/Storage02/operations.txt";
+const RENAMED: &str = "/home/stoat/Storage02/renamed.txt";
+const FULL: &str = "/home/stoat/Storage02/full.tmp";
 const LENGTH: usize = 6 * 1024 * 1024;
 const CHUNK: usize = 64 * 1024;
 

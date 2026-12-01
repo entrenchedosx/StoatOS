@@ -1,5 +1,5 @@
 /* Acceptance program for the genuine Mozilla XPCOM string layer built for
- * TigerOS from the pinned Gecko source tree (xpcom/string plus the mfbt,
+ * StoatOS from the pinned Gecko source tree (xpcom/string plus the mfbt,
  * mozalloc and mozglue units it references).
  *
  * Every check calls real Mozilla code: nsTSubstring's storage and encoding
@@ -11,7 +11,7 @@
  * Output is parsed by `cargo xtask xpcom-string`: XPCOM-PASS/XPCOM-FAIL lines
  * and a final XPCOM-DONE with the totals.
  */
-// tiger-stack: 256
+// stoat-stack: 256
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -48,14 +48,14 @@ int main(void)
     /* nsTSubstring storage, literals and appends. */
     {
         nsString value;
-        value.AssignLiteral(u"TigerOS");
+        value.AssignLiteral(u"StoatOS");
         value.Append(u' ');
         value.AppendLiteral(u"Gecko");
         check("literal-assign-and-append",
               value.Length() == 13 && value.CharAt(0) == u'T' && value.CharAt(12) == u'o' &&
-                  equals_ascii(value, "TigerOS Gecko"));
+                  equals_ascii(value, "StoatOS Gecko"));
         value.SetLength(7);
-        check("truncate-and-set-length", value.Length() == 7 && equals_ascii(value, "TigerOS"));
+        check("truncate-and-set-length", value.Length() == 7 && equals_ascii(value, "StoatOS"));
     }
 
     /* AppendInt goes through nsTSubstring's integer formatting. */
@@ -77,15 +77,15 @@ int main(void)
               bmp.Length() == 5 && bmp.CharAt(0) == u'G' && bmp.CharAt(2) == 0x00FC &&
                   bmp.CharAt(3) == 0x00DF && bmp.CharAt(4) == u'e');
 
-        NS_ConvertUTF8toUTF16 tiger("\xF0\x9F\x90\xAF");
+        NS_ConvertUTF8toUTF16 stoat("\xF0\x9F\x90\xAF");
         check("utf8-to-utf16-surrogate-pair",
-              tiger.Length() == 2 && tiger.CharAt(0) == 0xD83D && tiger.CharAt(1) == 0xDC2F);
+              stoat.Length() == 2 && stoat.CharAt(0) == 0xD83D && stoat.CharAt(1) == 0xDC2F);
     }
 
     /* UTF-16 to UTF-8, including an astral character and a round trip. */
     {
-        NS_ConvertUTF16toUTF8 tiger(u"\U0001F42F");
-        check("utf16-to-utf8-astral", tiger.Length() == 4 && memcmp(tiger.get(), "\xF0\x9F\x90\xAF", 4) == 0);
+        NS_ConvertUTF16toUTF8 stoat(u"\U0001F42F");
+        check("utf16-to-utf8-astral", stoat.Length() == 4 && memcmp(stoat.get(), "\xF0\x9F\x90\xAF", 4) == 0);
 
         nsString mixed;
         mixed.AssignLiteral(u"A\u00E9\U0001F42F");
@@ -114,9 +114,9 @@ int main(void)
     {
         nsAutoCString bytes;
         AppendUTF16toUTF8(NS_ConvertASCIItoUTF16("x"), bytes);
-        nsString tiger;
-        tiger.AssignLiteral(u"\U0001F42F");
-        AppendUTF16toUTF8(tiger, bytes);
+        nsString stoat;
+        stoat.AssignLiteral(u"\U0001F42F");
+        AppendUTF16toUTF8(stoat, bytes);
         check("append-utf16-to-utf8", bytes.Length() == 5 && memcmp(bytes.get(), "x\xF0\x9F\x90\xAF", 5) == 0);
     }
 
@@ -170,8 +170,8 @@ int main(void)
         nsDependentCString text("hello world");
         check("dependent-cstring-find", text.Find("world") == 6 && text.RFind("o") == 7);
 
-        nsDependentCString upper("Tiger");
-        nsDependentCString lower("tiger");
+        nsDependentCString upper("Stoat");
+        nsDependentCString lower("stoat");
         nsDependentCString alpha("Alpha");
         nsDependentCString bravo("Bravo");
         bool equal = upper.Equals(lower, nsCaseInsensitiveCStringComparator);

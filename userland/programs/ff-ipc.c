@@ -8,7 +8,7 @@
  * that the kernel's own counters (process count, open descriptions, free frames)
  * return to their starting values.
  */
-// tiger-stack: 128
+// stoat-stack: 128
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -25,8 +25,8 @@
 #include <sys/uio.h>
 #include <sys/wait.h>
 #include <time.h>
-#include <tiger/syscall.h>
-#include <tiger/tiger.h>
+#include <stoat/syscall.h>
+#include <stoat/stoat.h>
 #include <unistd.h>
 #include "check.h"
 
@@ -114,7 +114,7 @@ static ssize_t recv_fd(int socket_fd, void *data, size_t capacity, int *received
 static int process_count_named(const char *name)
 {
     static char text[16384];
-    long n = tiger_syscall(TIGER_SYS_PROCESS_INFO_27, (long)text, sizeof text - 1, 0, 0);
+    long n = stoat_syscall(STOAT_SYS_PROCESS_INFO_27, (long)text, sizeof text - 1, 0, 0);
     if (n <= 0) {
         return -1;
     }
@@ -290,14 +290,14 @@ int main(int argc, char **argv)
     int epoll = epoll_create1(0);
     CHECK(epoll >= 0);
 
-    struct tiger_fd_map echo_map[] = {{.child = 3, .parent = pair[1]}, {.child = 4, .parent = shm_fd}, {.child = 5, .parent = event}};
+    struct stoat_fd_map echo_map[] = {{.child = 3, .parent = pair[1]}, {.child = 4, .parent = shm_fd}, {.child = 5, .parent = event}};
     char *echo_argv[] = {(char *)ECHO_CHILD, "echo", "3", "4", "5", NULL};
     char *env[] = {NULL};
-    pid_t echo = tiger_spawnv(ECHO_CHILD, echo_argv, env, "/tmp", echo_map, 3);
+    pid_t echo = stoat_spawnv(ECHO_CHILD, echo_argv, env, "/tmp", echo_map, 3);
     CHECK(echo > 0);
-    struct tiger_fd_map crash_map[] = {{.child = 3, .parent = crash_pair[1]}};
+    struct stoat_fd_map crash_map[] = {{.child = 3, .parent = crash_pair[1]}};
     char *crash_argv[] = {(char *)ECHO_CHILD, "crash", "3", NULL};
-    pid_t crashing = tiger_spawnv(ECHO_CHILD, crash_argv, env, "/tmp", crash_map, 1);
+    pid_t crashing = stoat_spawnv(ECHO_CHILD, crash_argv, env, "/tmp", crash_map, 1);
     CHECK(crashing > 0);
     close(pair[1]);
     close(crash_pair[1]);

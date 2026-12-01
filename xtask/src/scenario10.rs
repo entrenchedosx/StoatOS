@@ -44,7 +44,7 @@ fn blob(mib: usize, seed: u64) -> Vec<u8> {
 }
 
 fn set_manifest(project: &Path, key: &str, value: &str) -> Result<()> {
-    let path = project.join("tapp.manifest");
+    let path = project.join("sapp.manifest");
     let text = std::fs::read_to_string(&path)?;
     let lines: Vec<String> = text
         .lines()
@@ -72,16 +72,16 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     let dir = util::build_dir().join("diskfull-e2e");
     let _ = std::fs::remove_dir_all(&dir);
     let resources = vec![
-        (format!("{PACKAGES}/a1.tapp"), package(&dir, "app-a", "app-a", "0.1.0", 3, 11)?),
-        (format!("{PACKAGES}/a2.tapp"), package(&dir, "app-a", "app-a", "0.2.0", 5, 12)?),
-        (format!("{PACKAGES}/huge.tapp"), package(&dir, "app-huge", "app-huge", "0.1.0", 9, 13)?),
-        (format!("{PACKAGES}/b.tapp"), package(&dir, "app-b", "app-b", "0.1.0", 3, 14)?),
-        (format!("{PACKAGES}/c.tapp"), package(&dir, "app-c", "app-c", "0.1.0", 3, 15)?),
+        (format!("{PACKAGES}/a1.sapp"), package(&dir, "app-a", "app-a", "0.1.0", 3, 11)?),
+        (format!("{PACKAGES}/a2.sapp"), package(&dir, "app-a", "app-a", "0.2.0", 5, 12)?),
+        (format!("{PACKAGES}/huge.sapp"), package(&dir, "app-huge", "app-huge", "0.1.0", 9, 13)?),
+        (format!("{PACKAGES}/b.sapp"), package(&dir, "app-b", "app-b", "0.1.0", 3, 14)?),
+        (format!("{PACKAGES}/c.sapp"), package(&dir, "app-c", "app-c", "0.1.0", 3, 15)?),
         crate::trust::resource(),
     ];
     // These fixtures are large on purpose and the guest boots with 512 MiB.
     crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
-    let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("tigeros-diskfull.img"), &resources)?;
+    let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("stoatos-diskfull.img"), &resources)?;
     let evidence = util::build_dir().join("validation").join("diskfull");
     let _ = std::fs::remove_dir_all(&evidence);
     std::fs::create_dir_all(evidence.join("screenshots"))?;
@@ -139,7 +139,7 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
 
     ok(
         &mut d,
-        &format!("install {PACKAGES}/a1.tapp"),
+        &format!("install {PACKAGES}/a1.sapp"),
         "1. an app that fits installs on the small disk",
         "installer: installed app-a 0.1.0",
     )?;
@@ -147,7 +147,7 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
 
     // 2. The upgrade needs more than is free: refused with the real numbers; v1 untouched.
     let mark = d.mark();
-    d.type_line(&format!("install {PACKAGES}/a2.tapp"))?;
+    d.type_line(&format!("install {PACKAGES}/a2.sapp"))?;
     d.expect("2. an upgrade that cannot fit is refused", mark, "installer: install of app-a failed: not enough disk space");
     d.shot("10-02-upgrade-refused")?;
     let line = d.guest.log().get(mark..).unwrap_or("").lines().find(|l| l.contains("not enough disk space")).unwrap_or("").to_string();
@@ -166,20 +166,20 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
 
     // 3. A new app that cannot fit.
     let mark = d.mark();
-    d.type_line(&format!("install {PACKAGES}/huge.tapp"))?;
+    d.type_line(&format!("install {PACKAGES}/huge.sapp"))?;
     d.expect("3. a new app larger than the disk is refused", mark, "installer: install of app-huge failed: not enough disk space");
     ok(&mut d, "apps", "3. nothing of the refused app is registered", "apps: 1 installed, 0 incomplete")?;
 
     // 4. The failures left the space intact: another app of the same size as the first still fits.
     ok(
         &mut d,
-        &format!("install {PACKAGES}/b.tapp"),
+        &format!("install {PACKAGES}/b.sapp"),
         "4. after the failures an app that fits still installs (no space was leaked)",
         "installer: installed app-b 0.1.0",
     )?;
     // ... and the disk really is nearly full now: a third such app is refused (the control).
     let mark = d.mark();
-    d.type_line(&format!("install {PACKAGES}/c.tapp"))?;
+    d.type_line(&format!("install {PACKAGES}/c.sapp"))?;
     d.expect(
         "4. with the disk nearly full the next app is refused (control)",
         mark,

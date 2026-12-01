@@ -9,7 +9,7 @@
  *   - a write to an object the linker placed in .data.rel.ro must fault after
  *     the kernel has applied full RELRO.
  */
-// tiger-stack: 128
+// stoat-stack: 128
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -93,7 +93,7 @@ static int canary_probe(void)
     int signaled = WIFSIGNALED(status) ? WTERMSIG(status) : -1;
     int exited = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
     /* abort() raises SIGABRT; a kernel without a signal disposition reports the
-     * signal, and TigerOS reports the documented 128+SIGABRT exit instead. */
+     * signal, and StoatOS reports the documented 128+SIGABRT exit instead. */
     int ok = signaled == SIGABRT || exited == 128 + SIGABRT;
     printf("ff-mitigations: canary status_signal=%d status_exit=%d %s\n", signaled, exited, ok ? "PASS" : "FAIL");
     return ok;

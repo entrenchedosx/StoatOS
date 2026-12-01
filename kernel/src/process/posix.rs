@@ -16,14 +16,14 @@
 
 use super::{FsOutcome, MAX_IO, Scheduler, SpawnOptions, State, encode_dir_record, fs_error, user_bytes, user_output, user_path};
 use alloc::{boxed::Box, string::String, string::ToString, vec::Vec};
-use tiger_fd::{DescId, Description, Object, PipeIo};
-use tiger_protocol::abi::{
+use stoat_fd::{DescId, Description, Object, PipeIo};
+use stoat_protocol::abi::{
     self, AbiInfo, SPAWN_SPEC_BYTES, SpawnSpec,
     errno::{E2BIG, EACCES, EAGAIN, EBADF, EEXIST, EFAULT, EINVAL, EISDIR, EMFILE, ENOMEM, ENOSYS, ENOTDIR, EPIPE, EROFS, ESPIPE},
     open::{O_ACCMODE, O_APPEND, O_CLOEXEC, O_CREAT, O_DIRECTORY, O_EXCL, O_NONBLOCK, O_RDONLY, O_TRUNC},
     seek, syscall as sys,
 };
-use tiger_vfs::{NodeKind, Vfs, VfsError};
+use stoat_vfs::{NodeKind, Vfs, VfsError};
 
 /// A write to the console this small is logged inside the trap. Larger ones
 /// are handed to the worker thread, which runs with interrupts enabled, so a
@@ -62,7 +62,7 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
         sys::OPEN => open(s, i, leader, a),
         sys::CLOSE => {
             let (files, table) = parts(s, leader)?;
-            let changed = tiger_fd::close(files, table, a[0])?;
+            let changed = stoat_fd::close(files, table, a[0])?;
             if changed {
                 s.wake_io();
             }
@@ -75,11 +75,11 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
         sys::FSTAT => fstat(s, i, leader, a),
         sys::DUP => {
             let (files, table) = parts(s, leader)?;
-            tiger_fd::dup(files, table, a[0], 0).map(|fd| fd as i64)
+            stoat_fd::dup(files, table, a[0], 0).map(|fd| fd as i64)
         }
         sys::DUP2 => {
             let (files, table) = parts(s, leader)?;
-            let (fd, changed) = tiger_fd::dup2(files, table, a[0], a[1])?;
+            let (fd, changed) = stoat_fd::dup2(files, table, a[0], a[1])?;
             if changed {
                 s.wake_io();
             }
@@ -184,7 +184,7 @@ pub(super) fn fsync_call(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]
     s.defer_fs(i, Box::new(move || FsOutcome::Done(crate::fs::fsync_path(&path).map(|()| 0).map_err(fs_error))))
 }
 
-fn parts(s: &mut Scheduler, leader: usize) -> Result<(&mut tiger_fd::OpenFiles, &mut tiger_fd::FdTable), i64> {
+fn parts(s: &mut Scheduler, leader: usize) -> Result<(&mut stoat_fd::OpenFiles, &mut stoat_fd::FdTable), i64> {
     let Scheduler { files, tasks, .. } = s;
     let table = tasks[leader].fds.as_deref_mut().ok_or(EBADF)?;
     Ok((files, table))
@@ -277,7 +277,7 @@ fn open_object(vfs: &mut Vfs, path: &str, flags: u32) -> Result<Object, i64> {
 }
 
 fn open(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64, i64> {
-    let flags = tiger_fd::check_open_flags(a[2])?;
+    let flags = stoat_fd::check_open_flags(a[2])?;
     let path = user_path(s, a[0], a[1])?;
     if flags & O_TRUNC != 0
         && let Some(cache) = crate::memory::page_cache::id_for_path(&path)
@@ -297,7 +297,7 @@ fn open(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64, 
         {
             return Err(EACCES);
         }
-        if !tiger_vfs::path::user_may_modify(&path) {
+        if !stoat_vfs::path::user_may_modify(&path) {
             return Err(EACCES);
         }
     }
@@ -377,7 +377,7 @@ fn read(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4]
         Object::Null => Ok(0),
         Object::Dir { .. } => Err(EISDIR),
         Object::PipeRead { pipe } => {
-            let Some(mut bytes) = zeroed(want.min(tiger_fd::PIPE_CAPACITY)) else { return Err(ENOMEM) };
+            let Some(mut bytes) = zeroed(want.min(stoat_fd::PIPE_CAPACITY)) else { return Err(ENOMEM) };
             match s.files.pipe_read(pipe, &mut bytes) {
                 PipeIo::Done(count) => {
                     s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_out(buffer, &bytes[..count]).map_err(|_| EFAULT)?;
@@ -563,7 +563,7 @@ fn lseek(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4
                     Box::new(move || {
                         let target = crate::fs::with(|vfs| vfs.metadata(&path))
                             .map_err(fs_error)
-                            .and_then(|meta| tiger_fd::seek_target(current, meta.size, offset, whence));
+                            .and_then(|meta| stoat_fd::seek_target(current, meta.size, offset, whence));
                         match target {
                             Ok(position) => FsOutcome::Io { desc: id, output: None, value: position as i64, new_offset: Some(position) },
                             Err(code) => FsOutcome::Io { desc: id, output: None, value: code, new_offset: None },
@@ -571,7 +571,7 @@ fn lseek(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4
                     }),
                 );
             }
-            let position = tiger_fd::seek_target(desc.offset, 0, offset, whence)?;
+            let position = stoat_fd::seek_target(desc.offset, 0, offset, whence)?;
             s.files.get_mut(id).ok_or(EBADF)?.offset = position;
             Ok(position as i64)
         }
@@ -580,7 +580,7 @@ fn lseek(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4
             if whence == seek::END {
                 return Err(EINVAL);
             }
-            let position = tiger_fd::seek_target(desc.offset, 0, offset, whence)?;
+            let position = stoat_fd::seek_target(desc.offset, 0, offset, whence)?;
             if position % DIR_RECORD as u64 != 0 {
                 return Err(EINVAL);
             }
@@ -596,7 +596,7 @@ fn lseek(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4
 /// descriptor it already holds, while the mount's total/used bytes and its
 /// persistent-vs-memory backing class are whole-filesystem state that no
 /// file-level grant covers. Those fields stay zero for such a caller.
-pub(super) fn file_info(meta: tiger_vfs::Metadata, space: tiger_vfs::SpaceInfo, report_capacity: bool) -> [u8; 40] {
+pub(super) fn file_info(meta: stoat_vfs::Metadata, space: stoat_vfs::SpaceInfo, report_capacity: bool) -> [u8; 40] {
     let mut out = [0u8; 40];
     out[..8].copy_from_slice(&meta.size.to_le_bytes());
     let kind = if meta.kind == NodeKind::File { abi::kind::FILE } else { abi::kind::DIRECTORY };
@@ -643,7 +643,7 @@ fn fstat(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64,
             let size = crate::memory::shm::size(id).ok_or(EBADF)?;
             let mut out = [0u8; 40];
             out[..8].copy_from_slice(&size.to_le_bytes());
-            out[8..12].copy_from_slice(&tiger_protocol::abi::kind::FILE.to_le_bytes());
+            out[8..12].copy_from_slice(&stoat_protocol::abi::kind::FILE.to_le_bytes());
             user_output(s, a[1], 40, &out).map(|_| 0)
         }
         other => {
@@ -730,8 +730,8 @@ fn parse_spawn_request(
     }
     let argv_block = user_bytes(s, spec.argv_ptr, spec.argv_len)?;
     let env_block = user_bytes(s, spec.env_ptr, spec.env_len)?;
-    let argv: Vec<Vec<u8>> = tiger_fd::split_block(&argv_block, argc)?.into_iter().map(<[u8]>::to_vec).collect();
-    let env: Vec<Vec<u8>> = tiger_fd::split_block(&env_block, envc)?.into_iter().map(<[u8]>::to_vec).collect();
+    let argv: Vec<Vec<u8>> = stoat_fd::split_block(&argv_block, argc)?.into_iter().map(<[u8]>::to_vec).collect();
+    let env: Vec<Vec<u8>> = stoat_fd::split_block(&env_block, envc)?.into_iter().map(<[u8]>::to_vec).collect();
     let cwd = if spec.cwd_len == 0 { s.tasks[leader].cwd.clone() } else { user_path(s, spec.cwd_ptr, spec.cwd_len)? };
 
     if spec.map_count > abi::MAX_FD_MAP as u64 {
@@ -743,7 +743,7 @@ fn parse_spawn_request(
     for pair in map_bytes.as_chunks::<{ abi::FD_MAP_ENTRY_BYTES }>().0 {
         let child = i32::from_le_bytes(pair[..4].try_into().expect("four bytes"));
         let parent = i32::from_le_bytes(pair[4..].try_into().expect("four bytes"));
-        let child = usize::try_from(child).ok().filter(|&fd| fd < tiger_fd::MAX_FDS).ok_or(EBADF)?;
+        let child = usize::try_from(child).ok().filter(|&fd| fd < stoat_fd::MAX_FDS).ok_or(EBADF)?;
         if fds.iter().any(|(listed, _)| *listed == child) {
             return Err(EINVAL);
         }
@@ -906,15 +906,15 @@ fn pipe(s: &mut Scheduler, leader: usize, a: [u64; 4]) -> Result<i64, i64> {
     let (read, write) = files.create_pipe()?;
     // `create_pipe` hands over one reference to each end; the table takes over
     // those references instead of retaining new ones.
-    table.set(first, tiger_fd::FdEntry { desc: read, cloexec: false });
-    table.set(second, tiger_fd::FdEntry { desc: write, cloexec: false });
+    table.set(first, stoat_fd::FdEntry { desc: read, cloexec: false });
+    table.set(second, stoat_fd::FdEntry { desc: write, cloexec: false });
     let mut out = [0u8; 8];
     out[..4].copy_from_slice(&(first as i32).to_le_bytes());
     out[4..].copy_from_slice(&(second as i32).to_le_bytes());
     if s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_out(a[0], &out).is_err() {
         let (files, table) = parts(s, leader)?;
-        tiger_fd::close(files, table, first as u64)?;
-        tiger_fd::close(files, table, second as u64)?;
+        stoat_fd::close(files, table, first as u64)?;
+        stoat_fd::close(files, table, second as u64)?;
         return Err(EFAULT);
     }
     Ok(0)
@@ -928,9 +928,9 @@ fn fcntl(s: &mut Scheduler, leader: usize, a: [u64; 4]) -> Result<i64, i64> {
     let (fd, command, argument) = (a[0], a[1], a[2]);
     match command {
         F_DUPFD => {
-            let minimum = usize::try_from(argument).ok().filter(|&m| m < tiger_fd::MAX_FDS).ok_or(EINVAL)?;
+            let minimum = usize::try_from(argument).ok().filter(|&m| m < stoat_fd::MAX_FDS).ok_or(EINVAL)?;
             let (files, table) = parts(s, leader)?;
-            tiger_fd::dup(files, table, fd, minimum).map(|new| new as i64)
+            stoat_fd::dup(files, table, fd, minimum).map(|new| new as i64)
         }
         F_GETFD => {
             let entry = s.tasks[leader].fds.as_deref().ok_or(EBADF)?.get(fd)?;
@@ -939,7 +939,7 @@ fn fcntl(s: &mut Scheduler, leader: usize, a: [u64; 4]) -> Result<i64, i64> {
         F_SETFD => {
             let table = s.tasks[leader].fds.as_deref_mut().ok_or(EBADF)?;
             let entry = table.get(fd)?;
-            table.set(fd as usize, tiger_fd::FdEntry { cloexec: argument & abi::fcntl::FD_CLOEXEC != 0, ..entry });
+            table.set(fd as usize, stoat_fd::FdEntry { cloexec: argument & abi::fcntl::FD_CLOEXEC != 0, ..entry });
             Ok(0)
         }
         F_GETFL => Ok(i64::from(lookup(s, leader, fd)?.1.flags)),

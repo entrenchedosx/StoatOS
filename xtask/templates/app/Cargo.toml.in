@@ -5,11 +5,11 @@ edition = "2024"
 publish = false
 build = "build.rs"
 
-# A TigerOS app is a standalone Cargo package: it is not part of any workspace.
+# A StoatOS app is a standalone Cargo package: it is not part of any workspace.
 [workspace]
 
 # The app's testable logic lives in a library so it can be unit-tested on the
-# development machine; the TigerOS program in src/main.rs only draws and
+# development machine; the StoatOS program in src/main.rs only draws and
 # forwards events.
 [lib]
 name = "{{crate}}_logic"
@@ -21,11 +21,11 @@ path = "src/main.rs"
 test = false
 bench = false
 
-# The TigerOS SDK, by path (see tiger-app.toml).
+# The StoatOS SDK, by path (see stoat-app.toml).
 [dependencies]
-tiger-rt = { path = "{{sdk}}/crates/tiger-rt" }
-tiger-ui = { path = "{{sdk}}/crates/tiger-ui" }
-tiger-gfx = { path = "{{sdk}}/crates/tiger-gfx" }
+stoat-rt = { path = "{{sdk}}/crates/stoat-rt" }
+stoat-ui = { path = "{{sdk}}/crates/stoat-ui" }
+stoat-gfx = { path = "{{sdk}}/crates/stoat-gfx" }
 
 [profile.dev]
 opt-level = 2

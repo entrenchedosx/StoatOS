@@ -1,6 +1,6 @@
 /* Small POSIX system-identity and resource interfaces used by NSPR.
  *
- * TigerOS is single-user and single-host: there are no credentials to report,
+ * StoatOS is single-user and single-host: there are no credentials to report,
  * the host name is a fixed local name, and resource limits are constants the
  * kernel enforces. These functions report those facts instead of pretending a
  * configurable multi-user system exists. */
@@ -28,17 +28,17 @@ int uname(struct utsname *result)
         return -1;
     }
     memset(result, 0, sizeof *result);
-    COPY_FIELD(sysname, "TigerOS");
-    COPY_FIELD(nodename, "tiger");
+    COPY_FIELD(sysname, "StoatOS");
+    COPY_FIELD(nodename, "stoat");
     COPY_FIELD(release, "2.0");
-    COPY_FIELD(version, "TigerOS 2.0");
+    COPY_FIELD(version, "StoatOS 2.0");
     COPY_FIELD(machine, "x86_64");
     return 0;
 }
 
 int gethostname(char *name, size_t size)
 {
-    static const char hostname[] = "tiger";
+    static const char hostname[] = "stoat";
     if (!name) {
         errno = EFAULT;
         return -1;

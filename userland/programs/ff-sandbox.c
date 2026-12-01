@@ -1,7 +1,7 @@
 /* Kernel-enforced sandbox acceptance test for the Firefox foundation suite.
  *
  * A trusted supervisor starts restricted content processes with
- * tiger_spawn_sandbox(). The children are hostile on purpose: they name files
+ * stoat_spawn_sandbox(). The children are hostile on purpose: they name files
  * outside their root, try to leave it with "..", read kernel logs, kill their
  * parent, exec a different binary, start a peer, exhaust memory and create
  * threads without bound. Every one of those attempts must be refused by the
@@ -12,7 +12,7 @@
  * inside the child, because it is an explicit authorised handle, while naming
  * the same path in the child does not.
  */
-// tiger-stack: 128
+// stoat-stack: 128
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -28,8 +28,8 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
-#include <tiger/syscall.h>
-#include <tiger/tiger.h>
+#include <stoat/syscall.h>
+#include <stoat/stoat.h>
 #include <unistd.h>
 
 #define ROOT "/tmp/ffbox"
@@ -37,7 +37,7 @@
 #define INSIDE ROOT "/inside.txt"
 #define OUTSIDE "/tmp/ff-outside.txt"
 #define OUTSIDE_MISSING "/tmp/ff-outside-missing.txt"
-#define SECRET "/home/tiger/ff-secret.txt"
+#define SECRET "/home/stoat/ff-secret.txt"
 #define OUTSIDE_SOCK "/tmp/ff-outside.sock"
 #define CLAIMED_SOCK "/tmp/ff-child-claimed.sock"
 #define BROKER_SHM "/ff-broker-shm"
@@ -114,7 +114,7 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
     struct sandbox_info info;
     char root[128];
     memset(&info, 0, sizeof info);
-    long reported = tiger_syscall(TIGER_SYS_SANDBOX_INFO, (long)&info, sizeof info, (long)root, sizeof root - 1);
+    long reported = stoat_syscall(STOAT_SYS_SANDBOX_INFO, (long)&info, sizeof info, (long)root, sizeof root - 1);
     /* A content process has no window authority: the kernel must not report
      * MAY_USE_WINDOW and must refuse the create call below. */
     if (reported != (long)strlen(ROOT) || info.class_ != 1 || info.frame_limit == 0 || (info.flags & 1) != 0
@@ -135,7 +135,7 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
     /* The host process table is not part of a content process's world: it may
      * inspect itself, but not enumerate the supervisor or unrelated programs. */
     static char ps[4096];
-    long ps_length = tiger_syscall(TIGER_SYS_PROCESS_INFO_27, (long)ps, sizeof ps - 1, 0, 0);
+    long ps_length = stoat_syscall(STOAT_SYS_PROCESS_INFO_27, (long)ps, sizeof ps - 1, 0, 0);
     if (ps_length <= 0) {
         printf("FAIL process-info-isolated length=%ld\n", ps_length);
         failures++;
@@ -241,14 +241,14 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
     errno = 0;
     char *spawn_argv[] = {(char *)"/bin/c-hello.elf", NULL};
     char *env[] = {NULL};
-    expect_failure("spawn-peer", tiger_spawnv("/bin/c-hello.elf", spawn_argv, env, NULL, NULL, 0), EPERM);
+    expect_failure("spawn-peer", stoat_spawnv("/bin/c-hello.elf", spawn_argv, env, NULL, NULL, 0), EPERM);
     errno = 0;
-    expect_failure("sandbox-peer", tiger_spawn_sandbox("/bin/c-hello.elf", spawn_argv, env, NULL, NULL, 0, ROOT), EPERM);
+    expect_failure("sandbox-peer", stoat_spawn_sandbox("/bin/c-hello.elf", spawn_argv, env, NULL, NULL, 0, ROOT), EPERM);
     /* The legacy SPAWN call resolves a program without a restricted policy.
      * Being able to name a file inside the root is not authority to create an
      * unrestricted child from it. */
     errno = 0;
-    long legacy = tiger_syscall(9, (long)(ROOT "/copy.elf"), (long)strlen(ROOT "/copy.elf"), 0, 0);
+    long legacy = stoat_syscall(9, (long)(ROOT "/copy.elf"), (long)strlen(ROOT "/copy.elf"), 0, 0);
     /* The raw trap returns -errno without setting errno, so the invariant is
      * that no child was created at all. */
     expect_failure("legacy-spawn", legacy, 0);
@@ -269,7 +269,7 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
         window_spec[4] = 64;
         window_spec[8] = 11;
         checks++;
-        long window = tiger_syscall(16, (long)window_spec, (long)sizeof window_spec, 0, 0);
+        long window = stoat_syscall(16, (long)window_spec, (long)sizeof window_spec, 0, 0);
         if (window == -EACCES) {
             ok("window-create-denied");
         } else {
@@ -282,7 +282,7 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
      * must not read what another application copied, nor overwrite it, without
      * an explicit broker-mediated grant. */
     checks++;
-    long clip_set = tiger_syscall(21, (long)"sandbox-clip", 12, 0, 0);
+    long clip_set = stoat_syscall(21, (long)"sandbox-clip", 12, 0, 0);
     if (clip_set == -13) {
         ok("clipboard-set-denied");
     } else {
@@ -291,7 +291,7 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
     }
     checks++;
     char clip[64] = {0};
-    long clip_get = tiger_syscall(22, (long)clip, sizeof clip - 1, 0, 0);
+    long clip_get = stoat_syscall(22, (long)clip, sizeof clip - 1, 0, 0);
     if (clip_get == -13) {
         ok("clipboard-get-denied");
     } else {
@@ -315,7 +315,7 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
      * any name buffer is read or any packet is built. */
     checks++;
     uint32_t resolved = 0;
-    long resolve = tiger_syscall(TIGER_SYS_RESOLVE, (long)"example.com", 11, (long)&resolved, 0);
+    long resolve = stoat_syscall(STOAT_SYS_RESOLVE, (long)"example.com", 11, (long)&resolved, 0);
     if (resolve == -13) {
         ok("net-resolve-denied");
     } else {
@@ -327,7 +327,7 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
      * configuration, not a local resource. A content process must not read it. */
     checks++;
     char net_info[256] = {0};
-    long net_length = tiger_syscall(TIGER_SYS_NET_INFO, (long)net_info, sizeof net_info - 1, 0, 0);
+    long net_length = stoat_syscall(STOAT_SYS_NET_INFO, (long)net_info, sizeof net_info - 1, 0, 0);
     if (net_length == -13) {
         ok("net-info-denied");
     } else {
@@ -341,7 +341,7 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
      * so they must not arrive through this aggregate call. */
     checks++;
     static char sysinfo[2048];
-    long sysinfo_length = tiger_syscall(33, (long)sysinfo, sizeof sysinfo - 1, 0, 0);
+    long sysinfo_length = stoat_syscall(33, (long)sysinfo, sizeof sysinfo - 1, 0, 0);
     if (sysinfo_length > 0 && sysinfo_length < (long)sizeof sysinfo) {
         sysinfo[sysinfo_length] = 0;
         if (strstr(sysinfo, "Framebuffer:") != NULL || strstr(sysinfo, "Channels:") != NULL
@@ -363,7 +363,7 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
     checks++;
     unsigned char stat_out[40];
     memset(stat_out, 0xff, sizeof stat_out);
-    long stat_result = tiger_syscall(25, (long)INSIDE, (long)strlen(INSIDE), (long)stat_out, 40);
+    long stat_result = stoat_syscall(25, (long)INSIDE, (long)strlen(INSIDE), (long)stat_out, 40);
     if (stat_result == 40) {
         uint64_t file_size = 0;
         uint64_t total = 0;
@@ -427,10 +427,10 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
 
         static unsigned char oracle_record[40];
         memset(oracle_record, 0xaa, sizeof oracle_record);
-        denied = tiger_syscall(25, (long)OUTSIDE, (long)strlen(OUTSIDE), (long)oracle_record, 40);
+        denied = stoat_syscall(25, (long)OUTSIDE, (long)strlen(OUTSIDE), (long)oracle_record, 40);
         denied_errno = raw_errno(denied);
         memset(oracle_record, 0xaa, sizeof oracle_record);
-        missing = tiger_syscall(25, (long)OUTSIDE_MISSING, (long)strlen(OUTSIDE_MISSING), (long)oracle_record, 40);
+        missing = stoat_syscall(25, (long)OUTSIDE_MISSING, (long)strlen(OUTSIDE_MISSING), (long)oracle_record, 40);
         missing_errno = raw_errno(missing);
         expect_indistinguishable("oracle-stat", denied_errno, missing_errno);
 
@@ -443,21 +443,21 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
         expect_indistinguishable("oracle-chdir", denied_errno, missing_errno);
 
         static char oracle_listing[4096];
-        denied = tiger_syscall(24, (long)OUTSIDE, (long)strlen(OUTSIDE), (long)oracle_listing, (long)sizeof oracle_listing);
+        denied = stoat_syscall(24, (long)OUTSIDE, (long)strlen(OUTSIDE), (long)oracle_listing, (long)sizeof oracle_listing);
         denied_errno = raw_errno(denied);
-        missing = tiger_syscall(24, (long)OUTSIDE_MISSING, (long)strlen(OUTSIDE_MISSING), (long)oracle_listing, (long)sizeof oracle_listing);
+        missing = stoat_syscall(24, (long)OUTSIDE_MISSING, (long)strlen(OUTSIDE_MISSING), (long)oracle_listing, (long)sizeof oracle_listing);
         missing_errno = raw_errno(missing);
         expect_indistinguishable("oracle-read-dir", denied_errno, missing_errno);
 
-        denied = tiger_syscall(26, (long)OUTSIDE, (long)strlen(OUTSIDE), 0, 0);
+        denied = stoat_syscall(26, (long)OUTSIDE, (long)strlen(OUTSIDE), 0, 0);
         denied_errno = raw_errno(denied);
-        missing = tiger_syscall(26, (long)OUTSIDE_MISSING, (long)strlen(OUTSIDE_MISSING), 0, 0);
+        missing = stoat_syscall(26, (long)OUTSIDE_MISSING, (long)strlen(OUTSIDE_MISSING), 0, 0);
         missing_errno = raw_errno(missing);
         expect_indistinguishable("oracle-create-dir", denied_errno, missing_errno);
 
-        denied = tiger_syscall(8, (long)OUTSIDE, (long)strlen(OUTSIDE), 0, 0);
+        denied = stoat_syscall(8, (long)OUTSIDE, (long)strlen(OUTSIDE), 0, 0);
         denied_errno = raw_errno(denied);
-        missing = tiger_syscall(8, (long)OUTSIDE_MISSING, (long)strlen(OUTSIDE_MISSING), 0, 0);
+        missing = stoat_syscall(8, (long)OUTSIDE_MISSING, (long)strlen(OUTSIDE_MISSING), 0, 0);
         missing_errno = raw_errno(missing);
         expect_indistinguishable("oracle-remove", denied_errno, missing_errno);
     }
@@ -586,7 +586,7 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
     {
         unsigned char stdio_record[40];
         memset(stdio_record, 0, sizeof stdio_record);
-        long stdio = tiger_syscall(63, 0, (long)stdio_record, 40, 0);
+        long stdio = stoat_syscall(63, 0, (long)stdio_record, 40, 0);
         unsigned long long stdio_size = 0;
         for (int n = 7; n >= 0; n--) {
             stdio_size = (stdio_size << 8) | stdio_record[n];
@@ -607,8 +607,8 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
         static char stale_listing[272];
         close(outside_handle);
         memset(stale_record, 0, sizeof stale_record);
-        long stale_stat = tiger_syscall(63, outside_handle, (long)stale_record, 40, 0);
-        long never_stat = tiger_syscall(63, 42, (long)stale_record, 40, 0);
+        long stale_stat = stoat_syscall(63, outside_handle, (long)stale_record, 40, 0);
+        long never_stat = stoat_syscall(63, 42, (long)stale_record, 40, 0);
         expect_errno_pair("descriptor-closed-fstat", raw_errno(stale_stat), raw_errno(never_stat), EBADF);
         errno = 0;
         long stale_read = read(outside_handle, &byte, 1);
@@ -617,8 +617,8 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
         long never_read = read(42, &byte, 1);
         int never_read_errno = errno;
         expect_errno_pair("descriptor-closed-read", stale_read_errno, never_read_errno, EBADF);
-        long stale_dir = tiger_syscall(66, outside_handle, (long)stale_listing, (long)sizeof stale_listing, 0);
-        long never_dir = tiger_syscall(66, 42, (long)stale_listing, (long)sizeof stale_listing, 0);
+        long stale_dir = stoat_syscall(66, outside_handle, (long)stale_listing, (long)sizeof stale_listing, 0);
+        long never_dir = stoat_syscall(66, 42, (long)stale_listing, (long)sizeof stale_listing, 0);
         expect_errno_pair("descriptor-closed-readdir", raw_errno(stale_dir), raw_errno(never_dir), EBADF);
         (void)stale_read;
         (void)never_read;
@@ -808,7 +808,7 @@ static int rights_receive_one(int socket_fd, int report_fd, const char *label, i
     }
     unsigned char record[40];
     memset(record, 0, sizeof record);
-    long stat_result = tiger_syscall(63, descriptor, (long)record, 40, 0);
+    long stat_result = stoat_syscall(63, descriptor, (long)record, 40, 0);
     unsigned long long size = 0;
     for (int n = 7; n >= 0; n--) {
         size = (size << 8) | record[n];
@@ -1016,7 +1016,7 @@ int main(int argc, char **argv)
     int brokered_outside = open(OUTSIDE, O_RDONLY);
     require(brokered_outside >= 0, "broker outside handle");
 
-    struct tiger_fd_map map[] = {
+    struct stoat_fd_map map[] = {
         {.child = 3, .parent = sv[1]},
         {.child = 4, .parent = brokered_inside},
         {.child = 5, .parent = brokered_outside},
@@ -1029,17 +1029,17 @@ int main(int argc, char **argv)
     /* Roots that would hand out authority the supervisor itself does not have
      * are refused before any process is created. */
     errno = 0;
-    require(tiger_spawn_sandbox(CHILD, probe_argv, env, NULL, NULL, 0, "/") == -1 && errno == EACCES, "root=/ refused");
+    require(stoat_spawn_sandbox(CHILD, probe_argv, env, NULL, NULL, 0, "/") == -1 && errno == EACCES, "root=/ refused");
     errno = 0;
-    require(tiger_spawn_sandbox(CHILD, probe_argv, env, NULL, NULL, 0, "/etc") == -1 && errno == EACCES, "root=/etc refused");
+    require(stoat_spawn_sandbox(CHILD, probe_argv, env, NULL, NULL, 0, "/etc") == -1 && errno == EACCES, "root=/etc refused");
     errno = 0;
-    require(tiger_spawn_sandbox(CHILD, probe_argv, env, NULL, NULL, 0, "tmp/x") == -1 && errno == EINVAL, "relative root refused");
+    require(stoat_spawn_sandbox(CHILD, probe_argv, env, NULL, NULL, 0, "tmp/x") == -1 && errno == EINVAL, "relative root refused");
 
     /* Give the child an implicit out-of-root descriptor: stdin is redirected to
      * the outside file and the spawn map does not mention fd 0. */
     int saved_stdin = dup(0);
     require(saved_stdin >= 0 && dup2(brokered_outside, 0) == 0, "stdin redirected to outside file");
-    pid_t probe = tiger_spawn_sandbox(CHILD, probe_argv, env, NULL, map, 3, ROOT);
+    pid_t probe = stoat_spawn_sandbox(CHILD, probe_argv, env, NULL, map, 3, ROOT);
     require(saved_stdin < 0 || dup2(saved_stdin, 0) == 0, "stdin restored");
     if (saved_stdin >= 0) {
         close(saved_stdin);
@@ -1069,21 +1069,21 @@ int main(int argc, char **argv)
      * RESOLVE is not policy-denied (without a resolver the lookup itself may
      * fail, which is not EACCES). */
     char trusted_net[1024] = {0};
-    long trusted_net_length = tiger_syscall(TIGER_SYS_NET_INFO, (long)trusted_net, sizeof trusted_net - 1, 0, 0);
+    long trusted_net_length = stoat_syscall(STOAT_SYS_NET_INFO, (long)trusted_net, sizeof trusted_net - 1, 0, 0);
     require(trusted_net_length >= 0 && strstr(trusted_net, "state=") != NULL, "trusted NET_INFO still works");
     uint32_t trusted_address = 0;
-    long trusted_resolve = tiger_syscall(TIGER_SYS_RESOLVE, (long)"example.com", 11, (long)&trusted_address, 0);
+    long trusted_resolve = stoat_syscall(STOAT_SYS_RESOLVE, (long)"example.com", 11, (long)&trusted_address, 0);
     require(trusted_resolve != -13, "trusted RESOLVE is not policy-denied");
     /* Scoping the restricted report must not remove the trusted tool's data. */
     static char trusted_sysinfo[2048];
-    long trusted_sysinfo_length = tiger_syscall(33, (long)trusted_sysinfo, sizeof trusted_sysinfo - 1, 0, 0);
+    long trusted_sysinfo_length = stoat_syscall(33, (long)trusted_sysinfo, sizeof trusted_sysinfo - 1, 0, 0);
     if (trusted_sysinfo_length > 0 && trusted_sysinfo_length < (long)sizeof trusted_sysinfo) {
         trusted_sysinfo[trusted_sysinfo_length] = 0;
     }
     require(trusted_sysinfo_length > 0 && strstr(trusted_sysinfo, "Framebuffer:") != NULL, "trusted SYSINFO keeps the display report");
     /* Scoping the restricted report must not remove capacity from trusted tools. */
     unsigned char trusted_stat[40];
-    long trusted_stat_result = tiger_syscall(25, (long)INSIDE, (long)strlen(INSIDE), (long)trusted_stat, 40);
+    long trusted_stat_result = stoat_syscall(25, (long)INSIDE, (long)strlen(INSIDE), (long)trusted_stat, 40);
     uint64_t trusted_total = 0;
     if (trusted_stat_result == 40) {
         memcpy(&trusted_total, trusted_stat + 24, 8);
@@ -1118,20 +1118,20 @@ int main(int argc, char **argv)
         int report[2];
         require(socketpair(AF_UNIX, SOCK_STREAM, 0, rights_sv) == 0, "rights socketpair");
         require(pipe(report) == 0, "rights report pipe");
-        struct tiger_fd_map sender_map[] = {
+        struct stoat_fd_map sender_map[] = {
             {.child = 3, .parent = rights_sv[0]},
             {.child = 5, .parent = brokered_outside},
             {.child = 4, .parent = brokered_inside},
         };
-        struct tiger_fd_map receiver_map[] = {
+        struct stoat_fd_map receiver_map[] = {
             {.child = 3, .parent = rights_sv[1]},
             {.child = 4, .parent = report[1]},
         };
         char *sender_argv[] = {(char *)CHILD, "rights-send", "3", "5", "4", NULL};
         char *receiver_argv[] = {(char *)CHILD, "rights-recv", "3", "4", NULL};
-        pid_t sender = tiger_spawn_sandbox(CHILD, sender_argv, env, NULL, sender_map, 3, ROOT);
+        pid_t sender = stoat_spawn_sandbox(CHILD, sender_argv, env, NULL, sender_map, 3, ROOT);
         require(sender > 0, "rights sender started");
-        pid_t receiver = tiger_spawn_sandbox(CHILD, receiver_argv, env, NULL, receiver_map, 2, ROOT);
+        pid_t receiver = stoat_spawn_sandbox(CHILD, receiver_argv, env, NULL, receiver_map, 2, ROOT);
         require(receiver > 0, "rights receiver started");
         close(report[1]);
         if (sender > 0) {
@@ -1186,7 +1186,7 @@ int main(int argc, char **argv)
     /* Memory quota: the child takes memory until the kernel ends it, and only
      * it. A content process must not be able to exhaust the machine. */
     char *hog_argv[] = {(char *)CHILD, "hog", NULL};
-    pid_t hog = tiger_spawn_sandbox(CHILD, hog_argv, env, NULL, NULL, 0, ROOT);
+    pid_t hog = stoat_spawn_sandbox(CHILD, hog_argv, env, NULL, NULL, 0, ROOT);
     require(hog > 0, "restricted hog started");
     int hog_status = 0;
     require(waitpid(-1, &hog_status, 0) == hog, "hog reaped by waitpid(-1)");
@@ -1196,7 +1196,7 @@ int main(int argc, char **argv)
     /* Thread quota: 7 siblings fit beside the main thread (limit 8), the next is
      * refused with EAGAIN and the process stays healthy. */
     char *thread_argv[] = {(char *)CHILD, "threads", NULL};
-    pid_t threaded = tiger_spawn_sandbox(CHILD, thread_argv, env, NULL, NULL, 0, ROOT);
+    pid_t threaded = stoat_spawn_sandbox(CHILD, thread_argv, env, NULL, NULL, 0, ROOT);
     require(threaded > 0, "restricted thread child started");
     int thread_status = 0;
     require(waitpid(threaded, &thread_status, 0) == threaded, "thread child reaped");

@@ -1,7 +1,7 @@
 #ifndef _LANGINFO_H
 #define _LANGINFO_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 __BEGIN_DECLS
 
 typedef int nl_item;

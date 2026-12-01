@@ -6,7 +6,7 @@
 
 #![allow(dead_code)]
 
-use tiger_rt as rt;
+use stoat_rt as rt;
 
 /// Snapshot of the kernel window server's live counters.
 pub struct ServerState {

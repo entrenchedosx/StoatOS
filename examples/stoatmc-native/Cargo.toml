@@ -1,0 +1,38 @@
+[package]
+name = "stoatmc-native"
+version = "3.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+build = "build.rs"
+
+[features]
+# Selected only by the automated validation image, never an ordinary install.
+fault-probe = []
+
+[workspace]
+
+[dependencies]
+stoat-rt = { path = "../../crates/stoat-rt" }
+stoat-game = { path = "../../crates/stoat-game" }
+stoat-ui = { path = "../../crates/stoat-ui" }
+horizon-core = { path = "../../horizon-source/crates/horizon-core", default-features = false }
+libm = "=0.2.16"
+
+[[bin]]
+name = "stoatmc"
+path = "src/main.rs"
+test = false
+bench = false
+
+[profile.dev]
+opt-level = 2
+debug = false
+panic = "abort"
+
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 1
+debug = false
+panic = "abort"

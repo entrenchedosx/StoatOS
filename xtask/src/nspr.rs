@@ -1,13 +1,13 @@
-//! Mozilla NSPR 4.35 port for TigerOS.
+//! Mozilla NSPR 4.35 port for StoatOS.
 //!
 //! The official NSPR release tarball is downloaded into `build/ext/` and its
 //! SHA-256 is checked before anything is extracted. The verified tree is copied
-//! into a staging directory, where platform-dispatch patches and the TigerOS
-//! `_tiger.cfg`/`_tiger.h` are applied. Mozilla's NSPR sources are then compiled
+//! into a staging directory, where platform-dispatch patches and the StoatOS
+//! `_stoat.cfg`/`_stoat.h` are applied. Mozilla's NSPR sources are then compiled
 //! with the same freestanding Clang target as the rest of the C runtime and
 //! linked into `libnspr4.a`.
 //!
-//! `cargo xtask nspr --run` builds the guest test and boots TigerOS; the
+//! `cargo xtask nspr --run` builds the guest test and boots StoatOS; the
 //! decision about whether it passed is made from the guest's own output in the
 //! serial log, not on the host.
 
@@ -36,7 +36,7 @@ fn pristine_root() -> PathBuf {
 }
 
 pub fn source_root() -> PathBuf {
-    ext_root().join("tiger-src")
+    ext_root().join("stoat-src")
 }
 
 fn port_dir() -> PathBuf {
@@ -93,19 +93,19 @@ fn replace_once(text: &str, old: &str, new: &str, file: &str) -> Result<String> 
     Ok(text.replace(old, new))
 }
 
-/// Adds `|| defined(TIGER)` to exactly one preprocessor line, preserving the
+/// Adds `|| defined(STOAT)` to exactly one preprocessor line, preserving the
 /// line's trailing continuation backslash. Working line by line avoids embedding
 /// NSPR's continuation characters in Rust string literals.
-fn add_tiger_to_line(text: &str, needle: &str, file: &str) -> Result<String> {
+fn add_stoat_to_line(text: &str, needle: &str, file: &str) -> Result<String> {
     let mut count = 0;
     let mut lines = Vec::new();
     for line in text.lines() {
-        if line.contains(needle) && !line.contains("defined(TIGER)") {
+        if line.contains(needle) && !line.contains("defined(STOAT)") {
             let (body, continuation) = match line.strip_suffix('\\') {
                 Some(body) => (body, "\\"),
                 None => (line, ""),
             };
-            lines.push(format!("{body} || defined(TIGER) {continuation}"));
+            lines.push(format!("{body} || defined(STOAT) {continuation}"));
             count += 1;
         } else {
             lines.push(line.to_string());
@@ -117,18 +117,18 @@ fn add_tiger_to_line(text: &str, needle: &str, file: &str) -> Result<String> {
     Ok(lines.join("\n"))
 }
 
-/// Like add_tiger_to_line, but changes only the first matching line (used where
+/// Like add_stoat_to_line, but changes only the first matching line (used where
 /// two platform checks share a prefix but only one is the relevant branch).
-fn add_tiger_to_first_line(text: &str, needle: &str, file: &str) -> Result<String> {
+fn add_stoat_to_first_line(text: &str, needle: &str, file: &str) -> Result<String> {
     let mut done = false;
     let mut lines = Vec::new();
     for line in text.lines() {
-        if !done && line.contains(needle) && !line.contains("defined(TIGER)") {
+        if !done && line.contains(needle) && !line.contains("defined(STOAT)") {
             let (body, continuation) = match line.strip_suffix('\\') {
                 Some(body) => (body, "\\"),
                 None => (line, ""),
             };
-            lines.push(format!("{body} || defined(TIGER) {continuation}"));
+            lines.push(format!("{body} || defined(STOAT) {continuation}"));
             done = true;
         } else {
             lines.push(line.to_string());
@@ -140,10 +140,10 @@ fn add_tiger_to_first_line(text: &str, needle: &str, file: &str) -> Result<Strin
     Ok(lines.join("\n"))
 }
 
-/// Adds `|| defined(TIGER)` to the closest preceding `#if` line of an anchor.
+/// Adds `|| defined(STOAT)` to the closest preceding `#if` line of an anchor.
 /// Used where several platform lists share the same prefix but only the block
 /// containing the anchor is relevant.
-fn add_tiger_to_preceding_if(text: &str, anchor: &str, file: &str) -> Result<String> {
+fn add_stoat_to_preceding_if(text: &str, anchor: &str, file: &str) -> Result<String> {
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let anchor_index = lines.iter().position(|line| line.trim() == anchor).ok_or_else(|| format!("{file}: anchor {anchor:?} not found"))?;
     let mut at = anchor_index;
@@ -153,7 +153,7 @@ fn add_tiger_to_preceding_if(text: &str, anchor: &str, file: &str) -> Result<Str
     if !lines[at].starts_with("#if ") {
         return err(format!("{file}: no #if before {anchor:?}"));
     }
-    if lines[at].contains("defined(TIGER)") {
+    if lines[at].contains("defined(STOAT)") {
         return Ok(lines.join("\n"));
     }
     let line = lines[at].clone();
@@ -161,13 +161,13 @@ fn add_tiger_to_preceding_if(text: &str, anchor: &str, file: &str) -> Result<Str
         Some(body) => (body, "\\"),
         None => (line.as_str(), ""),
     };
-    lines[at] = format!("{body} || defined(TIGER) {continuation}");
+    lines[at] = format!("{body} || defined(STOAT) {continuation}");
     Ok(lines.join("\n"))
 }
 
-/// Inserts a TIGER priority branch before NSPR's Linux branch, which is the one
+/// Inserts a STOAT priority branch before NSPR's Linux branch, which is the one
 /// whose `PT_PRIO_MIN` uses `sched_get_priority_min`.
-fn insert_tiger_priority(text: &str) -> Result<String> {
+fn insert_stoat_priority(text: &str) -> Result<String> {
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let min_line = lines
         .iter()
@@ -183,8 +183,8 @@ fn insert_tiger_priority(text: &str) -> Result<String> {
     lines.splice(
         at..at,
         [
-            "#elif defined(TIGER)".to_string(),
-            "/* TigerOS runs one scheduling policy at one priority. */".to_string(),
+            "#elif defined(STOAT)".to_string(),
+            "/* StoatOS runs one scheduling policy at one priority. */".to_string(),
             "#define PT_PRIO_MIN            0".to_string(),
             "#define PT_PRIO_MAX            0".to_string(),
         ],
@@ -192,8 +192,8 @@ fn insert_tiger_priority(text: &str) -> Result<String> {
     Ok(lines.join("\n"))
 }
 
-/// Applies the platform-dispatch patches to the staged copy. They add a TIGER
-/// branch and the TIGER entries in the pthread platform lists; no NSPR algorithm
+/// Applies the platform-dispatch patches to the staged copy. They add a STOAT
+/// branch and the STOAT entries in the pthread platform lists; no NSPR algorithm
 /// or API is changed.
 fn apply_patches(staged: &Path) -> Result<()> {
     let prosdep = staged.join("pr/include/md/prosdep.h");
@@ -201,29 +201,29 @@ fn apply_patches(staged: &Path) -> Result<()> {
     let text = replace_once(
         &text,
         "#elif defined(LINUX) || defined(__GNU__) || defined(__GLIBC__)\n#include \"md/_linux.h\"",
-        "#elif defined(TIGER)\n#include \"md/_tiger.h\"\n\n#elif defined(LINUX) || defined(__GNU__) || defined(__GLIBC__)\n#include \"md/_linux.h\"",
+        "#elif defined(STOAT)\n#include \"md/_stoat.h\"\n\n#elif defined(LINUX) || defined(__GNU__) || defined(__GLIBC__)\n#include \"md/_linux.h\"",
         "prosdep.h",
     )?;
     std::fs::write(&prosdep, text)?;
 
     let pth = staged.join("pr/include/md/_pth.h");
     let text = std::fs::read_to_string(&pth)?;
-    let text = add_tiger_to_line(&text, "defined(AIX) || defined(SOLARIS)", "_pth.h invalid handle")?;
-    let text = add_tiger_to_line(&text, "defined(__GNU__)|| defined(__GLIBC__)", "_pth.h sigtimedwait")?;
-    let text = insert_tiger_priority(&text)?;
-    let text = add_tiger_to_line(&text, "defined(HPUX) || defined(SOLARIS)", "_pth.h yield")?;
+    let text = add_stoat_to_line(&text, "defined(AIX) || defined(SOLARIS)", "_pth.h invalid handle")?;
+    let text = add_stoat_to_line(&text, "defined(__GNU__)|| defined(__GLIBC__)", "_pth.h sigtimedwait")?;
+    let text = insert_stoat_priority(&text)?;
+    let text = add_stoat_to_line(&text, "defined(HPUX) || defined(SOLARIS)", "_pth.h yield")?;
     std::fs::write(&pth, text)?;
 
     // ptio.c chooses the select() fd_set argument type before NSPR's platform
-    // header is visible. Add TigerOS to that platform list; select() itself is
+    // header is visible. Add StoatOS to that platform list; select() itself is
     // not used because _PR_USE_POLL is in effect.
     let ptio = staged.join("pr/src/pthreads/ptio.c");
     let text = std::fs::read_to_string(&ptio)?;
-    let text = add_tiger_to_first_line(&text, "#elif (defined(AIX) && !defined(AIX4_1))", "ptio.c select fd_set type")?;
-    let text = add_tiger_to_preceding_if(&text, "#define _PR_FCNTL_FLAGS O_NONBLOCK", "ptio.c fcntl flags")?;
+    let text = add_stoat_to_first_line(&text, "#elif (defined(AIX) && !defined(AIX4_1))", "ptio.c select fd_set type")?;
+    let text = add_stoat_to_preceding_if(&text, "#define _PR_FCNTL_FLAGS O_NONBLOCK", "ptio.c fcntl flags")?;
     std::fs::write(&ptio, text)?;
 
-    // uxrng.c has a platform-selected noise source. TigerOS gets its own branch
+    // uxrng.c has a platform-selected noise source. StoatOS gets its own branch
     // backed by the real ABI 1.12 GETRANDOM call rather than a /dev/urandom
     // assumption or a clock-only fallback.
     let uxrng = staged.join("pr/src/md/unix/uxrng.c");
@@ -231,8 +231,8 @@ fn apply_patches(staged: &Path) -> Result<()> {
     let text = replace_once(
         &text,
         "#elif (defined(LINUX) || defined(FREEBSD)",
-        "#elif defined(TIGER)\n\n#include <sys/random.h>\n\nstatic size_t\nGetHighResClock(void *buf, size_t maxbytes)\n{\n    ssize_t n = getrandom(buf, maxbytes, 0);\n    return (n > 0) ? (size_t)n : 0;\n}\n\n#elif (defined(LINUX) || defined(FREEBSD)",
-        "uxrng.c TIGER getrandom branch",
+        "#elif defined(STOAT)\n\n#include <sys/random.h>\n\nstatic size_t\nGetHighResClock(void *buf, size_t maxbytes)\n{\n    ssize_t n = getrandom(buf, maxbytes, 0);\n    return (n > 0) ? (size_t)n : 0;\n}\n\n#elif (defined(LINUX) || defined(FREEBSD)",
+        "uxrng.c STOAT getrandom branch",
     )?;
     std::fs::write(&uxrng, text)?;
     Ok(())
@@ -242,8 +242,8 @@ const PATCH_REVISION: &str = "5";
 
 fn stage(pristine: &Path) -> Result<PathBuf> {
     let staged = source_root();
-    let marker = staged.join("pr/include/md/_tiger.h");
-    let revision_file = staged.join(".tiger-patch-revision");
+    let marker = staged.join("pr/include/md/_stoat.h");
+    let revision_file = staged.join(".stoat-patch-revision");
     let revision = std::fs::read_to_string(&revision_file).unwrap_or_default();
     if !marker.is_file() || revision.trim() != PATCH_REVISION {
         let _ = std::fs::remove_dir_all(&staged);
@@ -251,10 +251,10 @@ fn stage(pristine: &Path) -> Result<PathBuf> {
         apply_patches(&staged)?;
         std::fs::write(&revision_file, PATCH_REVISION)?;
     }
-    // The TigerOS headers are ours and may change independently of the
+    // The StoatOS headers are ours and may change independently of the
     // extracted Mozilla tree: copy them on every build.
-    std::fs::copy(port_dir().join("_tiger.cfg"), staged.join("pr/include/md/_tiger.cfg"))?;
-    std::fs::copy(port_dir().join("_tiger.h"), staged.join("pr/include/md/_tiger.h"))?;
+    std::fs::copy(port_dir().join("_stoat.cfg"), staged.join("pr/include/md/_stoat.cfg"))?;
+    std::fs::copy(port_dir().join("_stoat.h"), staged.join("pr/include/md/_stoat.h"))?;
     // NSPR's makefiles generate these build-identification headers in the
     // object directory. The manual cross-build has no make step, so emit the
     // same small headers that the version modules include.
@@ -269,7 +269,7 @@ fn stage(pristine: &Path) -> Result<PathBuf> {
     std::fs::write(staged.join("pr/include/private/_pr_bld.h"), bld)?;
     // NSPR's configure step copies the selected md/*.cfg to prcpucfg.h; the
     // manual build has to generate the same public header itself.
-    std::fs::copy(port_dir().join("_tiger.cfg"), staged.join("pr/include/prcpucfg.h"))?;
+    std::fs::copy(port_dir().join("_stoat.cfg"), staged.join("pr/include/prcpucfg.h"))?;
     Ok(staged)
 }
 
@@ -361,7 +361,7 @@ const SOURCES: &[&str] = &[
     "lib/libc/src/strtok.c",
 ];
 
-const DEFINES: &[&str] = &["XP_UNIX", "TIGER", "_PR_PTHREADS", "_NSPR_BUILD_", "_PR_POLL_AVAILABLE", "_PR_USE_POLL", "HAVE_SOCKLEN_T"];
+const DEFINES: &[&str] = &["XP_UNIX", "STOAT", "_PR_PTHREADS", "_NSPR_BUILD_", "_PR_POLL_AVAILABLE", "_PR_USE_POLL", "HAVE_SOCKLEN_T"];
 
 /// Compiles NSPR into `build/c/ports/nspr/libnspr4.a` and returns the archive
 /// with its staged include tree. Other Mozilla components (NSS) link this same
@@ -412,14 +412,14 @@ pub struct Build {
 }
 
 /// Compiles one guest program in `userland/ports/nspr` and links it against the
-/// NSPR archive. The stack bound matches the `// tiger-stack:` comment in the
+/// NSPR archive. The stack bound matches the `// stoat-stack:` comment in the
 /// sources; NSPR's poll and thread start-up paths are deeper than a plain C
 /// program's.
 fn build_program(toolchain: &Toolchain, libc: &Libc, source: &Path, archive: &Path, name: &str) -> Result<PathBuf> {
     let out = cbuild::output_dir().join("ports/nspr");
     let object = out.join(format!("{name}.o"));
     let include_dirs = [source.join("pr/include")];
-    let defines: Vec<String> = vec!["XP_UNIX".to_string(), "TIGER".to_string()];
+    let defines: Vec<String> = vec!["XP_UNIX".to_string(), "STOAT".to_string()];
     cbuild::compile(
         toolchain,
         &Compile {
@@ -479,7 +479,7 @@ fn serve_http(stop: Arc<AtomicBool>, hits: Arc<AtomicUsize>) -> Result<u16> {
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                     let mut request = [0u8; 2048];
                     let _ = stream.read(&mut request);
-                    let body = b"Mozilla NSPR on TigerOS\n";
+                    let body = b"Mozilla NSPR on StoatOS\n";
                     let header = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                         body.len()
@@ -538,10 +538,10 @@ pub fn run(opts: &Options) -> Result<()> {
     // The integration program reads this file through NSPR's own file API, so
     // the fixture values travel through the guest's filesystem, not argv.
     let config = format!("host=10.0.2.2\nport=8080\nudp_port={udp_port}\nname=example.com\n");
-    let resources = vec![("/usr/share/tiger/nspr-mozilla.conf".to_string(), config.into_bytes())];
+    let resources = vec![("/usr/share/stoat/nspr-mozilla.conf".to_string(), config.into_bytes())];
     let programs = vec![("c-nsprtest".to_string(), build.test.clone()), ("c-nsprmoz".to_string(), build.app.clone())];
     let startup = vec!["c-nsprtest".to_string()];
-    let image = crate::build_image_with_resources(false, &[], None, &programs, &startup, Some("tigeros-nspr.img"), &resources)?;
+    let image = crate::build_image_with_resources(false, &[], None, &programs, &startup, Some("stoatos-nspr.img"), &resources)?;
 
     let evidence = util::build_dir().join("nspr");
     std::fs::create_dir_all(&evidence)?;
@@ -561,7 +561,7 @@ pub fn run(opts: &Options) -> Result<()> {
         qmp_stdio: true,
         absolute_pointer: true,
     };
-    println!("booting TigerOS with NSPR {VERSION} and the integration program ({} MiB)...", opts.memory_mib);
+    println!("booting StoatOS with NSPR {VERSION} and the integration program ({} MiB)...", opts.memory_mib);
     let mut child = qemu::command(&qemu_config)?.spawn().map_err(|e| format!("cannot start QEMU: {e}"))?;
     let mut qmp = qemu::Qmp::from_child(&mut child)?;
     let outcome = wait_for_all(&mut child, &serial, &["nspr: DONE", "nsprmoz: DONE"], Duration::from_secs(900));

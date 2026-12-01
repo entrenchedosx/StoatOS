@@ -1,7 +1,7 @@
-/* TigerOS static-build adaptation of NSS lib/pk11wrap/pk11load.c.
+/* StoatOS static-build adaptation of NSS lib/pk11wrap/pk11load.c.
  *
  * The only difference from the authentic NSS 3.28.6 source is the internal
- * softoken branch: TigerOS links softoken into the executable, so it resolves
+ * softoken branch: StoatOS links softoken into the executable, so it resolves
  * NSC_GetFunctionList/NSC_ModuleDBFunc directly instead of calling
  * PR_LoadLibrary for libsoftokn3.so. No other module-loading logic is changed.
  * Source: Firefox 52.9.0esr security/nss/lib/pk11wrap/pk11load.c (MPL 2.0).
@@ -409,7 +409,7 @@ secmod_LoadPKCS11Module(SECMODModule *mod, SECMODModule **oldModule)
     /* intenal modules get loaded from their internal list */
     if (mod->internal && (mod->dllName == NULL)) {
         /*
-         * TigerOS static build: softoken is linked into this executable, not
+         * StoatOS static build: softoken is linked into this executable, not
          * shipped as libsoftokn3.so. Resolve the same NSC entry points that
          * NSS would obtain with PR_LoadLibrary/PR_FindSymbol. Everything else
          * in the internal-module path is unchanged.
@@ -418,7 +418,7 @@ secmod_LoadPKCS11Module(SECMODModule *mod, SECMODModule **oldModule)
         extern CK_RV NSC_ModuleDBFunc(CK_ULONG, char *, void *);
 
         if (mod->isFIPS) {
-            /* The FIPS token wrapper is not part of the TigerOS build. */
+            /* The FIPS token wrapper is not part of the StoatOS build. */
             return SECFailure;
         }
         entry = (CK_C_GetFunctionList)NSC_GetFunctionList;

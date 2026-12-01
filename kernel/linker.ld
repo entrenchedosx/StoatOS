@@ -1,4 +1,4 @@
-/* TigerOS kernel linker script.
+/* StoatOS kernel linker script.
  *
  * Higher-half layout required by the Limine boot protocol: the image is linked
  * at 0xffffffff80000000 and split into three page-aligned PT_LOAD segments so the

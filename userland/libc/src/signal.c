@@ -13,7 +13,7 @@ sighandler_t signal(int number, sighandler_t handler)
     /* The six-argument form is required: SIGACTION reads r8 as the optional
      * "previous action" pointer, and the plain four-argument trap leaves r8
      * holding whatever the compiler last put there. */
-    long previous = tiger_syscall6(TIGER_SYS_SIGACTION, number, (long)handler, 0, 0, 0, 0);
+    long previous = stoat_syscall6(STOAT_SYS_SIGACTION, number, (long)handler, 0, 0, 0, 0);
     if (previous < 0) {
         errno = (int)-previous;
         return SIG_ERR;
@@ -32,7 +32,7 @@ int sigaction(int number, const struct sigaction *action, struct sigaction *prev
         flags = (long)action->sa_flags;
     }
     unsigned char old[24];
-    long result = tiger_syscall6(TIGER_SYS_SIGACTION, number, handler, mask, flags, previous ? (long)old : 0, 0);
+    long result = stoat_syscall6(STOAT_SYS_SIGACTION, number, handler, mask, flags, previous ? (long)old : 0, 0);
     if (result < 0) {
         errno = (int)-result;
         return -1;
@@ -50,7 +50,7 @@ int sigaction(int number, const struct sigaction *action, struct sigaction *prev
 
 int sigprocmask(int how, const sigset_t *set, sigset_t *previous)
 {
-    long result = tiger_syscall(TIGER_SYS_SIGPROCMASK, how, (long)set, (long)previous, 0);
+    long result = stoat_syscall(STOAT_SYS_SIGPROCMASK, how, (long)set, (long)previous, 0);
     if (result < 0) {
         errno = (int)-result;
         return -1;
@@ -105,7 +105,7 @@ int sigismember(const sigset_t *set, int number)
 
 int sigaltstack(const stack_t *stack, stack_t *previous)
 {
-    long result = tiger_syscall(TIGER_SYS_SIGALTSTACK, (long)stack, (long)previous, 0, 0);
+    long result = stoat_syscall(STOAT_SYS_SIGALTSTACK, (long)stack, (long)previous, 0, 0);
     if (result < 0) {
         errno = (int)-result;
         return -1;
@@ -115,7 +115,7 @@ int sigaltstack(const stack_t *stack, stack_t *previous)
 
 int kill(pid_t pid, int number)
 {
-    long result = tiger_syscall(TIGER_SYS_KILL_28, pid, number, 0, 0);
+    long result = stoat_syscall(STOAT_SYS_KILL_28, pid, number, 0, 0);
     if (result < 0) {
         errno = (int)-result;
         return -1;

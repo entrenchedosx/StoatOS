@@ -7,7 +7,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use tiger_gfx::color::Color;
+use stoat_gfx::color::Color;
 
 use super::html::{Document, NodeKind};
 

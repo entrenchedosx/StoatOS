@@ -1,10 +1,10 @@
 # Native applications and deployment
 
-**Purpose:** document the external Cargo-app path and the deployment boundary for assets and TigerMC.
-**Assumes:** the [SDK tutorial](SDK.md) and [ABI contract](ABI.md); use [APPS.md](APPS.md) for `.tapp` packaging
+**Purpose:** document the external Cargo-app path and the deployment boundary for assets and StoatMC.
+**Assumes:** the [SDK tutorial](SDK.md) and [ABI contract](ABI.md); use [APPS.md](APPS.md) for `.sapp` packaging
 and [STATUS.md](STATUS.md) for current capability status.
 
-TigerOS can build and launch a Rust application from a Cargo package that is not
+StoatOS can build and launch a Rust application from a Cargo package that is not
 part of the operating-system workspace. The example
 [`examples/native-gallery`](../examples/native-gallery) exercises the complete
 path: an independently compiled ELF, a persistent `/home` round trip, and a
@@ -28,19 +28,19 @@ steps are visible in the output:
    `PT_TLS` segments.
 3. The ELF is copied to `build/apps/<name>.elf` and added to the initramfs as
    `/bin/<name>.elf`. `/etc/startup-apps` lists it.
-4. `--run` boots the generated `build/tigeros-native.img` under QEMU, waits for
+4. `--run` boots the generated `build/stoatos-native.img` under QEMU, waits for
    the application's `<name> WINDOW` marker, asks QMP for a PNG screenshot, and
    requires `<name> PASS`, successful process exit and address-space reaping. Evidence is written to
    `build/native/`.
 
 ## Application contract
 
-An external app is a normal `#![no_std] #![no_main]` TigerOS binary:
+An external app is a normal `#![no_std] #![no_main]` StoatOS binary:
 
 ```rust
 #![no_std]
 #![no_main]
-use tiger_rt as rt;
+use stoat_rt as rt;
 
 rt::entry!(main);
 
@@ -50,7 +50,7 @@ fn main() -> ! {
 }
 ```
 
-It uses the public `tiger-rt`, `tiger-ui` and `tiger-gfx` crates. The app:
+It uses the public `stoat-rt`, `stoat-ui` and `stoat-gfx` crates. The app:
 
 * must link against `userspace/linker.ld` with the low-address userspace code
   model;
@@ -60,7 +60,7 @@ It uses the public `tiger-rt`, `tiger-ui` and `tiger-gfx` crates. The app:
   futexes, filesystem calls and the window protocol;
 * has at most 64 threads; the global limit is 512 tasks and 128 process leaders;
 * can write only under `/home` and `/tmp`;
-* has no Rust `std`, libc or pthreads. The raw ABI includes demand-paged `mmap`, file snapshots, signals and shared memory; `tiger-rt` wraps only a subset, so use raw syscalls where a wrapper is absent.
+* has no Rust `std`, libc or pthreads. The raw ABI includes demand-paged `mmap`, file snapshots, signals and shared memory; `stoat-rt` wraps only a subset, so use raw syscalls where a wrapper is absent.
 
 The app must print its own deployment markers if `cargo xtask native --run` is
 used. The convention is `<name> WINDOW ...` once a window has been painted and
@@ -74,8 +74,8 @@ native-gallery PASS fs gui external-build
 ## The native-gallery demo
 
 The demo verifies `VERSION == 1`, writes and reads back
-`/home/tiger/native-gallery.txt`, removes it, creates a 640x360 shared-memory
-window, paints a TigerUI scene, keeps the window visible for eight seconds and
+`/home/stoat/native-gallery.txt`, removes it, creates a 640x360 shared-memory
+window, paints a StoatUI scene, keeps the window visible for eight seconds and
 exits 0. A captured run produced:
 
 ```text
@@ -111,7 +111,7 @@ Horizon client still needs additional platform work; the 0.4 game-extension
 partial component workflow is described below.
 
 
-## Game assets and the native TigerMC component (0.4 game extension)
+## Game assets and the native StoatMC component (0.4 game extension)
 
 An external application can supply a selected read-only resource directory:
 
@@ -127,17 +127,17 @@ resident RAM files in this initial deployment path; disk-backed asset streaming 
 installation of a complete game resource tree remain future work. The ESP grows
 when the selected executable and resource pack exceed its original size.
 
-The TigerMC workflow checks the installed compiler is the validated Rust 1.99.1
+The StoatMC workflow checks the installed compiler is the validated Rust 1.99.1
 (`rustc 1.99.1`, commit `58cf8f9c3`) and uses the committed Cargo lockfiles.
 The root `stable` alias stays installed; a changed compiler version is rejected
-until explicitly validated and the game build gate updated. It builds `examples/tigermc-native` as `/bin/tigermc.elf` and
-packages `build/tigermc-assets/` at `/share/tigermc`. If the default pack is
+until explicitly validated and the game build gate updated. It builds `examples/stoatmc-native` as `/bin/stoatmc.elf` and
+packages `build/stoatmc-assets/` at `/share/stoatmc`. If the default pack is
 missing, it runs the host exporter against the supplied prepared resources and
-then the Python texture packager (Pillow required; set `TIGEROS_PYTHON` to select
+then the Python texture packager (Pillow required; set `STOATOS_PYTHON` to select
 the interpreter). Existing complete exports are reused; partial exports are kept
 and a fresh output directory is chosen. `--assets` supplies an explicit pack and
 disables automatic preparation. To regenerate after source or resource changes,
-run the exporter into a fresh path and run `tools/package_tigermc.py --world
+run the exporter into a fresh path and run `tools/package_stoatmc.py --world
 <new-world.bin> --output <new-pack>`; pass that selected pack through `--assets`.
 Automatic source fingerprint invalidation of a pre-existing pack is not yet
 implemented. Deployment manifests under `build/apps/*-deployment.sha256` record
@@ -146,18 +146,18 @@ using actual Horizon code and exported game world data; it is not the complete
 Horizon gameplay client, a Rust `std` implementation or a GPU backend.
 
 ```powershell
-cargo xtask tigermc                       # install a launcher-driven image
-cargo xtask tigermc --run --tcg --mem 1024 # build and run the native integration suite
-cargo xtask run --existing-image build/tigeros-tigermc.img --tcg --mem 1024
+cargo xtask stoatmc                       # install a launcher-driven image
+cargo xtask stoatmc --run --tcg --mem 1024 # build and run the native integration suite
+cargo xtask run --existing-image build/stoatos-stoatmc.img --tcg --mem 1024
 ```
 
-The interactive command boots the exact packaged image. Click the Tiger Desktop
-launcher and select TigerMC. This optional launcher entry exists only when
-`/bin/tigermc.elf` is installed; the process receives no privileged capabilities.
+The interactive command boots the exact packaged image. Click the Stoat Desktop
+launcher and select StoatMC. This optional launcher entry exists only when
+`/bin/stoatmc.elf` is installed; the process receives no privileged capabilities.
 Rebuilding the normal OS image does not compile the game or package its assets.
 
 The integration suite uses its own fresh writable data image and retains results
-in `build/validation/tigermc-<accelerator>-<memory>m[-runN]/`. It sends real emulated
+in `build/validation/stoatmc-<accelerator>-<memory>m[-runN]/`. It sends real emulated
 keyboard and pointer events, captures screenshots, asks the component to save and
 exit, requires exit status zero and address-space reaping, launches again by a
 mouse click on the filtered launcher row, and boots a second VM with the same disk
@@ -165,16 +165,15 @@ to verify persistence of the component's native state. This state is explicitly
 not a complete Minecraft world save. Run a preserved test image without rebuilding:
 
 ```powershell
-cargo xtask tigermc --run --existing-image build/tigeros-tigermc.img --tcg --mem 512
+cargo xtask stoatmc --run --existing-image build/stoatos-stoatmc.img --tcg --mem 512
 ```
 
 Build availability alone does not establish gameplay correctness, Minecraft parity,
 performance or successful QEMU execution. The current tree was executed with
-`cargo xtask tigermc --run --tcg --mem 1024`: **13/13 checks over two boots**, including
+`cargo xtask stoatmc --run --tcg --mem 1024`: **13/13 checks over two boots**, including
 QMP keyboard/pointer input, a 121,478-pixel frame change before reboot, a
 170,258-pixel change after reboot, exit status 0, address-space reaping, a launcher
-relaunch with saved camera state, and `tigermc RELOAD` after a complete VM restart.
+relaunch with saved camera state, and `stoatmc RELOAD` after a complete VM restart.
 See [VALIDATION.md](VALIDATION.md) and the real
-[scene screenshot](images/tigermc-native.png) and
-[relaunched viewer](images/tigermc-relaunched.png). This is a partial native CPU viewer
+archived scene and relaunch captures from the original port. This is a partial native CPU viewer
 over actual Horizon terrain data and textures, not the original gameplay client.

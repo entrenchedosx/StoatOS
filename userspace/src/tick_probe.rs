@@ -8,7 +8,7 @@
 extern crate alloc;
 
 use alloc::format;
-use tiger_rt as rt;
+use stoat_rt as rt;
 
 rt::entry!(main);
 

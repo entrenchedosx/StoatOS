@@ -1,13 +1,13 @@
-// TigerOS dnstest: resolves a fixed list of names through the kernel resolver and prints, for each,
+// StoatOS dnstest: resolves a fixed list of names through the kernel resolver and prints, for each,
 // the address or the errno and how long the lookup took. It is driven by the host-side DNS fixture
 // (`cargo xtask dnstest`), which answers each name in a scripted way and counts the queries it saw.
-// tiger-stack: 96
+// stoat-stack: 96
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netdb.h>
 #include <stdio.h>
 #include <string.h>
-#include <tiger/tiger.h>
+#include <stoat/stoat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -38,7 +38,7 @@ int main(void)
     char text[512];
     /* The interface is configured statically, but the NIC is only polled once the desktop loop runs. */
     for (int attempt = 0; attempt < 100; attempt++) {
-        long length = tiger_syscall(TIGER_SYS_NET_INFO, (long)text, (long)(sizeof text - 1), 0, 0);
+        long length = stoat_syscall(STOAT_SYS_NET_INFO, (long)text, (long)(sizeof text - 1), 0, 0);
         if (length > 0) {
             text[length] = 0;
             if (strstr(text, "state=connected")) {

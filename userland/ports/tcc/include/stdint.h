@@ -1,6 +1,6 @@
-/* TigerOS SDK <stdint.h> for TinyCC.
+/* StoatOS SDK <stdint.h> for TinyCC.
  *
- * Clang supplies this fixed-width integer header itself, so TigerOS's libc
+ * Clang supplies this fixed-width integer header itself, so StoatOS's libc
  * headers include it without shipping a copy. TinyCC only bundles stdarg.h,
  * stddef.h, stdbool.h, float.h and varargs.h, so the SDK provides it here.
  * The target is x86-64 only: `long` is 64 bits, as the System V ABI requires.

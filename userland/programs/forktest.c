@@ -6,7 +6,7 @@
  * descriptor description (and its offset) was inherited, and that waitpid
  * reports the child's exit status.
  */
-// tiger-stack: 96
+// stoat-stack: 96
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>

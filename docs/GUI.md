@@ -1,8 +1,8 @@
-# TigerUI and graphical ABI v1
+# StoatUI and graphical ABI v1
 
-TigerOS 0.2 uses a native userspace drawing library and a process-owned window
-protocol. `tiger-protocol` defines the allocation-free wire types; `tiger-rt`
-owns syscall wrappers and the userspace allocator; `tiger-ui` owns client pixel
+StoatOS 0.2 uses a native userspace drawing library and a process-owned window
+protocol. `stoat-protocol` defines the allocation-free wire types; `stoat-rt`
+owns syscall wrappers and the userspace allocator; `stoat-ui` owns client pixel
 surfaces, event decoding, drawing primitives and reusable controls. Applications
 compile as ordinary standalone Rust ELF files for `x86_64-unknown-none`.
 
@@ -16,11 +16,11 @@ These source inclusions are a transitional source layout, not calls into Ring 0.
 ## Compatibility and representation
 
 The original syscall ABI calls 0–15 and `VERSION == 1` are preserved. Graphical
-protocol version `tiger_protocol::GUI_VERSION == 1` adds calls 16–23 and 39; the settings and process-message calls 40–42 were added later without changing any v1 layout. It uses
+protocol version `stoat_protocol::GUI_VERSION == 1` adds calls 16–23 and 39; the settings and process-message calls 40–42 were added later without changing any v1 layout. It uses
 the existing `int 0x80` entry: operation in RAX, arguments in RDI, RSI, RDX and
 R10, signed result in RAX. Negative results are errors, including `-22` invalid
 arguments, `-14` inaccessible user memory and `-38` unsupported operation.
-Applications should use `tiger-rt`, rather than copying these numbers.
+Applications should use `stoat-rt`, rather than copying these numbers.
 
 All wire fields are fixed-width integers or fixed byte arrays in `repr(C)`
 structures; none contain Rust enums, references, booleans or uninitialized
@@ -50,7 +50,7 @@ killed, or faults. Clients should also destroy windows on orderly shutdown.
 
 `CreateSpec` contains `width`, `height`, `kind`, `flags` (four u32 fields), then
 96 title bytes. The title is UTF-8 terminated by zero with zeroed trailing bytes;
-the longest title is 95 bytes. TigerUI truncates display titles at a valid UTF-8
+the longest title is 95 bytes. StoatUI truncates display titles at a valid UTF-8
 boundary so long filenames remain openable; the raw protocol rejects malformed
 or overlong titles. Client areas are bounded to 64–1920 pixels wide
 and 64–1080 pixels high, with at most four windows per process. `kind` is the
@@ -115,7 +115,7 @@ then wait with a bounded timeout for the application's next tick. Waiting is
 a scheduling primitive, not a busy poll. Queue overflow is observable through
 the overflow event; v1 has no delivery guarantee for every pointer motion.
 The clipboard is a shared, bounded 64 KiB service. Text is UTF-8. File selections
-use a versioned `TIGER-FILES/1` payload (`move` or `copy`, then absolute paths,
+use a versioned `STOAT-FILES/1` payload (`move` or `copy`, then absolute paths,
 one per line) with limits of 128 paths and 2048 bytes per path. `CLIP_SET` and
 `CLIP_GET` still carry text; the typed payload is interpreted by Files at paste
 time, never by the kernel as an implicit file operation. The store is copied into
@@ -127,10 +127,10 @@ before displaying it. Closing after Save/Discard exits normally; Cancel keeps
 the application running. Ignoring close without cancelling may be terminated
 by the shell, so a crashed client cannot leave an immortal window.
 
-## TigerUI application interface
+## StoatUI application interface
 
 ```rust,ignore
-use tiger_ui::{Window, UiEvent};
+use stoat_ui::{Window, UiEvent};
 
 let mut window = Window::create("Example", 640, 440, 2)?;
 loop {
@@ -142,7 +142,7 @@ loop {
         }
     }
     let mut canvas = window.surface_mut().canvas();
-    // Paint labels/buttons/editor using the normal tiger-gfx Canvas.
+    // Paint labels/buttons/editor using the normal stoat-gfx Canvas.
     drop(canvas);
     window.present()?;
     window.wait(100)?;
@@ -189,9 +189,9 @@ File kind 0 means regular file, 1 means directory.
 files use multiple bounded calls. Sync success reflects the storage driver's
 implemented flushing behavior, not an untested power-loss guarantee.
 
-## TigerUI controls
+## StoatUI controls
 
-`tiger-ui` supplies the window wrapper and portable control models that every
+`stoat-ui` supplies the window wrapper and portable control models that every
 application shares. They only map events to state; applications keep their data
 and layout, and painting reuses the same widget code as the desktop shell.
 
@@ -204,18 +204,18 @@ and layout, and painting reuses the same widget code as the desktop shell.
 | `ContextMenu` | popup kept inside a bounding rectangle (flips at edges), disabled entries, separators, keyboard navigation |
 | `Scroll`, `Layout`, `list_row`, `menu_item` | scrolling arithmetic and shared row/menu painters |
 
-Tiger Processes is built from `ListView`, `Button` and `TextField`. Notes, Files,
+Stoat Processes is built from `ListView`, `Button` and `TextField`. Notes, Files,
 Terminal, Settings and About share their painting code with the kernel-hosted
 compatibility versions, so there is one implementation of each application.
 `ContextMenu` has host tests but no application uses it yet.
 
 ## Validation boundaries
 
-`cargo test -p tiger-protocol -p tiger-ui -p tiger-rt` covers exact wire layouts,
+`cargo test -p stoat-protocol -p stoat-ui -p stoat-rt` covers exact wire layouts,
 title/dimension limits, all key values/modifier combinations, malformed key and
 pointer events, surface overflow/stride/length rejection, full-HD tile coverage,
 narrow-damage stride accounting, UTF-8 field editing and layout/scroll bounds.
-`cargo check -p tiger-rt -p tiger-ui --target x86_64-unknown-none` verifies that
+`cargo check -p stoat-rt -p stoat-ui --target x86_64-unknown-none` verifies that
 the runtime allocator and toolkit compile for the real userspace target.
 
 These host checks do not by themselves establish GUI isolation, focus,
@@ -243,7 +243,7 @@ partial results are reported and are not described as atomic.
 
 ## Tooltip and cursor APIs
 
-`tiger_ui::widgets::tooltip` and `tooltip_rect` provide a reusable card painter
+`stoat_ui::widgets::tooltip` and `tooltip_rect` provide a reusable card painter
 and clipping geometry. The shell tracks one hover target and a delay; switching
 targets restarts the delay, and the card is damaged independently from the
 window below it. Files uses the same painter inside its client surface. Tooltip

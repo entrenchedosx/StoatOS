@@ -20,7 +20,7 @@ const WAIT: Duration = Duration::from_secs(25);
 
 /// (project name, template, package file)
 const APPS: [(&str, &str, &str); 3] =
-    [("file-viewer", "viewer", "viewer.tapp"), ("multi-window", "multiwindow", "multi.tapp"), ("prefs-demo", "prefs", "prefs.tapp")];
+    [("file-viewer", "viewer", "viewer.sapp"), ("multi-window", "multiwindow", "multi.sapp"), ("prefs-demo", "prefs", "prefs.sapp")];
 
 fn sample_text() -> String {
     (1..=120).map(|n| format!("line {n:03} of the sample file\n")).collect()
@@ -39,7 +39,7 @@ pub fn prepare(release: bool) -> Result<PathBuf> {
     resources.push(crate::trust::resource());
     resources.push((format!("{PACKAGES}/sample.txt"), sample_text().into_bytes()));
     resources.push((format!("{PACKAGES}/binary.txt"), b"text\0with a NUL byte\n".to_vec()));
-    crate::build_image_with_resources(release, &[], None, &[], &[], Some("tigeros-sdk.img"), &resources)
+    crate::build_image_with_resources(release, &[], None, &[], &[], Some("stoatos-sdk.img"), &resources)
 }
 
 pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
@@ -164,7 +164,7 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
             &mut d,
             terminal,
             &format!("install {PACKAGES}/{file}"),
-            &format!("{name} installs from its .tapp"),
+            &format!("{name} installs from its .sapp"),
             &format!("installer: installed {name}"),
         )?;
     }

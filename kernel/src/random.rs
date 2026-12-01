@@ -1,6 +1,6 @@
 //! The kernel's source of secure random bytes (`GETRANDOM`).
 //!
-//! A ChaCha20 generator with fast key erasure ([`tiger_util::random::Drbg`])
+//! A ChaCha20 generator with fast key erasure ([`stoat_util::random::Drbg`])
 //! is seeded at boot and reseeded on every request:
 //!
 //! * `RDRAND`, when the CPU has it: up to 64 words, each retried a bounded
@@ -29,8 +29,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use alloc::format;
 use alloc::string::String;
 
-use tiger_protocol::abi::RandomInfo;
-use tiger_util::random::Drbg;
+use stoat_protocol::abi::RandomInfo;
+use stoat_util::random::Drbg;
 
 use crate::sync::SpinLock;
 

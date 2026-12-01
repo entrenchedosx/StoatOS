@@ -1,4 +1,4 @@
-//! `cargo xtask listentest`: boot TigerOS with a forwarded TCP port and drive
+//! `cargo xtask listentest`: boot StoatOS with a forwarded TCP port and drive
 //! real inbound connections to a guest listener.
 //!
 //! QEMU user networking forwards host loopback port 8099 to the same guest
@@ -101,7 +101,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let libc = crate::cbuild::build_libc(&toolchain)?;
     let programs = crate::cbuild::build_named(&toolchain, &libc, &["listentest"])?;
     let image =
-        crate::build_image_with_apps(opts.release, &[], None, &programs, &["c-listentest".to_string()], Some("tigeros-listentest.img"))?;
+        crate::build_image_with_apps(opts.release, &[], None, &programs, &["c-listentest".to_string()], Some("stoatos-listentest.img"))?;
 
     let evidence = evidence_dir();
     std::fs::create_dir_all(&evidence)?;
@@ -122,7 +122,7 @@ pub fn run(opts: &Options) -> Result<()> {
         qmp_stdio: true,
         absolute_pointer: false,
     };
-    println!("booting TigerOS; host 127.0.0.1:{PORT} forwards to the guest's listener");
+    println!("booting StoatOS; host 127.0.0.1:{PORT} forwards to the guest's listener");
     let mut child = qemu::command_with_forward(&config, PORT)?.spawn().map_err(|e| format!("cannot start QEMU: {e}"))?;
     let mut qmp = qemu::Qmp::from_child(&mut child)?;
 
@@ -204,7 +204,7 @@ pub fn run(opts: &Options) -> Result<()> {
     }
     let failures = checks.iter().filter(|(_, ok, _)| !ok).count();
     let verdict = format!(
-        "TigerOS listener/accept test: {}\nchecks={} failures={}\nserial={}\n",
+        "StoatOS listener/accept test: {}\nchecks={} failures={}\nserial={}\n",
         if failures == 0 { "PASS" } else { "FAIL" },
         checks.len(),
         failures,

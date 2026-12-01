@@ -1,15 +1,15 @@
-//! The TigerOS in-OS C toolchain: a genuine TinyCC 0.9.27 port.
+//! The StoatOS in-OS C toolchain: a genuine TinyCC 0.9.27 port.
 //!
 //! The compiler binary is cross-compiled here (the bootstrap step a new
-//! operating system needs once), then installed into TigerOS together with the
+//! operating system needs once), then installed into StoatOS together with the
 //! SDK: the C library, TinyCC's runtime helpers, startup objects and public
-//! headers. Compilation of user programs happens **inside** TigerOS, by the
+//! headers. Compilation of user programs happens **inside** StoatOS, by the
 //! `/usr/bin/cc` installed this way. Nothing in this module invokes the host
 //! compiler when a guest program is compiled.
 //!
 //! Sources are fetched by URL, checked against a pinned SHA-256 before
-//! extraction, and adapted only by `userland/ports/tcc/tigeros.patch` plus the
-//! new `tcc_tigeros.c` target unit. See that directory's README for the exact
+//! extraction, and adapted only by `userland/ports/tcc/stoatos.patch` plus the
+//! new `tcc_stoatos.c` target unit. See that directory's README for the exact
 //! provenance and the four target changes.
 
 use std::path::{Path, PathBuf};
@@ -36,7 +36,7 @@ pub fn source_dir() -> PathBuf {
 /// Downloads, verifies, extracts and patches TinyCC once. Returns its root.
 pub fn ensure_source() -> Result<PathBuf> {
     let root = source_dir();
-    let marker = root.join(".tigeros-ready");
+    let marker = root.join(".stoatos-ready");
     if marker.is_file() {
         return Ok(root);
     }
@@ -77,17 +77,17 @@ pub fn ensure_source() -> Result<PathBuf> {
     patch
         .current_dir(&root)
         .args(["apply", "--whitespace=nowarn"])
-        .arg(port_dir().join("tigeros.patch").to_string_lossy().replace('\\', "/"));
-    util::run(&mut patch).map_err(|e| format!("applying the TinyCC TigerOS patch: {e}"))?;
-    std::fs::copy(port_dir().join("tcc_tigeros.c"), root.join("tcc_tigeros.c"))?;
+        .arg(port_dir().join("stoatos.patch").to_string_lossy().replace('\\', "/"));
+    util::run(&mut patch).map_err(|e| format!("applying the TinyCC StoatOS patch: {e}"))?;
+    std::fs::copy(port_dir().join("tcc_stoatos.c"), root.join("tcc_stoatos.c"))?;
     std::fs::copy(port_dir().join("config.h"), root.join("config.h"))?;
-    // TinyCC does not bundle <stdint.h>; TigerOS's libc headers expect the
+    // TinyCC does not bundle <stdint.h>; StoatOS's libc headers expect the
     // compiler to supply it, as clang does on the host build.
     std::fs::copy(port_dir().join("include/stdint.h"), root.join("include/stdint.h"))?;
     if !root.join("tccelf.c").is_file() {
         return err(format!("TinyCC extraction did not produce {}", root.display()));
     }
-    std::fs::write(&marker, b"0.9.27 + tigeros.patch\n")?;
+    std::fs::write(&marker, b"0.9.27 + stoatos.patch\n")?;
     println!("TinyCC {TCC_VERSION} verified (sha256 {TCC_SHA256}) and patched in {}", root.display());
     Ok(root)
 }
@@ -104,7 +104,7 @@ pub struct Sdk {
     pub libm: PathBuf,
 }
 
-/// Cross-compiles the compiler and builds every SDK member for TigerOS. This is
+/// Cross-compiles the compiler and builds every SDK member for StoatOS. This is
 /// the only host compilation in the workflow; it produces the compiler, not the
 /// user's programs.
 pub fn build(toolchain: &Toolchain, libc: &cbuild::Libc) -> Result<Sdk> {
@@ -125,7 +125,7 @@ pub fn build(toolchain: &Toolchain, libc: &cbuild::Libc) -> Result<Sdk> {
             defines: &[
                 "TCC_TARGET_X86_64".to_string(),
                 "TCC_TARGET_ARCH=\"x86_64\"".to_string(),
-                "TCC_TARGET_TIGEROS".to_string(),
+                "TCC_TARGET_STOATOS".to_string(),
                 "CONFIG_TCC_STATIC".to_string(),
             ],
             strict: false,
@@ -175,12 +175,12 @@ fn build_libtcc1(toolchain: &Toolchain, source: &Path, out: &Path) -> Result<Pat
 }
 
 /// An intentionally empty object for `crti.o`/`crtn.o`. TinyCC adds both around
-/// every link; TigerOS's C runtime has no per-file init/fini sections of its
+/// every link; StoatOS's C runtime has no per-file init/fini sections of its
 /// own, so empty objects are the correct content.
 fn build_empty_object(toolchain: &Toolchain, out: &Path, name: &str) -> Result<PathBuf> {
     let source = out.join(format!("{name}.c"));
     if !source.is_file() {
-        std::fs::write(&source, "/* TigerOS SDK: intentionally empty startup object. */\n")?;
+        std::fs::write(&source, "/* StoatOS SDK: intentionally empty startup object. */\n")?;
     }
     let object = out.join(format!("{name}.o"));
     cbuild::compile_guest(
@@ -190,7 +190,7 @@ fn build_empty_object(toolchain: &Toolchain, out: &Path, name: &str) -> Result<P
     Ok(object)
 }
 
-/// `libm.a` is empty because the TigerOS C library archive already contains the
+/// `libm.a` is empty because the StoatOS C library archive already contains the
 /// vendored libm objects. The file exists so `-lm` is a valid request.
 fn empty_archive(toolchain: &Toolchain, path: &Path) -> Result<PathBuf> {
     let _ = std::fs::remove_file(path);
@@ -224,7 +224,7 @@ impl Sdk {
         let compiler = std::fs::read(&self.compiler)?;
         let mut out = vec![
             ("/usr/bin/tcc".to_string(), compiler.clone()),
-            // TigerOS has no symbolic links; the same image is installed twice.
+            // StoatOS has no symbolic links; the same image is installed twice.
             ("/usr/bin/cc".to_string(), compiler),
             ("/usr/lib/libc.a".to_string(), std::fs::read(&self.libc)?),
             // TinyCC looks for its support library next to CONFIG_TCCDIR
@@ -236,7 +236,7 @@ impl Sdk {
             ("/usr/lib/crti.o".to_string(), std::fs::read(&self.crti)?),
             ("/usr/lib/crtn.o".to_string(), std::fs::read(&self.crtn)?),
             (
-                "/usr/share/doc/tigeros-sdk/README.md".to_string(),
+                "/usr/share/doc/stoatos-sdk/README.md".to_string(),
                 std::fs::read(port_dir().join("README.md"))?,
             ),
         ];

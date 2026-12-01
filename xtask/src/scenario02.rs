@@ -7,9 +7,9 @@ use crate::util::{self, Result};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-const PREFIX: &str = "TIGER02 ";
-const DOCUMENT: &str = "/home/tiger/scratch.txt";
-const CLIPBOARD_FILE: &str = "/home/tiger/clipboard02.txt";
+const PREFIX: &str = "STOAT02 ";
+const DOCUMENT: &str = "/home/stoat/scratch.txt";
+const CLIPBOARD_FILE: &str = "/home/stoat/clipboard02.txt";
 
 fn value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     line.split_whitespace().find_map(|word| word.strip_prefix(key)?.strip_prefix('='))
@@ -176,7 +176,7 @@ fn probe_memory(d: &mut Driver<'_>, terminal: u32, label: &str) -> Result<()> {
 }
 
 fn expected_document() -> Result<String> {
-    let original = std::fs::read_to_string(util::repo_root().join("assets/initramfs/home/tiger/scratch.txt"))?;
+    let original = std::fs::read_to_string(util::repo_root().join("assets/initramfs/home/stoat/scratch.txt"))?;
     Ok(format!("{PREFIX}{}", original.replace("\r\n", "\n").replace('\r', "\n")))
 }
 
@@ -323,7 +323,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
 
     // Original command editing, completion, history and filesystem operations
     // now execute in the isolated Terminal through the public syscall API.
-    for cmd in ["help", "ps", "pwd", "uptime", "ls /home/tiger", "cat /home/tiger/clipboard02.txt", "mounts", "df"] {
+    for cmd in ["help", "ps", "pwd", "uptime", "ls /home/stoat", "cat /home/stoat/clipboard02.txt", "mounts", "df"] {
         let mark = d.mark();
         d.type_line(cmd)?;
         d.expect(&format!("userspace Terminal executes `{cmd}`"), mark, &format!("terminal: exec: {cmd}"));
@@ -331,7 +331,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let mark = d.mark();
     d.type_line(&format!("open notes {CLIPBOARD_FILE}"))?;
     d.expect("pasted text reaches a separate application through a real file", mark, &format!("notes: opened {CLIPBOARD_FILE} (8 bytes)"));
-    d.expect("clipboard output has exact content", mark, &format!("hash={:#x}", note_fingerprint(b"TIGER02\n")));
+    d.expect("clipboard output has exact content", mark, &format!("hash={:#x}", note_fingerprint(b"STOAT02\n")));
     d.expect("clipboard verification Notes creates its own window", mark, "gui: attached");
     let pasted = latest_window(&d.guest.log(), "Notes").ok_or("clipboard verification Notes missing")?;
     d.shot("02-04-clipboard-concurrent")?;
@@ -366,12 +366,12 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.qmp.send_key(&["ctrl", "n"], 40)?;
     d.qmp.type_text("smoke02-dir")?;
     d.qmp.send_key(&["ret"], 40)?;
-    d.expect("userspace Files creates a persistent directory", mark, "files: created /home/tiger/smoke02-dir");
+    d.expect("userspace Files creates a persistent directory", mark, "files: created /home/stoat/smoke02-dir");
     // Delete is two-step: the first press arms confirmation, the second
     // press performs the removal.
     d.qmp.send_key(&["delete"], 40)?;
     d.qmp.send_key(&["delete"], 40)?;
-    d.expect("userspace Files moves the selected directory to Trash", mark, "files: trashed /home/tiger/smoke02-dir");
+    d.expect("userspace Files moves the selected directory to Trash", mark, "files: trashed /home/stoat/smoke02-dir");
 
     // A binary file type has no associated application: Enter must not open it
     // in the text editor.
@@ -379,14 +379,14 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.qmp.send_key(&["ctrl", "shift", "n"], 40)?;
     d.qmp.type_text("assoc.png")?;
     d.qmp.send_key(&["ret"], 40)?;
-    d.expect("userspace Files creates a file", mark, "files: created /home/tiger/assoc.png");
+    d.expect("userspace Files creates a file", mark, "files: created /home/stoat/assoc.png");
     let mark = d.mark();
     d.qmp.send_key(&["ret"], 40)?;
     d.expect("Files declines to open a known binary type in the text editor", mark, "files: no application is associated with assoc.png");
     let mark = d.mark();
     d.qmp.send_key(&["delete"], 40)?;
     d.qmp.send_key(&["delete"], 40)?;
-    d.expect("userspace Files moves the test file to Trash", mark, "files: trashed /home/tiger/assoc.png");
+    d.expect("userspace Files moves the test file to Trash", mark, "files: trashed /home/stoat/assoc.png");
 
     focus(&mut d, terminal)?;
     let mark = d.mark();
@@ -787,7 +787,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.click_at(swatch)?;
     d.expect("an isolated Settings process changes the desktop accent", mark, "desktop: appearance changed: accent Sky");
     d.expect("other isolated applications adopt the broadcast settings", mark, "adopted desktop settings revision");
-    d.expect("changed settings are stored on the persistent disk", mark, "desktop: settings stored in /home/tiger/tiger-desktop.conf");
+    d.expect("changed settings are stored on the persistent disk", mark, "desktop: settings stored in /home/stoat/stoat-desktop.conf");
     d.shot("02-09-settings")?;
 
     // The accent is one control; wallpaper, clock format and pointer speed are
@@ -835,7 +835,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     focus(&mut d, processes)?;
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "r"], 40)?;
-    let started = d.guest.wait_after(mark, &format!("parent={processes_pid} tiger-status"), Duration::from_secs(30));
+    let started = d.guest.wait_after(mark, &format!("parent={processes_pid} stoat-status"), Duration::from_secs(30));
     d.report.check(
         "Processes starts a child process of its own",
         started.is_ok(),
@@ -843,7 +843,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     );
     let worker = started.ok().and_then(|tail| {
         tail.lines()
-            .find(|line| line.contains(&format!("parent={processes_pid} tiger-status")))
+            .find(|line| line.contains(&format!("parent={processes_pid} stoat-status")))
             .and_then(|line| value(line, "pid")?.parse::<u64>().ok())
     });
     if let Some(worker) = worker {
@@ -855,7 +855,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
         d.expect(
             "Processes ends the selected child through the kill syscall",
             mark,
-            &format!("process: exit pid={worker} tiger-status status=137"),
+            &format!("process: exit pid={worker} stoat-status status=137"),
         );
     } else {
         d.report.check("Processes reports the PID of the child it started", false, "no spawn line found");
@@ -892,7 +892,7 @@ pub fn run_persistence(guest: &mut Guest, shots: &Path, report: &mut Report) -> 
     app_identity(&mut d, terminal, "second-boot Terminal")?;
     let mark = d.mark();
     d.type_line(&format!("open notes {DOCUMENT}"))?;
-    check_document(&mut d, mark, "saved document survives complete TigerOS reboot")?;
+    check_document(&mut d, mark, "saved document survives complete StoatOS reboot")?;
     d.expect("second-boot Notes is an actual userspace graphical process", mark, "gui: attached");
     let notes = latest_window(&d.guest.log(), "Notes").ok_or("second-boot Notes missing")?;
     app_identity(&mut d, notes, "second-boot Notes")?;
@@ -990,7 +990,7 @@ mod tests {
 
     #[test]
     fn graphical_identity_requires_real_ring3_entry() {
-        let log = "process: spawn pid=41 parent=0 tiger-notes entry=0x400000 cr3=0x123000\nprocess: ring3: entered pid=41 tiger-notes cs=0x23\ngui: attached pid=41 handle=9 window=3 kind=2\n";
+        let log = "process: spawn pid=41 parent=0 stoat-notes entry=0x400000 cr3=0x123000\nprocess: ring3: entered pid=41 stoat-notes cs=0x23\ngui: attached pid=41 handle=9 window=3 kind=2\n";
         assert_eq!(owner(log, 3), Some(41));
         assert_eq!(ring3_address_space(log, 41), Some("0x123000"));
         assert_eq!(ring3_address_space(log, 42), None);

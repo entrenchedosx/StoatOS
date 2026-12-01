@@ -29,9 +29,9 @@
 //! are returned to the allocator only after the window and every mapping have
 //! released them.
 
-use tiger_gfx::canvas::{Canvas, Surface};
-use tiger_gfx::geom::{Point, Rect, Size};
-use tiger_protocol::{
+use stoat_gfx::canvas::{Canvas, Surface};
+use stoat_gfx::geom::{Point, Rect, Size};
+use stoat_protocol::{
     PRESENT_FULL_REDRAW, SURFACE_BUFFERS, SURFACE_INFO_BYTES, SURFACE_PRESENT_BYTES, SURFACE_STALE, SurfaceInfo, SurfacePresent,
 };
 

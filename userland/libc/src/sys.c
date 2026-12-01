@@ -1,4 +1,4 @@
-/* POSIX-style wrappers over the TigerOS system calls: descriptors, files,
+/* POSIX-style wrappers over the StoatOS system calls: descriptors, files,
  * directories, working directory, processes. */
 #include "internal.h"
 #include <dirent.h>
@@ -11,14 +11,14 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
-#include <tiger/tiger.h>
+#include <stoat/stoat.h>
 #include <unistd.h>
 
 #include "lock.h"
 
-#define SYS(n, a, b, c, d) tiger_syscall((n), (long)(a), (long)(b), (long)(c), (long)(d))
+#define SYS(n, a, b, c, d) stoat_syscall((n), (long)(a), (long)(b), (long)(c), (long)(d))
 
-/* TigerOS descriptors do not carry an inode. Keep the pathname that opened
+/* StoatOS descriptors do not carry an inode. Keep the pathname that opened
  * each descriptor so fstat can use the same stable path identity as stat.
  * This is deliberately bounded to the ABI's descriptor limit and is only a
  * metadata aid; closing the descriptor releases its copy. */
@@ -89,17 +89,17 @@ static void duplicate_fd_path(int old, int new)
 
 ssize_t read(int fd, void *buffer, size_t count)
 {
-    return __tiger_result(SYS(TIGER_SYS_READ, fd, buffer, count, 0));
+    return __stoat_result(SYS(STOAT_SYS_READ, fd, buffer, count, 0));
 }
 
 ssize_t write(int fd, const void *buffer, size_t count)
 {
-    return __tiger_result(SYS(TIGER_SYS_WRITE, fd, buffer, count, 0));
+    return __stoat_result(SYS(STOAT_SYS_WRITE, fd, buffer, count, 0));
 }
 
 int close(int fd)
 {
-    int result = (int)__tiger_result(SYS(TIGER_SYS_CLOSE, fd, 0, 0, 0));
+    int result = (int)__stoat_result(SYS(STOAT_SYS_CLOSE, fd, 0, 0, 0));
     if (result == 0) {
         forget_fd_path(fd);
     }
@@ -108,12 +108,12 @@ int close(int fd)
 
 off_t lseek(int fd, off_t offset, int whence)
 {
-    return __tiger_result(SYS(TIGER_SYS_LSEEK, fd, offset, whence, 0));
+    return __stoat_result(SYS(STOAT_SYS_LSEEK, fd, offset, whence, 0));
 }
 
 int dup(int fd)
 {
-    int result = (int)__tiger_result(SYS(TIGER_SYS_DUP, fd, 0, 0, 0));
+    int result = (int)__stoat_result(SYS(STOAT_SYS_DUP, fd, 0, 0, 0));
     if (result >= 0) {
         duplicate_fd_path(fd, result);
     }
@@ -122,7 +122,7 @@ int dup(int fd)
 
 int dup2(int old, int new)
 {
-    int result = (int)__tiger_result(SYS(TIGER_SYS_DUP2, old, new, 0, 0));
+    int result = (int)__stoat_result(SYS(STOAT_SYS_DUP2, old, new, 0, 0));
     if (result >= 0) {
         duplicate_fd_path(old, new);
     }
@@ -131,7 +131,7 @@ int dup2(int old, int new)
 
 int pipe(int fds[2])
 {
-    return (int)__tiger_result(SYS(TIGER_SYS_PIPE, fds, 0, 0, 0));
+    return (int)__stoat_result(SYS(STOAT_SYS_PIPE, fds, 0, 0, 0));
 }
 
 int open(const char *path, int flags, ...)
@@ -142,7 +142,7 @@ int open(const char *path, int flags, ...)
         errno = EOPNOTSUPP;
         return -1;
     }
-    int result = (int)__tiger_result(SYS(TIGER_SYS_OPEN, path, strlen(path), flags, 0));
+    int result = (int)__stoat_result(SYS(STOAT_SYS_OPEN, path, strlen(path), flags, 0));
     if (result >= 0) {
         remember_fd_path(result, path);
     }
@@ -173,7 +173,7 @@ int fcntl(int fd, int command, ...)
         argument = va_arg(arguments, int);
         va_end(arguments);
     }
-    int result = (int)__tiger_result(SYS(TIGER_SYS_FCNTL, fd, command, argument, 0));
+    int result = (int)__stoat_result(SYS(STOAT_SYS_FCNTL, fd, command, argument, 0));
     if (command == F_DUPFD && result >= 0) {
         duplicate_fd_path(fd, result);
     }
@@ -182,8 +182,8 @@ int fcntl(int fd, int command, ...)
 
 int isatty(int fd)
 {
-    struct tiger_file_info info;
-    if (__tiger_result(SYS(TIGER_SYS_FSTAT, fd, &info, sizeof info, 0)) < 0) {
+    struct stoat_file_info info;
+    if (__stoat_result(SYS(STOAT_SYS_FSTAT, fd, &info, sizeof info, 0)) < 0) {
         return 0;
     }
     if (info.kind != 2) {
@@ -193,7 +193,7 @@ int isatty(int fd)
     return 1;
 }
 
-/* The TigerOS VFS has no inode numbers. SQLite keys its in-process lock
+/* The StoatOS VFS has no inode numbers. SQLite keys its in-process lock
  * table by (st_dev, st_ino), so leaving both zero makes every database file
  * appear to be the same inode and serializes unrelated databases against each
  * other. A stable hash of the absolute path gives each path a distinct
@@ -208,7 +208,7 @@ static ino_t path_inode(const char *path)
     return (ino_t)(hash ? hash : 1);
 }
 
-static void fill_stat(struct stat *result, const struct tiger_file_info *info, const char *path)
+static void fill_stat(struct stat *result, const struct stoat_file_info *info, const char *path)
 {
     memset(result, 0, sizeof *result);
     if (path) {
@@ -238,8 +238,8 @@ static void fill_stat(struct stat *result, const struct tiger_file_info *info, c
 
 int stat(const char *path, struct stat *result)
 {
-    struct tiger_file_info info;
-    if (__tiger_result(SYS(TIGER_SYS_STAT_25, path, strlen(path), &info, sizeof info)) < 0) {
+    struct stoat_file_info info;
+    if (__stoat_result(SYS(STOAT_SYS_STAT_25, path, strlen(path), &info, sizeof info)) < 0) {
         return -1;
     }
     fill_stat(result, &info, path);
@@ -253,8 +253,8 @@ int lstat(const char *path, struct stat *result)
 
 int fstat(int fd, struct stat *result)
 {
-    struct tiger_file_info info;
-    if (__tiger_result(SYS(TIGER_SYS_FSTAT, fd, &info, sizeof info, 0)) < 0) {
+    struct stoat_file_info info;
+    if (__stoat_result(SYS(STOAT_SYS_FSTAT, fd, &info, sizeof info, 0)) < 0) {
         return -1;
     }
     char path[4096];
@@ -265,7 +265,7 @@ int fstat(int fd, struct stat *result)
 int mkdir(const char *path, mode_t mode)
 {
     (void)mode;
-    return (int)__tiger_result(SYS(TIGER_SYS_MKDIR_26, path, strlen(path), 0, 0));
+    return (int)__stoat_result(SYS(STOAT_SYS_MKDIR_26, path, strlen(path), 0, 0));
 }
 
 mode_t umask(mode_t mask)
@@ -281,12 +281,12 @@ int unlink(const char *path)
         errno = EISDIR;
         return -1;
     }
-    return (int)__tiger_result(SYS(TIGER_SYS_REMOVE_8, path, strlen(path), 0, 0));
+    return (int)__stoat_result(SYS(STOAT_SYS_REMOVE_8, path, strlen(path), 0, 0));
 }
 
 int remove(const char *path)
 {
-    return (int)__tiger_result(SYS(TIGER_SYS_REMOVE_8, path, strlen(path), 0, 0));
+    return (int)__stoat_result(SYS(STOAT_SYS_REMOVE_8, path, strlen(path), 0, 0));
 }
 
 int rmdir(const char *path)
@@ -296,12 +296,12 @@ int rmdir(const char *path)
         errno = ENOTDIR;
         return -1;
     }
-    return (int)__tiger_result(SYS(TIGER_SYS_REMOVE_8, path, strlen(path), 0, 0));
+    return (int)__stoat_result(SYS(STOAT_SYS_REMOVE_8, path, strlen(path), 0, 0));
 }
 
 int rename(const char *old, const char *new)
 {
-    return (int)__tiger_result(SYS(TIGER_SYS_RENAME_37, old, strlen(old), new, strlen(new)));
+    return (int)__stoat_result(SYS(STOAT_SYS_RENAME_37, old, strlen(old), new, strlen(new)));
 }
 
 /* Reports whether the file exists and, for W_OK, whether its file system is
@@ -322,7 +322,7 @@ int access(const char *path, int mode)
 
 int chdir(const char *path)
 {
-    return (int)__tiger_result(SYS(TIGER_SYS_CHDIR, path, strlen(path), 0, 0));
+    return (int)__stoat_result(SYS(STOAT_SYS_CHDIR, path, strlen(path), 0, 0));
 }
 
 char *getcwd(char *buffer, size_t size)
@@ -331,20 +331,20 @@ char *getcwd(char *buffer, size_t size)
         errno = EINVAL;
         return NULL;
     }
-    return __tiger_result(SYS(TIGER_SYS_GETCWD, buffer, size, 0, 0)) < 0 ? NULL : buffer;
+    return __stoat_result(SYS(STOAT_SYS_GETCWD, buffer, size, 0, 0)) < 0 ? NULL : buffer;
 }
 
 int truncate(const char *path, off_t length)
 {
-    return (int)__tiger_result(SYS(TIGER_SYS_TRUNCATE_36, path, strlen(path), length, 0));
+    return (int)__stoat_result(SYS(STOAT_SYS_TRUNCATE_36, path, strlen(path), length, 0));
 }
 
 int fsync(int fd)
 {
-    return (int)__tiger_result(SYS(TIGER_SYS_FSYNC, fd, 0, 0, 0));
+    return (int)__stoat_result(SYS(STOAT_SYS_FSYNC, fd, 0, 0, 0));
 }
 
-/* TigerOS has no separate metadata/data durability boundary yet, so fdatasync
+/* StoatOS has no separate metadata/data durability boundary yet, so fdatasync
  * deliberately uses the same complete page-cache and filesystem flush. */
 int fdatasync(int fd)
 {
@@ -353,19 +353,19 @@ int fdatasync(int fd)
 
 void sync(void)
 {
-    SYS(TIGER_SYS_SYNC_38, 0, 0, 0, 0);
+    SYS(STOAT_SYS_SYNC_38, 0, 0, 0, 0);
 }
 
 pid_t getpid(void)
 {
-    return (pid_t)SYS(TIGER_SYS_GETPID_5, 0, 0, 0, 0);
+    return (pid_t)SYS(STOAT_SYS_GETPID_5, 0, 0, 0, 0);
 }
 
 unsigned int sleep(unsigned int seconds)
 {
     while (seconds > 0) {
         unsigned int step = seconds > 3600 ? 3600 : seconds;
-        SYS(TIGER_SYS_SLEEP_3, (long)step * 1000, 0, 0, 0);
+        SYS(STOAT_SYS_SLEEP_3, (long)step * 1000, 0, 0, 0);
         seconds -= step;
     }
     return 0;
@@ -374,12 +374,12 @@ unsigned int sleep(unsigned int seconds)
 int usleep(useconds_t microseconds)
 {
     long milliseconds = (long)((microseconds + 999) / 1000);
-    return (int)__tiger_result(SYS(TIGER_SYS_SLEEP_3, milliseconds, 0, 0, 0));
+    return (int)__stoat_result(SYS(STOAT_SYS_SLEEP_3, milliseconds, 0, 0, 0));
 }
 
 int sched_yield(void)
 {
-    SYS(TIGER_SYS_YIELD_12, 0, 0, 0, 0);
+    SYS(STOAT_SYS_YIELD_12, 0, 0, 0, 0);
     return 0;
 }
 
@@ -405,7 +405,7 @@ long sysconf(int name)
 
 pid_t fork(void)
 {
-    long raw = SYS(TIGER_SYS_FORK, 0, 0, 0, 0);
+    long raw = SYS(STOAT_SYS_FORK, 0, 0, 0, 0);
     if (raw < 0) {
         errno = (int)-raw;
         return -1;
@@ -452,7 +452,7 @@ static size_t exec_count_strings(char *const vector[], size_t limit, size_t *byt
 }
 static char *pack_strings(char *const vector[], size_t count, char *out);
 
-static int tiger_exec(const char *path, char *const argv[], char *const envp[], const char *cwd)
+static int stoat_exec(const char *path, char *const argv[], char *const envp[], const char *cwd)
 {
     if (!path || !*path) {
         errno = ENOENT;
@@ -478,7 +478,7 @@ static int tiger_exec(const char *path, char *const argv[], char *const envp[], 
     }
     pack_strings(argv, argc, blocks);
     pack_strings(envp, envc, blocks + arg_bytes);
-    struct tiger_spawn_spec spec = {
+    struct stoat_spawn_spec spec = {
         .path = (uint64_t)path,
         .path_len = strlen(path),
         .argv = (uint64_t)blocks,
@@ -492,20 +492,20 @@ static int tiger_exec(const char *path, char *const argv[], char *const envp[], 
         .map = 0,
         .map_count = 0,
     };
-    long raw = SYS(TIGER_SYS_EXECVE, &spec, sizeof spec, 0, 0);
+    long raw = SYS(STOAT_SYS_EXECVE, &spec, sizeof spec, 0, 0);
     free(blocks);
     /* Only a failure returns at all. */
-    return (int)__tiger_result(raw);
+    return (int)__stoat_result(raw);
 }
 
 int execv(const char *path, char *const argv[])
 {
-    return tiger_exec(path, argv, environ, NULL);
+    return stoat_exec(path, argv, environ, NULL);
 }
 
 int execve(const char *path, char *const argv[], char *const envp[])
 {
-    return tiger_exec(path, argv, envp ? envp : environ, NULL);
+    return stoat_exec(path, argv, envp ? envp : environ, NULL);
 }
 
 /* The PATH value used by a search: the supplied environment's, or this
@@ -533,11 +533,11 @@ static int exec_search_path(const char *file, char *const argv[], char *const en
         return -1;
     }
     if (strchr(file, '/')) {
-        return tiger_exec(file, argv, envp, NULL);
+        return stoat_exec(file, argv, envp, NULL);
     }
     const char *path = environment_path(envp);
     if (!path) {
-        path = "/bin:/home/tiger/bin";
+        path = "/bin:/home/stoat/bin";
     }
     int denied = 0, not_executable = 0;
     const char *segment = path;
@@ -548,7 +548,7 @@ static int exec_search_path(const char *file, char *const argv[], char *const en
         int written = length == 0 ? snprintf(candidate, sizeof candidate, "%s", file)
                                   : snprintf(candidate, sizeof candidate, "%.*s/%s", (int)length, segment, file);
         if (written > 0 && (size_t)written < sizeof candidate) {
-            tiger_exec(candidate, argv, envp, NULL);
+            stoat_exec(candidate, argv, envp, NULL);
             if (errno == EACCES) {
                 denied = 1;
             } else if (errno == ENOEXEC) {
@@ -659,7 +659,7 @@ pid_t waitpid(pid_t pid, int *status, int options)
         return -1;
     }
     int local = 0;
-    long raw = SYS(TIGER_SYS_WAIT4, pid, status ? status : &local, options, 0);
+    long raw = SYS(STOAT_SYS_WAIT4, pid, status ? status : &local, options, 0);
     if (raw < 0) {
         errno = (int)-raw;
         return -1;
@@ -700,14 +700,14 @@ DIR *opendir(const char *path)
 struct dirent *readdir(DIR *directory)
 {
     if (directory->position >= directory->length) {
-        long n = __tiger_result(SYS(TIGER_SYS_READDIR, directory->fd, directory->buffer, sizeof directory->buffer, 0));
+        long n = __stoat_result(SYS(STOAT_SYS_READDIR, directory->fd, directory->buffer, sizeof directory->buffer, 0));
         if (n <= 0) {
             return NULL;
         }
         directory->position = 0;
         directory->length = (size_t)n;
     }
-    const struct tiger_dir_record *record = (const struct tiger_dir_record *)(directory->buffer + directory->position);
+    const struct stoat_dir_record *record = (const struct stoat_dir_record *)(directory->buffer + directory->position);
     directory->position += sizeof *record;
     struct dirent *entry = &directory->entry;
     entry->d_ino = 0;
@@ -760,7 +760,7 @@ static char *pack_strings(char *const vector[], size_t count, char *out)
 
 /* Shared body of SPAWNV and SANDBOX_SPAWN: one wire block, two entry points. */
 static pid_t spawn_common(long number, const char *path, char *const argv[], char *const envp[], const char *cwd,
-                          const struct tiger_fd_map *map, size_t map_count, const char *root)
+                          const struct stoat_fd_map *map, size_t map_count, const char *root)
 {
     if (!envp) {
         envp = environ;
@@ -773,7 +773,7 @@ static pid_t spawn_common(long number, const char *path, char *const argv[], cha
     }
     pack_strings(argv, argc, blocks);
     pack_strings(envp, envc, blocks + arg_bytes);
-    struct tiger_spawn_spec spec = {
+    struct stoat_spawn_spec spec = {
         .path = (uint64_t)path,
         .path_len = strlen(path),
         .argv = (uint64_t)blocks,
@@ -789,24 +789,24 @@ static pid_t spawn_common(long number, const char *path, char *const argv[], cha
     };
     long raw = root ? SYS(number, &spec, sizeof spec, root, strlen(root)) : SYS(number, &spec, sizeof spec, 0, 0);
     free(blocks);
-    return (pid_t)__tiger_result(raw);
+    return (pid_t)__stoat_result(raw);
 }
 
-pid_t tiger_spawnv(const char *path, char *const argv[], char *const envp[], const char *cwd, const struct tiger_fd_map *map,
+pid_t stoat_spawnv(const char *path, char *const argv[], char *const envp[], const char *cwd, const struct stoat_fd_map *map,
                    size_t map_count)
 {
-    return spawn_common(TIGER_SYS_SPAWNV, path, argv, envp, cwd, map, map_count, NULL);
+    return spawn_common(STOAT_SYS_SPAWNV, path, argv, envp, cwd, map, map_count, NULL);
 }
 
-pid_t tiger_trace_spawn(const char *path, char *const argv[], char *const envp[], const char *cwd)
+pid_t stoat_trace_spawn(const char *path, char *const argv[], char *const envp[], const char *cwd)
 {
-    return spawn_common(TIGER_SYS_TRACE_SPAWN, path, argv, envp, cwd, NULL, 0, NULL);
+    return spawn_common(STOAT_SYS_TRACE_SPAWN, path, argv, envp, cwd, NULL, 0, NULL);
 }
 
-pid_t tiger_spawn_sandbox(const char *path, char *const argv[], char *const envp[], const char *cwd,
-                          const struct tiger_fd_map *map, size_t map_count, const char *root)
+pid_t stoat_spawn_sandbox(const char *path, char *const argv[], char *const envp[], const char *cwd,
+                          const struct stoat_fd_map *map, size_t map_count, const char *root)
 {
-    return spawn_common(TIGER_SYS_SANDBOX_SPAWN, path, argv, envp, cwd, map, map_count, root);
+    return spawn_common(STOAT_SYS_SANDBOX_SPAWN, path, argv, envp, cwd, map, map_count, root);
 }
 
 int posix_spawn_file_actions_init(posix_spawn_file_actions_t *actions)
@@ -841,13 +841,13 @@ int posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *
                 char *const argv[], char *const envp[])
 {
     (void)attributes;
-    struct tiger_fd_map map[16];
+    struct stoat_fd_map map[16];
     size_t count = 0;
     for (; actions && count < (size_t)actions->count; count++) {
         map[count].child = actions->actions[count].child;
         map[count].parent = actions->actions[count].parent;
     }
-    pid_t child = tiger_spawnv(path, argv, envp, NULL, map, count);
+    pid_t child = stoat_spawnv(path, argv, envp, NULL, map, count);
     if (child < 0) {
         return errno;
     }
@@ -857,17 +857,17 @@ int posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *
     return 0;
 }
 
-int tiger_memory_info(struct tiger_memory_info *result)
+int stoat_memory_info(struct stoat_memory_info *result)
 {
-    return (int)__tiger_result(SYS(TIGER_SYS_MEMORY_INFO_53, result, sizeof *result, 0, 0));
+    return (int)__stoat_result(SYS(STOAT_SYS_MEMORY_INFO_53, result, sizeof *result, 0, 0));
 }
 
-int tiger_abi_info(struct tiger_abi_info *result)
+int stoat_abi_info(struct stoat_abi_info *result)
 {
-    return (int)__tiger_result(SYS(TIGER_SYS_ABI_INFO, result, sizeof *result, 0, 0));
+    return (int)__stoat_result(SYS(STOAT_SYS_ABI_INFO, result, sizeof *result, 0, 0));
 }
 
-uint64_t tiger_monotonic_us(void)
+uint64_t stoat_monotonic_us(void)
 {
-    return (uint64_t)SYS(TIGER_SYS_MONOTONIC_US_52, 0, 0, 0, 0);
+    return (uint64_t)SYS(STOAT_SYS_MONOTONIC_US_52, 0, 0, 0, 0);
 }

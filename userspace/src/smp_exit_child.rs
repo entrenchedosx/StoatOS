@@ -12,13 +12,13 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 const THREADS: usize = 4;
 
-tiger_rt::entry!(main);
+stoat_rt::entry!(main);
 
 static STARTED: AtomicU32 = AtomicU32::new(0);
 static CPU_MASK: AtomicU32 = AtomicU32::new(0);
 
 extern "C" fn worker(_arg: usize) -> ! {
-    let cpu = tiger_rt::cpu_index();
+    let cpu = stoat_rt::cpu_index();
     if cpu < 32 {
         CPU_MASK.fetch_or(1u32 << cpu, Ordering::Relaxed);
     }
@@ -28,27 +28,27 @@ extern "C" fn worker(_arg: usize) -> ! {
         for _ in 0..4096 {
             spin = core::hint::black_box(spin.wrapping_add(1));
         }
-        let _ = tiger_rt::cpu_index();
+        let _ = stoat_rt::cpu_index();
     }
 }
 
 fn main() -> ! {
     for index in 0..THREADS {
-        if tiger_rt::thread::spawn(worker, index).is_err() {
-            tiger_rt::print("smp-exit-child: FAIL thread-create\n");
-            tiger_rt::exit(2);
+        if stoat_rt::thread::spawn(worker, index).is_err() {
+            stoat_rt::print("smp-exit-child: FAIL thread-create\n");
+            stoat_rt::exit(2);
         }
     }
-    let deadline = tiger_rt::time_ms().saturating_add(2_000);
+    let deadline = stoat_rt::time_ms().saturating_add(2_000);
     while STARTED.load(Ordering::Acquire) < THREADS as u32 {
-        if tiger_rt::time_ms() >= deadline {
-            tiger_rt::print("smp-exit-child: FAIL start-timeout\n");
-            tiger_rt::exit(3);
+        if stoat_rt::time_ms() >= deadline {
+            stoat_rt::print("smp-exit-child: FAIL start-timeout\n");
+            stoat_rt::exit(3);
         }
-        let _ = tiger_rt::sleep(1);
+        let _ = stoat_rt::sleep(1);
     }
     // Let the four runnable threads reach different processors before the
     // leader takes the whole group down.
-    let _ = tiger_rt::sleep(30);
-    tiger_rt::exit(0)
+    let _ = stoat_rt::sleep(30);
+    stoat_rt::exit(0)
 }

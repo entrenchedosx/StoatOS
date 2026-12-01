@@ -1394,6 +1394,144 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
+name = "stoat-client-apps"
+version = "3.1.0"
+dependencies = [
+ "getrandom",
+ "miniz_oxide",
+ "rustls",
+ "rustls-rustcrypto",
+ "sha2 0.10.9",
+ "stoat-gfx",
+ "stoat-input",
+ "stoat-pkg",
+ "stoat-protocol",
+ "stoat-rt",
+ "stoat-text",
+ "stoat-ui",
+ "stoat-util",
+ "stoat-vfs",
+ "webpki-roots",
+]
+
+[[package]]
+name = "stoat-elf"
+version = "3.1.0"
+
+[[package]]
+name = "stoat-fd"
+version = "3.1.0"
+dependencies = [
+ "stoat-protocol",
+]
+
+[[package]]
+name = "stoat-game"
+version = "3.1.0"
+dependencies = [
+ "stoat-gfx",
+ "stoat-input",
+ "stoat-protocol",
+ "stoat-rt",
+ "stoat-ui",
+]
+
+[[package]]
+name = "stoat-gfx"
+version = "3.1.0"
+dependencies = [
+ "fontdue",
+]
+
+[[package]]
+name = "stoat-input"
+version = "3.1.0"
+
+[[package]]
+name = "stoat-kernel"
+version = "3.1.0"
+dependencies = [
+ "linked_list_allocator",
+ "miniz_oxide",
+ "sha2 0.10.9",
+ "smoltcp",
+ "stoat-elf",
+ "stoat-fd",
+ "stoat-gfx",
+ "stoat-input",
+ "stoat-pkg",
+ "stoat-protocol",
+ "stoat-util",
+ "stoat-vfs",
+ "x86_64",
+]
+
+[[package]]
+name = "stoat-pkg"
+version = "3.1.0"
+dependencies = [
+ "p256 0.14.0",
+ "sha2 0.10.9",
+ "stoat-elf",
+ "stoat-vfs",
+]
+
+[[package]]
+name = "stoat-protocol"
+version = "3.1.0"
+dependencies = [
+ "stoat-input",
+]
+
+[[package]]
+name = "stoat-rt"
+version = "3.1.0"
+dependencies = [
+ "linked_list_allocator",
+ "stoat-protocol",
+]
+
+[[package]]
+name = "stoat-text"
+version = "3.1.0"
+dependencies = [
+ "stoat-gfx",
+]
+
+[[package]]
+name = "stoat-ui"
+version = "3.1.0"
+dependencies = [
+ "stoat-gfx",
+ "stoat-input",
+ "stoat-protocol",
+ "stoat-rt",
+ "stoat-util",
+ "stoat-vfs",
+]
+
+[[package]]
+name = "stoat-userspace"
+version = "3.1.0"
+dependencies = [
+ "stoat-client-apps",
+ "stoat-gfx",
+ "stoat-rt",
+ "stoat-ui",
+]
+
+[[package]]
+name = "stoat-util"
+version = "3.1.0"
+
+[[package]]
+name = "stoat-vfs"
+version = "3.1.0"
+dependencies = [
+ "miniz_oxide",
+]
+
+[[package]]
 name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1450,144 +1588,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "tiger-client-apps"
-version = "3.1.0"
-dependencies = [
- "getrandom",
- "miniz_oxide",
- "rustls",
- "rustls-rustcrypto",
- "sha2 0.10.9",
- "tiger-gfx",
- "tiger-input",
- "tiger-pkg",
- "tiger-protocol",
- "tiger-rt",
- "tiger-text",
- "tiger-ui",
- "tiger-util",
- "tiger-vfs",
- "webpki-roots",
-]
-
-[[package]]
-name = "tiger-elf"
-version = "3.1.0"
-
-[[package]]
-name = "tiger-fd"
-version = "3.1.0"
-dependencies = [
- "tiger-protocol",
-]
-
-[[package]]
-name = "tiger-game"
-version = "3.1.0"
-dependencies = [
- "tiger-gfx",
- "tiger-input",
- "tiger-protocol",
- "tiger-rt",
- "tiger-ui",
-]
-
-[[package]]
-name = "tiger-gfx"
-version = "3.1.0"
-dependencies = [
- "fontdue",
-]
-
-[[package]]
-name = "tiger-input"
-version = "3.1.0"
-
-[[package]]
-name = "tiger-kernel"
-version = "3.1.0"
-dependencies = [
- "linked_list_allocator",
- "miniz_oxide",
- "sha2 0.10.9",
- "smoltcp",
- "tiger-elf",
- "tiger-fd",
- "tiger-gfx",
- "tiger-input",
- "tiger-pkg",
- "tiger-protocol",
- "tiger-util",
- "tiger-vfs",
- "x86_64",
-]
-
-[[package]]
-name = "tiger-pkg"
-version = "3.1.0"
-dependencies = [
- "p256 0.14.0",
- "sha2 0.10.9",
- "tiger-elf",
- "tiger-vfs",
-]
-
-[[package]]
-name = "tiger-protocol"
-version = "3.1.0"
-dependencies = [
- "tiger-input",
-]
-
-[[package]]
-name = "tiger-rt"
-version = "3.1.0"
-dependencies = [
- "linked_list_allocator",
- "tiger-protocol",
-]
-
-[[package]]
-name = "tiger-text"
-version = "3.1.0"
-dependencies = [
- "tiger-gfx",
-]
-
-[[package]]
-name = "tiger-ui"
-version = "3.1.0"
-dependencies = [
- "tiger-gfx",
- "tiger-input",
- "tiger-protocol",
- "tiger-rt",
- "tiger-util",
- "tiger-vfs",
-]
-
-[[package]]
-name = "tiger-userspace"
-version = "3.1.0"
-dependencies = [
- "tiger-client-apps",
- "tiger-gfx",
- "tiger-rt",
- "tiger-ui",
-]
-
-[[package]]
-name = "tiger-util"
-version = "3.1.0"
-
-[[package]]
-name = "tiger-vfs"
-version = "3.1.0"
-dependencies = [
- "miniz_oxide",
 ]
 
 [[package]]
@@ -1797,12 +1797,12 @@ dependencies = [
  "rustls",
  "rustls-rustcrypto",
  "sha2 0.10.9",
+ "stoat-elf",
+ "stoat-pkg",
+ "stoat-protocol",
+ "stoat-util",
+ "stoat-vfs",
  "tar",
- "tiger-elf",
- "tiger-pkg",
- "tiger-protocol",
- "tiger-util",
- "tiger-vfs",
 ]
 
 [[package]]

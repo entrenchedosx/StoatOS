@@ -1,6 +1,6 @@
 //! `cargo xtask notes-text`: Notes drawn through real FreeType/HarfBuzz.
 //!
-//! The fixture boots a 1024 MiB guest with `tiger-notes-text` as its startup
+//! The fixture boots a 1024 MiB guest with `stoat-notes-text` as its startup
 //! application. That is the ordinary Notes application compiled with the
 //! `shaped-notes` feature: it reads a font through the VFS, loads it with
 //! FreeType, shapes each editor row with HarfBuzz and composites the glyphs
@@ -8,7 +8,7 @@
 //! the real framebuffer and checks that the document's text reached the editor
 //! client area.
 //!
-//! The product `tiger-notes` binary is built separately and keeps the compact
+//! The product `stoat-notes` binary is built separately and keeps the compact
 //! bitmap path; the native libraries are too large for the 128 MiB boot module
 //! budget (docs/TYPOGRAPHY.md).
 
@@ -46,36 +46,36 @@ Every editor row is shaped, rasterised and cached in Ring 3.
 ///
 /// The executable and its two font faces travel together as package assets, so
 /// installing it onto the persistent volume does not enlarge the boot modules
-/// and does not require system-wide fonts. `tiger_pkg::build` produces the
+/// and does not require system-wide fonts. `stoat_pkg::build` produces the
 /// format the guest installer already verifies; the same bytes are parsed back
 /// here so a package that would be refused never ships.
 pub fn build_package(release: bool) -> Result<PathBuf> {
     let root = util::repo_root();
     let elf = crate::build_shaped_notes(release)?;
-    let version = tiger_pkg::Version::parse("1.0.0").ok_or("invalid package version")?;
-    let manifest = tiger_pkg::Manifest {
-        id: "tiger.notes.text".to_string(),
+    let version = stoat_pkg::Version::parse("1.0.0").ok_or("invalid package version")?;
+    let manifest = stoat_pkg::Manifest {
+        id: "stoat.notes.text".to_string(),
         name: "Notes (Text)".to_string(),
         version,
         description: "Notes with FreeType/HarfBuzz shaping, Unicode bidi and font fallback".to_string(),
-        publisher: "TigerOS".to_string(),
-        exec: "tiger-notes-text".to_string(),
-        min_abi: (tiger_protocol::abi::ABI_MAJOR, tiger_protocol::abi::ABI_MINOR),
+        publisher: "StoatOS".to_string(),
+        exec: "stoat-notes-text".to_string(),
+        min_abi: (stoat_protocol::abi::ABI_MAJOR, stoat_protocol::abi::ABI_MINOR),
         capabilities: Vec::new(),
         depends: Vec::new(),
     };
-    let mut files = vec![("tiger-notes-text".to_string(), std::fs::read(&elf)?)];
+    let mut files = vec![("stoat-notes-text".to_string(), std::fs::read(&elf)?)];
     for font in ["JetBrainsMono-Regular.ttf", "NotoNaskhArabic-Regular.ttf"] {
         files.push((format!("share/{font}"), std::fs::read(root.join("assets/fonts").join(font))?));
     }
     files.push(("share/typography.txt".to_string(), TYPOGRAPHY_DOCUMENT.as_bytes().to_vec()));
-    let unsigned = tiger_pkg::build(&manifest, &files).map_err(|e| format!("cannot build the package: {e}"))?;
+    let unsigned = stoat_pkg::build(&manifest, &files).map_err(|e| format!("cannot build the package: {e}"))?;
     let bytes = crate::trust::sign(&unsigned)?;
-    let abi = (tiger_protocol::abi::ABI_MAJOR, tiger_protocol::abi::ABI_MINOR);
-    let parsed = tiger_pkg::parse(&bytes, abi).map_err(|e| format!("the package fails validation: {e}"))?;
+    let abi = (stoat_protocol::abi::ABI_MAJOR, stoat_protocol::abi::ABI_MINOR);
+    let parsed = stoat_pkg::parse(&bytes, abi).map_err(|e| format!("the package fails validation: {e}"))?;
     let out = util::build_dir().join("text-package");
     std::fs::create_dir_all(&out)?;
-    let path = out.join(format!("{}-{}.tapp", manifest.id, manifest.version));
+    let path = out.join(format!("{}-{}.sapp", manifest.id, manifest.version));
     std::fs::write(&path, &bytes)?;
     println!(
         "packaged {} {}: {} KiB, {} files (exec {} bytes, fonts in share/)",
@@ -153,20 +153,20 @@ pub fn run(opts: &Options) -> Result<()> {
     let root = util::repo_root();
     let mut resources = Vec::new();
     for font in ["JetBrainsMono-Regular.ttf", "NotoNaskhArabic-Regular.ttf"] {
-        resources.push((format!("/usr/share/fonts/tiger/{font}"), std::fs::read(root.join("assets/fonts").join(font))?));
+        resources.push((format!("/usr/share/fonts/stoat/{font}"), std::fs::read(root.join("assets/fonts").join(font))?));
     }
     // A read-only system path, not /home: the persistent data disk keeps a
-    // /home/tiger/typography.txt from earlier runs and would shadow the fresh
+    // /home/stoat/typography.txt from earlier runs and would shadow the fresh
     // document, hiding fixture changes behind a stale file.
-    resources.push(("/usr/share/tiger/typography.txt".to_string(), TYPOGRAPHY_DOCUMENT.as_bytes().to_vec()));
+    resources.push(("/usr/share/stoat/typography.txt".to_string(), TYPOGRAPHY_DOCUMENT.as_bytes().to_vec()));
 
-    let programs = vec![("tiger-notes-text".to_string(), elf)];
-    let startup = vec!["tiger-notes-text".to_string()];
+    let programs = vec![("stoat-notes-text".to_string(), elf)];
+    let startup = vec!["stoat-notes-text".to_string()];
     // A 1 GiB fixture: the native libraries and the test font are intentionally
     // absent from the 128 MiB product image (docs/TYPOGRAPHY.md).
     crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
     let image =
-        crate::build_image_with_resources(opts.release, &[], None, &programs, &startup, Some("tigeros-notes-text.img"), &resources)?;
+        crate::build_image_with_resources(opts.release, &[], None, &programs, &startup, Some("stoatos-notes-text.img"), &resources)?;
 
     let evidence = evidence_dir();
     std::fs::create_dir_all(&evidence)?;
@@ -286,7 +286,7 @@ pub fn run(opts: &Options) -> Result<()> {
     );
     report.check(
         "Notes opened the typography document through the VFS",
-        log.contains("notes: opened /usr/share/tiger/typography.txt"),
+        log.contains("notes: opened /usr/share/stoat/typography.txt"),
         log.lines().find(|line| line.contains("notes: opened ")).unwrap_or("").to_string(),
     );
     report.check(
@@ -333,7 +333,7 @@ pub fn run(opts: &Options) -> Result<()> {
 
     let failures = report.failures();
     let verdict = format!(
-        "TigerOS shaped Notes suite: {}\nchecks={} failures={}\nmemory={} MiB\naccel={}\nserial={}\nscreenshot={}\n",
+        "StoatOS shaped Notes suite: {}\nchecks={} failures={}\nmemory={} MiB\naccel={}\nserial={}\nscreenshot={}\n",
         if failures == 0 { "PASS" } else { "FAIL" },
         report.rows.len(),
         failures,

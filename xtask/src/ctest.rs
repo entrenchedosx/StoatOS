@@ -1,4 +1,4 @@
-//! `cargo xtask ctest`: boots TigerOS in QEMU with the C test programs and
+//! `cargo xtask ctest`: boots StoatOS in QEMU with the C test programs and
 //! reports what the guest itself printed.
 //!
 //! The guest runs `c-runner` (from `userland/programs/runner.c`) at boot. It
@@ -198,7 +198,7 @@ pub fn run(opts: &Options) -> Result<()> {
         None,
         &extra,
         &["c-runner".to_string()],
-        Some("tigeros-ctest.img"),
+        Some("stoatos-ctest.img"),
         &resources,
     )?;
 
@@ -238,7 +238,7 @@ pub fn run(opts: &Options) -> Result<()> {
     );
     report.check(
         "boot 1: console output of a C program reached the serial log",
-        log1.contains("c-hello: Hello from C on TigerOS! argc=2 argv0=/bin/c-hello.elf"),
+        log1.contains("c-hello: Hello from C on StoatOS! argc=2 argv0=/bin/c-hello.elf"),
         "",
     );
     report.check("boot 1: no kernel exception or panic", !log1.contains("KERNEL EXCEPTION") && !log1.contains("KERNEL PANIC"), "");
@@ -259,7 +259,7 @@ pub fn run(opts: &Options) -> Result<()> {
 
     let failures = report.failures();
     let verdict = format!(
-        "TigerOS C test run: {}\nchecks={} failures={}\nmemory={} MiB\nboot1={}\nboot2={}\n",
+        "StoatOS C test run: {}\nchecks={} failures={}\nmemory={} MiB\nboot1={}\nboot2={}\n",
         if failures == 0 { "PASS" } else { "FAIL" },
         report.rows.len(),
         failures,

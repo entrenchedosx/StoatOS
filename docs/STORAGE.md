@@ -1,9 +1,9 @@
 # Persistent storage
 
-TigerOS mounts a dedicated virtio block data disk at `/home`. Tiger Notes,
-Tiger Files and terminal filesystem commands use the VFS, so their normal
-operations on `/home/tiger/...` reach this mount. Desktop settings are stored
-at `/home/tiger/tiger-desktop.conf`. The initramfs root, `/etc`, `/tmp` and
+StoatOS mounts a dedicated virtio block data disk at `/home`. Stoat Notes,
+Stoat Files and terminal filesystem commands use the VFS, so their normal
+operations on `/home/stoat/...` reach this mount. Desktop settings are stored
+at `/home/stoat/stoat-desktop.conf`. The initramfs root, `/etc`, `/tmp` and
 generated `/sys` remain separate; `/tmp` is intentionally volatile.
 
 ## Disk transport
@@ -14,11 +14,11 @@ attach the writable image with:
 
 ```text
 -drive if=none,id=data,format=raw,cache=writeback,file=build/data.img
--device virtio-blk-pci,drive=data,disable-modern=on,serial=TIGERDATA
+-device virtio-blk-pci,drive=data,disable-modern=on,serial=STOATDATA
 ```
 
 `cargo xtask run` supplies these arguments automatically. The boot image is a
-different virtio device. GET_ID selects `TIGERDATA` independently of PCI order;
+different virtio device. GET_ID selects `STOATDATA` independently of PCI order;
 the driver never writes sectors of a device with a different identifier.
 
 Queue 0 uses one three-descriptor request at a time and a private contiguous
@@ -51,10 +51,10 @@ is for single-CPU QEMU use, not a general hardware storage stack.
 
 The request layout follows the [OASIS virtio block specification](https://docs.oasis-open.org/virtio/virtio/v1.0/cs04/virtio-v1.0-cs04.html).
 
-## Tiger Snapshot FS v1
+## Stoat Snapshot FS v1
 
-This remains a compatibility mount for existing `TGRSNAP1` data images. TigerOS
-0.2 creates **Tiger COW FS v2** on new blank disks instead. Existing v1 images
+This remains a compatibility mount for existing v1 data images. New blank disks
+use **Stoat COW FS v2**. Existing v1 images
 are never automatically converted or expanded. To migrate, copy documents to
 a separately created v2 image using host tooling or an explicit application
 copy; retain the original image until the copy has been verified.
@@ -70,7 +70,7 @@ Little-endian header fields are:
 
 | Offset | Bytes | Value |
 | --- | --- | --- |
-| 0 | 8 | ASCII `TGRSNAP1` |
+| 0 | 8 | ASCII `STOSNAP1`. The reader also accepts `TGRSNAP1`. |
 | 8 | 4 | Format version 1 |
 | 12 | 4 | Reserved, zero |
 | 16 | 8 | Monotonically increasing generation, starts at 1 |
@@ -100,14 +100,14 @@ Some interrupted-write cases recover through the previous bank. **Crash
 consistency and power-loss durability are not claimed**: torn sectors, device
 cache semantics and arbitrary power loss have not been exhaustively tested.
 
-## Tiger COW FS v2
+## Stoat COW FS v2
 
 The native v2 format removes the 4 MiB snapshot limit without loading file
 contents into a RAM tree or rewriting every document on each save. It retains
 the bounded virtio transport and CRC-32 implementation. A small native format
 was chosen over adding a second unverified FAT allocation and recovery stack
-during the userspace migration. It is **not FAT32** and requires TigerOS or
-TigerOS host tooling to read it.
+during the userspace migration. It is **not FAT32** and requires StoatOS or
+StoatOS host tooling to read it.
 
 Files use 4 KiB copy-on-write blocks. A partial read fetches only touched blocks
 and checks each whole-block CRC before copying output. A partial write allocates
@@ -145,7 +145,7 @@ Superblock fields:
 
 | Offset | Bytes | Value |
 | --- | --- | --- |
-| 0 | 8 | ASCII `TIGRCOW2` |
+| 0 | 8 | ASCII `STOACOW2`. The reader also accepts `TIGRCOW2`. |
 | 8 | 4 | Format version 2 |
 | 12 | 4 | Reserved zero |
 | 16 | 8 | Monotonic generation, starts at 1 |
@@ -216,8 +216,8 @@ allocation size but does not make this an asynchronous storage subsystem.
 ## Reproducible checks
 
 ```text
-cargo test -p tiger-vfs
-cargo test -p tiger-util disk::
+cargo test -p stoat-vfs
+cargo test -p stoat-util disk::
 cargo xtask data-image
 cargo xtask smoke --tcg
 cargo xtask hardware --tcg --mem 512
@@ -239,7 +239,7 @@ a two-block update and at both flush boundaries, corrupt metadata/data, reject
 malformed references and unknown nonblank media, and mount a v1 document without
 conversion. See the integration report for actual QEMU large-file/reboot results.
 
-## Block I/O path (TigerOS 0.3)
+## Block I/O path (StoatOS 0.3)
 
 File system system calls are queued to a kernel worker thread (`kfs`) and the
 caller sleeps; the worker runs the VFS with interrupts enabled behind a *sleeping*

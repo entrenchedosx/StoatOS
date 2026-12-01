@@ -1,5 +1,5 @@
 /*
- * /lib/ld-tigeros.so: the TigerOS ELF interpreter (PT_INTERP).
+ * /lib/ld-stoatos.so: the StoatOS ELF interpreter (PT_INTERP).
  *
  * The kernel loads this image together with a dynamically linked executable
  * and enters it with the executable's original stack and auxiliary vector. This
@@ -20,21 +20,21 @@
 #include <stdlib.h>
 #include <unistd.h>
 
-extern int __tiger_dl_link_main(const unsigned long *auxv);
-extern const char *__tiger_dl_last_error(void);
-extern void __tiger_dl_run_fini(void);
-extern void __tiger_interp_enter(void *entry, void *sp) __attribute__((noreturn));
+extern int __stoat_dl_link_main(const unsigned long *auxv);
+extern const char *__stoat_dl_last_error(void);
+extern void __stoat_dl_run_fini(void);
+extern void __stoat_interp_enter(void *entry, void *sp) __attribute__((noreturn));
 
-long *__tiger_interp_initial_sp;
+long *__stoat_interp_initial_sp;
 
 /* Library destructors, called by the executable's exit() through the address
- * this program publishes in AT_TIGER_LINKER. */
-void __tiger_interp_fini(void)
+ * this program publishes in AT_STOAT_LINKER. */
+void __stoat_interp_fini(void)
 {
-    __tiger_dl_run_fini();
+    __stoat_dl_run_fini();
 }
 
-_Noreturn static void __tiger_interp_main(long *sp)
+_Noreturn static void __stoat_interp_main(long *sp)
 {
     int argc = (int)sp[0];
     char **argv = (char **)(sp + 1);
@@ -48,30 +48,30 @@ _Noreturn static void __tiger_interp_main(long *sp)
     for (unsigned long *entry_pair = auxv; entry_pair[0] != AT_NULL; entry_pair += 2) {
         if (entry_pair[0] == AT_ENTRY) {
             entry = entry_pair[1];
-        } else if (entry_pair[0] == AT_TIGER_LINKER) {
+        } else if (entry_pair[0] == AT_STOAT_LINKER) {
             /* The kernel reserved the slot; only the interpreter can know the
              * address of its own finalization routine. */
-            entry_pair[1] = (unsigned long)(uintptr_t)&__tiger_interp_fini;
+            entry_pair[1] = (unsigned long)(uintptr_t)&__stoat_interp_fini;
         }
     }
     if (entry == 0) {
-        dprintf(2, "ld-tigeros: the kernel passed no AT_ENTRY\n");
+        dprintf(2, "ld-stoatos: the kernel passed no AT_ENTRY\n");
         _exit(127);
     }
-    if (__tiger_dl_link_main(auxv) != 0) {
-        dprintf(2, "ld-tigeros: %s\n", __tiger_dl_last_error());
+    if (__stoat_dl_link_main(auxv) != 0) {
+        dprintf(2, "ld-stoatos: %s\n", __stoat_dl_last_error());
         _exit(127);
     }
-    __tiger_interp_enter((void *)entry, sp);
+    __stoat_interp_enter((void *)entry, sp);
 }
 
 /* `_start` (ldstart.S) hands control here after saving the initial stack. This
- * is the reachable program entry; the C library's own `__tiger_start` is not
+ * is the reachable program entry; the C library's own `__stoat_start` is not
  * used because the interpreter is entered directly by the kernel. */
 int main(int argc, char **argv, char **envp)
 {
     (void)argc;
     (void)argv;
     (void)envp;
-    __tiger_interp_main(__tiger_interp_initial_sp);
+    __stoat_interp_main(__stoat_interp_initial_sp);
 }

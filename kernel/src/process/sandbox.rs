@@ -26,7 +26,7 @@ use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use tiger_protocol::abi;
+use stoat_protocol::abi;
 
 /// Longest accepted root path. The ABI already caps a path at 255 bytes; a
 /// directory below `/home` must fit with room for its name.
@@ -225,8 +225,8 @@ impl Policy {
     }
 }
 
-/// True when `path` is `root` or a descendant of it. `/home/tiger` is not
-/// inside `/home/tiger2`; that is why the remainder must start with a slash.
+/// True when `path` is `root` or a descendant of it. `/home/stoat` is not
+/// inside `/home/stoat2`; that is why the remainder must start with a slash.
 pub fn is_within(root: &str, path: &str) -> bool {
     path == root || path.strip_prefix(root).is_some_and(|rest| rest.starts_with('/'))
 }
@@ -271,25 +271,25 @@ mod tests {
 
     #[test]
     fn random_device_is_read_only_but_not_an_escape() {
-        let policy = Policy::restricted("/home/tiger/content", 1024);
+        let policy = Policy::restricted("/home/stoat/content", 1024);
         assert!(policy.permits_read("/dev/urandom"));
         assert!(!policy.permits_write("/dev/urandom"));
         assert!(!policy.permits_read("/dev/sda"));
-        assert!(!policy.permits_read("/home/tiger/other"));
+        assert!(!policy.permits_read("/home/stoat/other"));
     }
 
     #[test]
     fn confinement_prefix_is_exact() {
-        assert!(is_within("/home/tiger/content", "/home/tiger/content"));
-        assert!(is_within("/home/tiger/content", "/home/tiger/content/a/b"));
-        assert!(!is_within("/home/tiger/content", "/home/tiger/content2"));
-        assert!(!is_within("/home/tiger/content", "/home/tiger"));
-        assert!(!is_within("/home/tiger/content", "/"));
+        assert!(is_within("/home/stoat/content", "/home/stoat/content"));
+        assert!(is_within("/home/stoat/content", "/home/stoat/content/a/b"));
+        assert!(!is_within("/home/stoat/content", "/home/stoat/content2"));
+        assert!(!is_within("/home/stoat/content", "/home/stoat"));
+        assert!(!is_within("/home/stoat/content", "/"));
     }
 
     #[test]
     fn roots_must_be_writable_normalised_directories() {
-        for good in ["/home/tiger/content", "/home/a", "/tmp/x/y"] {
+        for good in ["/home/stoat/content", "/home/a", "/tmp/x/y"] {
             assert_eq!(validate_root(good), Ok(()), "{good}");
         }
         for bad in ["", "/home", "/tmp", "/etc/x", "/home/../etc", "/home/x/", "/home//x", "/home/x/."] {
@@ -302,13 +302,13 @@ mod tests {
 
     #[test]
     fn read_policy_allows_the_root_and_the_info_allowlist_only() {
-        let policy = Policy::restricted("/home/tiger/content", 4096);
-        assert!(policy.permits_read("/home/tiger/content/page.html"));
+        let policy = Policy::restricted("/home/stoat/content", 4096);
+        assert!(policy.permits_read("/home/stoat/content/page.html"));
         assert!(policy.permits_read("/sys/meminfo"));
         assert!(!policy.permits_read("/sys/kmsg"));
-        assert!(!policy.permits_read("/home/tiger/secret"));
+        assert!(!policy.permits_read("/home/stoat/secret"));
         assert!(!policy.permits_read("/etc/motd"));
-        assert!(policy.permits_write("/home/tiger/content/x"));
+        assert!(policy.permits_write("/home/stoat/content/x"));
         assert!(!policy.permits_write("/sys/meminfo"));
         assert!(!policy.permits_write("/tmp/x"));
         assert!(!policy.may_spawn);

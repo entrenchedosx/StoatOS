@@ -1,4 +1,4 @@
-#include "features.h" /* TigerOS: weak_alias */
+#include "features.h" /* StoatOS: weak_alias */
 #include <math.h>
 
 double remainder(double x, double y)

@@ -1,32 +1,38 @@
 # Getting and installing packages
 
-**Purpose:** how a person gets an app from the public package repository into TigerOS, and how the repository
+**Purpose:** how a person gets an app from the public package repository into StoatOS, and how the repository
 is kept. **Assumes:** [APPS.md](APPS.md) for what a package is and [PACKAGE_TRUST.md](PACKAGE_TRUST.md) for the
 signing model.
 
-The repository is [github.com/entrenchedosx/tiger-packages](https://github.com/entrenchedosx/tiger-packages). It holds
-the signed `.tapp` files (`packages/`), their checksums (`SHA256SUMS`, `packages.txt`), the public signing key
-(`trusted-publishers`) and the source changes the LGPL requires for the bundled TinyCC (`source/tinycc/`). The same
-files are attached to its releases.
+The intended repository is [StoatPackages](https://github.com/entrenchedosx/StoatPackages). Publication is pending.
+A repository checkout carries signed `.sapp` files in `packages/`, a signed `index`, a host `packages.txt` listing,
+public publisher keys, and the source changes the LGPL requires for the bundled TinyCC.
 
-## Install from inside TigerOS
+## Install from inside StoatOS
 
 The Terminal has a package catalogue built from two sources: the signed
-repository index, and the `.tapp` files staged in the boot image (the
+repository index, and the `.sapp` files staged in the boot image (the
 `--package` flow, and the Security edition's first-boot packages).
+
+For a trusted publisher's direct HTTPS package link, open it in Browser and
+press Ctrl+S to save it to Downloads. Open it in Files for review or pass its
+path to `install` in the Terminal. StoatPKG verifies the publisher and the
+package signature before changing the installed set.
+The Terminal catalogue uses cached and staged files. It does not fetch remote
+packages by name.
 
 ```text
 install help            # every package this system can install, with its state
-install tigerdev        # by package name; dependencies are installed first
-install tigercode
-install tigercode --version 1.0.0
-install /home/tiger/Downloads/app.tapp
+install stoatdev        # by package name; dependencies are installed first
+install stoatcode
+install stoatcode --version 1.0.0
+install /home/stoat/Downloads/app.sapp
 search compiler
-info tigercode
+info stoatcode
 list --installed        # what is installed
 list --available        # the catalogue
 list --updates          # installed packages a newer version is offered for
-remove tigercode        # same as uninstall; --purge also deletes its data
+remove stoatcode        # same as uninstall; --purge also deletes its data
 pkg verify              # re-check every installed and staged package
 pkg history             # completed installs, upgrades and removals
 pkg clean               # delete downloaded packages and the cached index
@@ -54,29 +60,29 @@ Staging a package with the host toolchain:
 
 ```text
 cargo xtask get --list                  # what the repository offers
-cargo xtask run --package yara          # download, verify, start TigerOS with it ready (repeat --package for more)
+cargo xtask run --package yara          # download, verify, start StoatOS with it ready (repeat --package for more)
 ```
 
-In TigerOS, `install yara` installs it; or open **Apps** and click **Install**
+In StoatOS, `install yara` installs it; or open **Apps** and click **Install**
 under **Ready to install**. It stays installed across restarts. `--package`
-also takes a path to a `.tapp` you downloaded by hand.
+also takes a path to a `.sapp` you downloaded by hand.
 
 ## What the commands do
 
 | Command | Effect |
 | --- | --- |
 | `cargo xtask get` | Lists the repository's `packages.txt`. |
-| `cargo xtask get <name>...` | Downloads into `build/tiger-packages/`, checks the SHA-256 against `packages.txt`, then checks the package the way the installer will (structure, ids, a signature from a key in `assets/trusted-publishers`). A package that fails is deleted. |
+| `cargo xtask get <name>...` | Downloads into `build/stoat-packages/`, checks the SHA-256 against `packages.txt`, then checks the package the way the installer will (structure, ids, a signature from a key in `assets/trusted-publishers`). A package that fails is deleted. |
 | `cargo xtask run --package <name or file>...` | Builds the normal image with the packages in `/usr/share/packages` (512 MiB machine; they are too large for the 128 MiB boot image) and starts QEMU. |
-| `cargo xtask app-sign --path in.tapp --key publisher.key [--out out.tapp]` | Signs, or re-signs, a package. Used by the maintainer. |
-| `cargo xtask pkg-index --path <dir> [--key publisher.key] [--out <file>]` | Builds and signs the repository index from the `.tapp` files in a directory. Files the installer would refuse are reported and left out. |
+| `cargo xtask app-sign --path in.sapp --key publisher.key [--out out.sapp]` | Signs, or re-signs, a package. Used by the maintainer. |
+| `cargo xtask pkg-index --path <dir> [--key publisher.key] [--out <file>]` | Builds and signs the repository index from the `.sapp` files in a directory. Files the installer would refuse are reported and left out. |
 | `cargo xtask pkgflow --tcg` | Acceptance test: fetches two packages exactly as `get` does and installs them through the Apps window with real keyboard and mouse input, on an image with no test publisher. |
 
-`TIGER_PACKAGES_URL` replaces the repository address (a fork, a mirror, or `file:///...` for a local checkout).
+`STOAT_PACKAGES_URL` replaces the repository address (a fork, a mirror, or `file:///...` for a local checkout).
 
 ## Who is trusted
 
-The default image trusts one publisher, **TigerOS Packages**: the key in `assets/trusted-publishers`. Its private
+The default image trusts one publisher, **StoatOS Packages**: the key in `assets/trusted-publishers`. Its private
 half is held by the repository maintainer and is in neither repository. A signature shows that the maintainer
 published the file and that it was not changed; it says nothing about whether the software is safe. A fork that wants
 its own packages signs them with its own key and replaces that file. Nothing is revoked or expired automatically:
@@ -88,14 +94,14 @@ The catalogue is `index` at the repository root, generated by
 `cargo xtask pkg-index`. It is plain text and carries a publisher signature:
 
 ```text
-tigerpkg-index = 1
+stoatpkg-index = 1
 generated = 1764547200
 
 [package]
-id = tigerdev
-name = TigerDev
+id = stoatdev
+name = StoatDev
 version = 1.0.0
-description = C compiler, C library and SDK headers for TigerOS
+description = C compiler, C library and SDK headers for StoatOS
 category = Development
 license = MIT + LGPL-2.1
 abi = 1.4
@@ -103,7 +109,7 @@ arch = x86_64
 download = 1252352
 installed = 1222000
 sha256 = ...
-file = tigerdev-1.0.0.tapp
+file = stoatdev-1.0.0.sapp
 depends =
 
 [signature]
@@ -122,10 +128,10 @@ has a newer index should refuse an older one.
 
 * **No in-OS download yet.** The catalogue and installation work from packages
   already on the system (staged in the image, or placed in
-  `/home/tiger/.cache/tigerpkg/packages`). `pkg update` currently verifies the
+  `/home/stoat/.cache/stoatpkg/packages`). `pkg update` currently verifies the
   index the system has; it does not fetch a new one.
 * Packages in `/usr/share/packages` live in the read-only boot image, so a package handed over with `--package` is
   offered again at every start until it is installed, and is listed only while it is not installed at that version.
 * Maintainers add a package by signing it, generating the index with
-  `cargo xtask pkg-index`, and releasing the `.tapp`, `index`, `packages.txt`
+  `cargo xtask pkg-index`, and releasing the `.sapp`, `index`, `packages.txt`
   and `SHA256SUMS` together.

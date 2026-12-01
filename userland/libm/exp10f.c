@@ -1,4 +1,4 @@
-#include "features.h" /* TigerOS: weak_alias */
+#include "features.h" /* StoatOS: weak_alias */
 #define _GNU_SOURCE
 #include <math.h>
 #include <stdint.h>

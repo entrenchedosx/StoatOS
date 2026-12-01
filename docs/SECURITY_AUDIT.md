@@ -1,4 +1,4 @@
-# TigerOS 3.1.0 — Phase 8 Security Audit
+# StoatOS 3.1.0 — Phase 8 Security Audit
 
 **Status:** active audit, not a claim of completeness. The unexplained SMP
 corruption is **not** closed: a concrete teardown race and a separate TLB
@@ -22,7 +22,7 @@ SMP crash remains unexplained.
 `d432a52`). Host free space was 4.2 GiB before this pass and about 3.9 GiB
 after the focused builds and guest runs.
 a bounded generated-cache prune brought it to 6.5 GiB before validation. No
-TigerWeb/TigerMC files, saved worlds, persistent images or physical disks were
+StoatWeb/StoatMC files, saved worlds, persistent images or physical disks were
 modified by the audit commits.
 
 ## Findings
@@ -53,7 +53,7 @@ actually reproduced against the defective code.
 | TIG-SEC-018 | LOW | Virtio MSI-X table bounds | CONFIRMED DEVICE-INPUT MEMORY-SAFETY DEFECT, FIXED; normal-path guest regression only |
 | TIG-SEC-019 | MEDIUM | DNS transaction nonce and response matching | CONFIRMED SPOOFING/CACHE-POISONING WEAKNESS, FIXED; host parser tests and guest wrong-question fixture |
 | TIG-SEC-020 | HIGH | Thread stack/TLS release vs. CPU ownership | CONFIRMED LIFETIME DEFECT, FIXED; SMP teardown stress passed, no deterministic pre-fix reproducer |
-| TIG-SEC-021 | HIGH | Raw `TIGER_SYS_RECVFROM` address write | CONFIRMED USER-BUFFER OVERRUN, FIXED; guest canaries for the old rejection and the 8-byte safe path |
+| TIG-SEC-021 | HIGH | Raw `STOAT_SYS_RECVFROM` address write | CONFIRMED USER-BUFFER OVERRUN, FIXED; guest canaries for the old rejection and the 8-byte safe path |
 | TIG-SEC-022 | MEDIUM | Shared mapping release during group exit | CONFIRMED LIFETIME DEFECT, FIXED; C suite and concurrent group-exit stress passed |
 | TIG-SEC-023 | LOW (latent) | TLB IPI payload/sequence ordering | CONFIRMED MEMORY-ORDERING DEFECT, FIXED; source-level only; production callers use full-address-space shootdown |
 | TIG-SEC-024 | HIGH (latent) | TLB request publication / re-entry | CONFIRMED CONCURRENCY DEFECT, FIXED; repeated 6/6 SMP matrix runs; no deterministic pre-fix reproducer |
@@ -238,7 +238,7 @@ cause of TIG-SEC-007.
 and the CR3 reload. An old IPI cannot satisfy a new request. A timed-out
 barrier still leaves frames deferred; no unsafe reuse is introduced.
 
-**Verification.** `TIGEROS_HW_ONLY=q35-smp2-user cargo xtask hardware --tcg --mem 1024`
+**Verification.** `STOATOS_HW_ONLY=q35-smp2-user cargo xtask hardware --tcg --mem 1024`
 passed the focused `q35-smp2-user` variant 1/1 after the change, and the full
 `cargo xtask smp --tcg --mem 1024` gate passed 6/6. Both included the concurrent
 page-allocation and process-group teardown checks with no kernel fault. No deterministic pre-fix sequence-race reproducer exists yet; that remains a
@@ -361,7 +361,7 @@ reset path use the same owned arena. A failed device reset leaks the arena
 rather than allowing reuse while the device may still DMA.
 
 **Verification.** `cargo fmt --all -- --check` and
-`cargo check -p tiger-kernel --target x86_64-unknown-none` pass. The virtual
+`cargo check -p stoat-kernel --target x86_64-unknown-none` pass. The virtual
 network gate (`cargo xtask nettest --tcg --mem 1024`, 7 checks) passes with the
 new ownership and exercises the normal sub-4-GiB transmit/receive path. No
 high-physical-address regression was possible in the available 1 GiB QEMU
@@ -396,7 +396,7 @@ guest reported `FAIL sockname-capacity capacity=16 guard=damaged`,
 `build/nettest-sockname-prefix.log`. With the fixed kernel it reports
 `PASS sockname-capacity capacity=16 guard=intact`, `SUMMARY fail=0`, and
 `NETTEST_STATUS=0` (`build/nettest-sockname-fixed.log`). The raw
-`TIGER_SYS_RECVFROM` ABI still has no address-capacity argument, so a process
+`STOAT_SYS_RECVFROM` ABI still has no address-capacity argument, so a process
 issuing that syscall directly must supply a full 16-byte destination; the
 supported libc wrapper is protected. The missing ABI capacity argument is a
 remaining hardening limitation, not a reason to claim the syscall is safe for
@@ -487,7 +487,7 @@ preserved SMP crash is not claimed.
 ### TIG-SEC-021 — raw `RECVFROM` wrote an unchecked 16-byte address
 
 **Classification: CONFIRMED USER-BUFFER OVERRUN, HIGH.**
-The ABI 1.2 `TIGER_SYS_RECVFROM(fd, buffer, length, address)` has no
+The ABI 1.2 `STOAT_SYS_RECVFROM(fd, buffer, length, address)` has no
 `socklen_t` argument. The kernel called `write_address(s, a[3], 0, ...)`, which
 treated a null length pointer as a 16-byte capacity and copied the whole
 `sockaddr_in` to `a[3]`. The libc wrapper hid this by receiving into a local
@@ -705,7 +705,7 @@ named in this section are generated under `build/validation/`.
 | Area | Status | Notes |
 | --- | --- | --- |
 | Syscall dispatch and user pointers | REVIEWED (bounded) | Existing Rust `syscall-test`, C `badptr`/isolation tests; pointer/range helpers inspect complete ranges before copies. Not an exhaustive per-syscall proof. |
-| ELF loading | REVIEWED (bounded) | `tiger-elf` validates headers, bounds, W^X, overlap, entry, TLS and stack size; host tests plus malformed-executable guest tests. Dynamic relocations/symbol resolution not re-audited here. |
+| ELF loading | REVIEWED (bounded) | `stoat-elf` validates headers, bounds, W^X, overlap, entry, TLS and stack size; host tests plus malformed-executable guest tests. Dynamic relocations/symbol resolution not re-audited here. |
 | Signals / `sigreturn` | REVIEWED, fixed and fails-first tested | TIG-SEC-004; post-ucontext selectors, RIP/RSP and flags validated. Queued signals/job control remain absent. |
 | Page tables / COW / shared memory | PARTIAL | TIG-SEC-009/010 return last COW frames and enforce the private-file frame quota; TIG-SEC-024/027/029 close a TLB publication race, a fixed-surface remap hole and several free-before-barrier windows. Page-table and frame lifetime invariants exercised by SMP memory stress; full walk/overflow audit remains open, and no live cross-CPU stale-translation fixture exists. |
 | Process/thread lifetime | REVIEWED, fixed | TIG-SEC-001/003/020/026/028; slot reuse, join and fork-reference rollback paths stress-tested. Multiple concurrent joiners and detached-thread matrices remain incomplete. |
@@ -718,7 +718,7 @@ named in this section are generated under `build/validation/`.
 | USB / xHCI | PARTIAL | Descriptor and report lengths are bounded; stale short-IN bytes are zeroed. No malicious physical device or full event-ring lifetime test. |
 | PCI / IOMMU / DMA | PARTIAL / BLOCKED | BAR/IRQ claims and read-only probes exist; TIG-SEC-016/018 bound virtio DMA PFNs and MSI-X table programming; no IOMMU isolation. Do not claim DMA isolation against malicious devices. |
 | Network / IPC | PARTIAL | smoltcp-backed stack; DNS parser has mutation tests and bounded lengths. TIG-SEC-014 fixes a descriptor-lifetime leak in `recvmsg`; TIG-SEC-016 bounds legacy virtio-net DMA addressing; TIG-SEC-017 fixes short socket-address buffers and is fails-first tested; TIG-SEC-025 prevalidates the `RECVFROM2` source record and is fails-first tested. TCP state/timing and the remaining `SCM_RIGHTS` matrix still need review. |
-| GUI / TigerGlass | PARTIAL | Surface geometry, stride, byte lengths and ownership checks; TIG-SEC-027 flushes replaced surface leaves and publishes a global TLB dirty epoch. No redesign; GUI fault attach timeout not resolved. |
+| GUI / StoatGlass | PARTIAL | Surface geometry, stride, byte lengths and ownership checks; TIG-SEC-027 flushes replaced surface leaves and publishes a global TLB dirty epoch. No redesign; GUI fault attach timeout not resolved. |
 | Boot/firmware | NOT REVIEWED (full) | Limine handoff, ACPI/MADT/MCFG parsing and memory-map bounds are partially checked; no adversarial firmware image campaign. |
 | Firefox/SpiderMonkey | NOT REVIEWED | Not rebuilt or modified in this phase; existing validation unchanged. |
 
@@ -737,15 +737,15 @@ named in this section are generated under `build/validation/`.
 | `cargo xtask ctest --tcg --mem 1024` | PASS on fixed kernel: 63 checks, 0 failures; two boots |
 | `cargo xtask ctest --tcg --mem 1024` after TIG-SEC-009/010 | PASS: 63 checks, 0 failures; boot log records both new memory self-tests |
 | `cargo fmt --all -- --check` after TIG-SEC-014/015 | PASS |
-| `cargo check -p tiger-kernel --target x86_64-unknown-none` after TIG-SEC-014/015 | PASS |
+| `cargo check -p stoat-kernel --target x86_64-unknown-none` after TIG-SEC-014/015 | PASS |
 | `cargo xtask test` after TIG-SEC-014/015 | PASS: 560 host tests, 0 failures |
-| `cargo test -p tiger-vfs --lib` after TIG-SEC-015 | PASS: 60 tests, 0 failures, including the small-budget regression |
+| `cargo test -p stoat-vfs --lib` after TIG-SEC-015 | PASS: 60 tests, 0 failures, including the small-budget regression |
 | `cargo xtask ctest --tcg --mem 1024` after TIG-SEC-014/015 | PASS: 63 checks, 0 failures, two boots; `fdpass` includes the null-control regression |
 | Pre-fix `fdpass` ctest (null-control guard removed) | Expected FAIL: `fdpass` failed the `MSG_CTRUNC` check; 63 checks, 3 failures |
 | Pre-fix targeted tar regression | Expected FAIL: `min > max. min = 4096, max = 2` panic |
-| `cargo test -p tiger-vfs --lib` after TIG-SEC-013 | PASS: 59 tests, 0 failures, including the huge-capacity regression |
+| `cargo test -p stoat-vfs --lib` after TIG-SEC-013 | PASS: 59 tests, 0 failures, including the huge-capacity regression |
 | `cargo xtask ctest` against pre-fix `sigreturn` | Expected FAIL: 63 checks, 3 failures; child status 139. Evidence: `docs/evidence/sigreturn-regression-pre-fix.txt` |
-| `TIGEROS_HW_ONLY=q35-smp2-user cargo xtask hardware --tcg --mem 1024` after TIG-SEC-008 | PASS: focused `q35-smp2-user` 1/1, no kernel fault |
+| `STOATOS_HW_ONLY=q35-smp2-user cargo xtask hardware --tcg --mem 1024` after TIG-SEC-008 | PASS: focused `q35-smp2-user` 1/1, no kernel fault |
 | `cargo xtask smp --tcg --mem 1024` after TIG-SEC-008 | PASS: full hardware gate 6/6, no kernel fault |
 | Pre-fix TIG-SEC-008 comparison | Five focused `q35-smp2-user` boots with the old counter ack: 5/5 PASS, no reproduction; attribution remains unconfirmed |
 | `cargo xtask smp --tcg --mem 1024` | PASS 6/6 variants |
@@ -756,7 +756,7 @@ named in this section are generated under `build/validation/`.
 | `cargo xtask smoke02 --tcg --mem 1024` | PASS: 150 checks, 0 failed; isolated apps and reboot persistence |
 | `cargo xtask interactions --tcg --mem 1024` | PASS: 114 checks, 0 failed; cross-window operations and reboot |
 | `cargo fmt --all -- --check` after TIG-SEC-016/017 | PASS |
-| `cargo check -p tiger-kernel --target x86_64-unknown-none` after TIG-SEC-016/017 | PASS |
+| `cargo check -p stoat-kernel --target x86_64-unknown-none` after TIG-SEC-016/017 | PASS |
 | `cargo xtask nettest --tcg --mem 1024` after TIG-SEC-016 | PASS: 7 checks, 0 failures; normal virtio-net DMA path |
 | Pre-fix `getsockname` capacity probe (TIG-SEC-017) | Expected FAIL: `sockname-capacity ... guard=damaged`, guest `SUMMARY fail=1`; evidence `build/nettest-sockname-prefix.log` |
 | `cargo xtask nettest --tcg --mem 1024` after TIG-SEC-017 | PASS: 7 checks, 0 failures; `sockname-capacity ... guard=intact`; evidence `build/nettest-sockname-fixed.log` |
@@ -764,13 +764,13 @@ named in this section are generated under `build/validation/`.
 | `cargo xtask test` after TIG-SEC-016/017/018 | PASS: 560 host tests, 0 failures |
 | `cargo xtask ctest --tcg --mem 1024` after TIG-SEC-016/017/018 | PASS: 63 checks, 0 failures, two boots; `fdpass` and Unix-socket tests retained |
 | `cargo xtask nettest --tcg --mem 1024` final after TIG-SEC-018 | PASS: 7 checks, 0 failures; `sockname-capacity ... guard=intact`; evidence `build/nettest-final-20261116.log` |
-| `TIGEROS_HW_ONLY=q35-smp2-user cargo xtask hardware --tcg --mem 1024` after TIG-SEC-018 | PASS: 1/1 variant, 25 checks, 0 failures, no kernel fault; two CPUs observed |
+| `STOATOS_HW_ONLY=q35-smp2-user cargo xtask hardware --tcg --mem 1024` after TIG-SEC-018 | PASS: 1/1 variant, 25 checks, 0 failures, no kernel fault; two CPUs observed |
 | `cargo xtask dnstest --tcg --mem 1024` after image repair and DNS fixes | PASS: 29 checks, 0 failures; initramfs 2548 KiB, startup payload 5498 KiB; wrong-id and wrong-question forged responses ignored |
 | `cargo xtask nettest --tcg --mem 1024` after TIG-SEC-021 | PASS: 7 checks, 0 failures; ICMP 8-byte destination `guard=intact`, raw old call `result=-22 guard=intact` |
-| `cargo test -p tiger-protocol --lib` after ABI 1.15 | PASS: 18 tests, 0 failures; 63-call density/header consistency retained |
+| `cargo test -p stoat-protocol --lib` after ABI 1.15 | PASS: 18 tests, 0 failures; 63-call density/header consistency retained |
 | `cargo xtask test` after Phase 8 fixes | PASS: 560 host tests, 0 failures |
 | `cargo xtask ctest --tcg --mem 1024` after Phase 8 fixes | PASS: 63 checks, 0 failures, two boots |
-| `TIGEROS_HW_ONLY=q35-smp2-user cargo xtask hardware --tcg --mem 1024` after Phase 8 fixes | PASS: 1/1 variant, 25 checks, 0 failures; two CPUs, concurrent group exit |
+| `STOATOS_HW_ONLY=q35-smp2-user cargo xtask hardware --tcg --mem 1024` after Phase 8 fixes | PASS: 1/1 variant, 25 checks, 0 failures; two CPUs, concurrent group exit |
 | `cargo fmt --all -- --check` and kernel check after Phase 8 fixes | PASS |
 | `cargo fmt --all -- --check` and kernel check after Phase 9 fixes | PASS |
 | `cargo xtask test` after Phase 9 fixes | PASS: 563 host tests, 0 failures |
@@ -851,13 +851,13 @@ The matrix still does not reproducibly explain the original Phase 5 corruption. 
 | Check | Result |
 |---|---|
 | `cargo fmt --all -- --check` | PASS |
-| `cargo check -p tiger-kernel --target x86_64-unknown-none` | PASS |
-| `cargo check -p tiger-kernel --release --target x86_64-unknown-none` | PASS |
+| `cargo check -p stoat-kernel --target x86_64-unknown-none` | PASS |
+| `cargo check -p stoat-kernel --release --target x86_64-unknown-none` | PASS |
 | `cargo xtask test` | PASS: 563 host tests, 0 failures |
 | `cargo xtask ctest --tcg --mem 1024` | PASS: 63 checks, 0 failures, two boots |
 | `cargo xtask nettest --tcg --mem 1024` | PASS: 8 checks, 0 failures |
 | `cargo xtask dnstest --tcg --mem 1024` | PASS: 29 checks, 0 failures |
-| `TIGEROS_HW_ONLY=q35-smp2-user cargo xtask hardware --tcg --mem 1024` | PASS 1/1 with the pinned fixture |
+| `STOATOS_HW_ONLY=q35-smp2-user cargo xtask hardware --tcg --mem 1024` | PASS 1/1 with the pinned fixture |
 | `cargo xtask smp --tcg --mem 1024` | PASS 6/6 twice after the final edits |
 
 Not run in this pass: MSI-X malformed fixtures, high-memory DMA, disk-fault/disk-full, GUI-fault, bootlimit, smoke/smoke02, UX, applications, SDK/native runtime suites, fault-injection harnesses and physical hardware. Those gaps are not passes.
@@ -900,7 +900,7 @@ The earlier Phase 10 fixture passed when the post-syscall barrier was disabled b
 | Check | Result |
 |---|---|
 | `cargo fmt --all -- --check` | PASS |
-| `cargo check -p tiger-kernel --target x86_64-unknown-none` | PASS |
+| `cargo check -p stoat-kernel --target x86_64-unknown-none` | PASS |
 | Focused `q35-smp2-user` with real barrier | PASS 1/1; RW→RO, RW→RX, RW→PROT_NONE and true unmap |
 | Focused negative control (temporary all-shootdowns-zero build) | EXPECTED FAIL: `TLB FAIL no fault`; harness timed out waiting for PASS |
 | `cargo xtask smp --tcg --mem 1024` | PASS 6/6 |
@@ -937,7 +937,7 @@ reclamation keep the full-address-space barrier.
 This is valid only because the syscall changes one leaf in an existing page
 table. `user::free_pages` does not free intermediate page-table frames, so a
 one-page invalidation cannot leave other virtual addresses covered by a freed
-table. TigerOS does not enable PCID, and a CPU switching to the changed address
+table. StoatOS does not enable PCID, and a CPU switching to the changed address
 space reloads CR3. The full barrier remains the default for any path that can
 touch more than the named page or whose page list is not carried to the
 post-syscall site.
@@ -1034,7 +1034,7 @@ Reviewed for the page-scoped change:
   address-space teardown.
 - Whole-address-space requests, ranges, fixed replacement, GUI surfaces,
   process teardown and deferred reclamation still use the full CR3 path.
-- TigerOS does not enable PCID; switching address spaces reloads CR3.
+- StoatOS does not enable PCID; switching address spaces reloads CR3.
 - Offline CPUs are skipped by the target loop; online targets must acknowledge
   the exact sequence or the caller treats the barrier as incomplete.
 - NMI delivery still does not issue a local-APIC EOI; fixed-vector delivery
@@ -1055,7 +1055,7 @@ teardown paths.
   healthy (boots to the desktop, no kernel fault).
 - **Trigger conditions:** back-to-back boots of six hardware variants in one
   `cargo xtask smp` batch. The same variant in isolation passes 2/2:
-  `TIGEROS_HW_ONLY=q35-ioapic-intx-smp2 cargo xtask hardware --tcg --mem 512`
+  `STOATOS_HW_ONLY=q35-ioapic-intx-smp2 cargo xtask hardware --tcg --mem 512`
   (23 checks, 0 failures) and the full `hardware` gate at 1024 MiB (14/14).
 - **Evidence:** `build/validation/phase21b-smp.log` (first failure) and
   `build/validation/phase21b-smp-rerun.log` (reproduced, same check);
@@ -1190,7 +1190,7 @@ and private-file quota defects are fixed and covered at boot; the TLB
 acknowledgement defect is stress-tested. Phase 8 closed a direct raw-socket
 overrun, a DNS response-matching/nonce weakness, a joined-thread mapping
 teardown race and an early shared-surface release. The preserved SMP crash
-still has no deterministic explanation. TigerOS is **not ready** to remove
+still has no deterministic explanation. StoatOS is **not ready** to remove
 CPU-0 pinning or to claim general SMP safety. Phase 10 fixed an AP TLB
 shootdown self-deadlock and added a direct live-mapping barrier. Phase 11 found
 and fixed an NMI EOI/logging safety defect, and made the cross-CPU fixture
@@ -1339,7 +1339,7 @@ in the audio image and runs on every `cargo xtask audiotest`.
 - **Impact if abused:** a background process can mute the machine or drive the
   volume notification. Nuisance-level denial of service; no cross-process data
   access, no memory-safety consequence.
-- **Recommendation:** if TigerOS ever runs mutually untrusted tenants, add an
+- **Recommendation:** if StoatOS ever runs mutually untrusted tenants, add an
   `AUDIO` capability and grant it to the panel and to installed applications
   through the existing `capabilities` manifest field.
 
@@ -1404,7 +1404,7 @@ packages, the clipboard and the logger were re-read for the bug classes found
 here and for the invariants above, but were not re-fuzzed. Physical hardware
 audio, device hot-plug, IOMMU-less DMA abuse by a hostile *device* (as opposed
 to a hostile guest program) and the remaining TLB paths were not tested.
-TigerOS is still not production-ready.
+StoatOS is still not production-ready.
 
 ## Phase 22 — interrupt delivery, cross-CPU COW and containment
 
@@ -1566,11 +1566,11 @@ the preserved fault. Repeated batches are not evidence of a root cause.
 
 Dynamic execution adds three user-controlled decode paths: an executable's `ET_DYN` program
 headers, its `PT_INTERP` string, and a script's `#!` line. The controls below are enforced in
-`crates/tiger-elf` and `resolve_program`; the guest evidence is the `dynamic-elf` gate
+`crates/stoat-elf` and `resolve_program`; the guest evidence is the `dynamic-elf` gate
 (`c-dlphase`) plus the Phase 24 `malformed-images` test, which was extended by the same parser.
 
 - **Interpreter trust.** `PT_INTERP` is accepted only when the string is exactly
-  `/lib/ld-tigeros.so`. The kernel never follows an executable-supplied path: it reads that
+  `/lib/ld-stoatos.so`. The kernel never follows an executable-supplied path: it reads that
   fixed path from the read-only system tree. Relative paths, `/tmp`, `/home`, `..`/empty
   components, control characters, backslashes and paths over 200 bytes are `ENOEXEC`. `/lib` is
   not writable by user processes, so a user cannot replace the interpreter.
@@ -1768,7 +1768,7 @@ failure without a new kernel fault hook; this is inspection-verified only.
 
 ### Phase 27 verification
 
-`cargo check -p tiger-kernel --target x86_64-unknown-none`, `cargo fmt --all -- --check`, the host
+`cargo check -p stoat-kernel --target x86_64-unknown-none`, `cargo fmt --all -- --check`, the host
 workspace tests and `cargo xtask lint` pass. Guest gates on the final tree:
 
 | Gate | Result |
@@ -1806,7 +1806,7 @@ glyph cache is capped at 512 entries and 2 MiB and rejects a single bitmap large
 table/outline mutations; every attempted load returns and frees its face. The kernel's GUI present
 path remains a bounds-checked `copy_in` of already-validated geometry; no font bytes reach it.
 
-The feature-gated `tiger-notes-text` integration uses the same Ring 3 boundary: the C bridge owns
+The feature-gated `stoat-notes-text` integration uses the same Ring 3 boundary: the C bridge owns
 FreeType/HarfBuzz objects, reads font bytes through the VFS, caps its glyph cache at 512 entries and
 2 MiB, and allocates backing pages through normal syscalls. The kernel's Notes code receives only a
 finished ARGB canvas through the existing GUI surface path. No font bytes are parsed in Ring 0.
@@ -1821,7 +1821,7 @@ or memory-management change was made, and TIG-SEC-002 remains open.
 
 ### Phase 29 shared engine boundary
 
-Phase 29 moves the text stack into one native userspace archive (`libtigertext.a`)
+Phase 29 moves the text stack into one native userspace archive (`libstoattext.a`)
 linked only into Ring 3 programs. ICU 58's bidi subset (`ubidi`, `ubidiln`,
 `ubidi_props`, `ubidiwrt`, `uchar`, `utf_impl`, `cmemory`, `utrie2`) is compiled
 from the Firefox 52.9esr tree; no network, file-system or privileged service is
@@ -2085,7 +2085,7 @@ consumers intentionally do not re-apply the path policy at use time.
 
 **Classification: CONFIRMED IPC DESCRIPTOR-LAUNDERING, MEDIUM, FIXED.**
 `sockets.rs::recvmsg` installed every `SCM_RIGHTS` descriptor with
-`tiger_fd::bind` without consulting the receiver's sandbox policy. A restricted
+`stoat_fd::bind` without consulting the receiver's sandbox policy. A restricted
 process holding an authorised outside descriptor (the ordinary spawn-map
 broker grant) could send it to a second restricted process confined to the same
 root; the receiver then `FSTAT`ed and read a file it had no path grant for.
@@ -2100,7 +2100,7 @@ invalid number, and the same `MSG_CTRUNC` an over-capacity batch produces.
 Transcripts: [evidence/scm-rights-boundary.md](evidence/scm-rights-boundary.md).
 
 **Guard.** `received_descriptors_are_checked_against_the_receivers_policy`
-requires `current_sandbox` + `permits_read` before `tiger_fd::bind` and the
+requires `current_sandbox` + `permits_read` before `stoat_fd::bind` and the
 `lost` truncation path; removing the check fails it with
 `recvmsg() installs received descriptors without consulting the receiver's sandbox policy`.
 

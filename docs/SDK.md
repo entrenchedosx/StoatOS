@@ -1,15 +1,15 @@
-# TigerOS application SDK: from an empty folder to an installed app
+# StoatOS application SDK: from an empty folder to an installed app
 
-**Purpose:** the end-to-end tutorial for a native TigerOS application, from `new-app` to a running guest.
-**Assumes:** a TigerOS checkout, Rust with the `x86_64-unknown-none` target, and QEMU only for guest runs;
+**Purpose:** the end-to-end tutorial for a native StoatOS application, from `new-app` to a running guest.
+**Assumes:** a StoatOS checkout, Rust with the `x86_64-unknown-none` target, and QEMU only for guest runs;
 [APPS.md](APPS.md) owns packaging/install guarantees and [ABI.md](ABI.md) owns the syscall contract.
 
 ## If you are trying to do X, start here
 
 | Goal | Read |
 | --- | --- |
-| Write and run a native TigerOS app | This tutorial; `cargo xtask new-app`, `app-build`, `app-run` |
-| Package or install a `.tapp` | [APPS.md](APPS.md) |
+| Write and run a native StoatOS app | This tutorial; `cargo xtask new-app`, `app-build`, `app-run` |
+| Package or install a `.sapp` | [APPS.md](APPS.md) |
 | Build an external Cargo app outside the workspace | [NATIVE_APPS.md](NATIVE_APPS.md) |
 | Look up a syscall, feature bit or ABI minor version | [ABI.md](ABI.md) |
 | Build windows and controls | [GUI.md](GUI.md); reusable controls below |
@@ -19,12 +19,12 @@
 
 This is the developer guide. [APPS.md](APPS.md) describes the package format and what the installer guarantees;
 [ABI.md](ABI.md) lists the system calls. Applications are built **on a development computer** with the Rust toolchain
-and a TigerOS checkout. There is no compiler inside TigerOS: nothing here can be done on the device alone.
+and a StoatOS checkout. There is no compiler inside StoatOS: nothing here can be done on the device alone.
 
 ## What you need
 
-* a TigerOS checkout (it is the SDK: `crates/tiger-rt`, `crates/tiger-ui`, `crates/tiger-gfx`, the linker script);
-* Rust with the target TigerOS uses: `rustup target add x86_64-unknown-none`;
+* a StoatOS checkout (it is the SDK: `crates/stoat-rt`, `crates/stoat-ui`, `crates/stoat-gfx`, the linker script);
+* Rust with the target StoatOS uses: `rustup target add x86_64-unknown-none`;
 * QEMU, only if you want `app-run` or the guest scenarios.
 
 `app-build` checks these and says what is missing (wrong or missing target, SDK path that is not a checkout, SDK
@@ -34,9 +34,9 @@ older than the project's `abi`).
 
 ```text
 cargo xtask new-app --name notes-viewer --template viewer --path ../notes-viewer
-cargo xtask app-build    --path ../notes-viewer      # compile for TigerOS
-cargo xtask app-package  --path ../notes-viewer      # dist/notes-viewer-0.1.0.tapp
-cargo xtask app-validate --path ../notes-viewer/dist/notes-viewer-0.1.0.tapp
+cargo xtask app-build    --path ../notes-viewer      # compile for StoatOS
+cargo xtask app-package  --path ../notes-viewer      # dist/notes-viewer-0.1.0.sapp
+cargo xtask app-validate --path ../notes-viewer/dist/notes-viewer-0.1.0.sapp
 cargo xtask app-run      --path ../notes-viewer --tcg   # boot a guest, install, launch, screenshot
 cd ../notes-viewer && cargo test --lib --target <your host triple>   # the logic's unit tests
 ```
@@ -48,15 +48,15 @@ cd ../notes-viewer && cargo test --lib --target <your host triple>   # the logic
 | `counter` | the smallest app: a window and a button | `cargo xtask apps` |
 | `viewer` | the native file picker with a file-type filter, a read-only text view, scrolling, read errors, clean exit | `cargo xtask sdk` |
 | `multiwindow` | several windows with separate state; closing one keeps the others; exit when the last closes | `cargo xtask sdk` |
-| `prefs` | preferences saved in `/home/tiger/AppData/<id>/settings.conf`, restored on the next start and after a reboot | `cargo xtask sdk` |
+| `prefs` | preferences saved in `/home/stoat/AppData/<id>/settings.conf`, restored on the next start and after a reboot | `cargo xtask sdk` |
 
-On a running TigerOS, put the `.tapp` under `/home/tiger`, open it in Files (or use the Terminal) and launch it:
+On a running StoatOS, put the `.sapp` under `/home/stoat`, open it in Files (or use the Terminal) and launch it:
 
 ```text
-install /home/tiger/notes-viewer-0.1.0.tapp
+install /home/stoat/notes-viewer-0.1.0.sapp
 apps
 launch notes-viewer
-uninstall notes-viewer          # --purge also removes /home/tiger/AppData/<id>
+uninstall notes-viewer          # --purge also removes /home/stoat/AppData/<id>
 ```
 
 `app-validate` runs the installer's own checks on a package **without installing it** and says what is wrong and what
@@ -74,14 +74,14 @@ reports the verifying publisher.
   no special rights: it grants nothing. Installed applications get **no** capabilities (they cannot launch or signal
   other programs, change settings or power off), and a manifest that lists one is refused.
 * Files: `rt::read_file`, `write_file`, `stat`, `read_dir_page`, `mkdir`, `rename`, `remove`. Writing is allowed under
-  `/home` and `/tmp`; keep your data in `/home/tiger/AppData/<id>/`. The disk may be full or read-only: handle errors.
+  `/home` and `/tmp`; keep your data in `/home/stoat/AppData/<id>/`. The disk may be full or read-only: handle errors.
 * Logging: `rt::print("...")` goes to the system log (`cat /sys/kmsg` in the Terminal, or the serial log in a QEMU run).
 * Events arrive through `window.poll_event()` and `window.wait(ms)`; with several windows poll each one and wait on any
   (an event for any window of the process wakes the wait).
 
-### TigerUI controls
+### StoatUI controls
 
-`tiger_ui` supplies the controls the system applications use. Each is a model you feed events to and paint, so you stay in
+`stoat_ui` supplies the controls the system applications use. Each is a model you feed events to and paint, so you stay in
 charge of the window and the loop:
 
 | Control | Use |
@@ -109,7 +109,7 @@ same `PickerModal`, and Processes uses `TabBar` and `Progress`.
 
 ## Limits and honest status
 
-* No on-device compiler and no per-app permissions. `.tapp` packages are signed with ECDSA P-256 and checked against the trusted-publisher keys; see [PACKAGE_TRUST.md](PACKAGE_TRUST.md).
+* No on-device compiler and no per-app permissions. `.sapp` packages are signed with ECDSA P-256 and checked against the trusted-publisher keys; see [PACKAGE_TRUST.md](PACKAGE_TRUST.md).
 * Packages: 24 MiB, 128 files, 16 MiB per file. The installer checks free space before writing; a refusal leaves the
   installed version running (guest-verified on a nearly full disposable disk: `cargo xtask diskfull`).
 * The picker lists up to 2000 entries per folder and the viewer template loads files up to 256 KiB.

@@ -1,7 +1,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use tiger_client_apps::apps::browser::{css, html, layout, svg};
+use stoat_client_apps::apps::browser::{css, html, layout, svg};
 
 fuzz_target!(|data: &[u8]| {
     let source = String::from_utf8_lossy(data);

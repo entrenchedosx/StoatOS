@@ -1,6 +1,6 @@
-# TigerOS Security collection (version 1).
+# StoatOS Security collection (version 1).
 #
-# This is a package profile, not a second operating system. The same TigerOS
+# This is a package profile, not a second operating system. The same StoatOS
 # kernel and core image serve the Desktop and Security editions; an edition is
 # the set of packages installed on top of that core. Package signing decides
 # which publishers may supply them.
@@ -12,7 +12,7 @@
 #
 # `preinstalled = true` means the Security edition installs the package during
 # its first boot, from signed packages carried by the installed image, through
-# TigerPKG. `cargo xtask security-edition` proves both entries really appear and
+# StoatPKG. `cargo xtask security-edition` proves both entries really appear and
 # run after installation; a Desktop installation has neither.
 
 collection = 1

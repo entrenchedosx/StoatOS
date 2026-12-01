@@ -8,5 +8,5 @@ Cargo.lock.bak
 .vscode/
 .idea/
 .freebuff/
-# Local Minecraft profile and save data, not TigerMC source.
-/TigerMC/%USERPROFILE%/
+# Local Minecraft profile and save data, not StoatMC source.
+/horizon-source/%USERPROFILE%/

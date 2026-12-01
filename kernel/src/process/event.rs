@@ -19,8 +19,8 @@ use super::posix::Flow;
 use super::{Scheduler, State, local, user_output};
 use crate::sync::SpinLock;
 use crate::time;
-use tiger_fd::{DescId, Object};
-use tiger_protocol::abi::{
+use stoat_fd::{DescId, Object};
+use stoat_protocol::abi::{
     errno::*,
     event as ev,
     net::{POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT},
@@ -375,7 +375,7 @@ pub(super) fn readiness(s: &Scheduler, leader: usize, fd: u64, want: i16) -> i16
             if let Some((len, readers, _)) = s.files.pipe_state(pipe) {
                 if readers == 0 {
                     ready |= POLLERR;
-                } else if len < tiger_fd::PIPE_CAPACITY {
+                } else if len < stoat_fd::PIPE_CAPACITY {
                     ready |= POLLOUT;
                 }
             } else {
@@ -411,7 +411,7 @@ pub(super) fn readiness(s: &Scheduler, leader: usize, fd: u64, want: i16) -> i16
 fn open_object(s: &mut Scheduler, leader: usize, object: Object, flags: u32, cloexec: bool) -> Result<i64, i64> {
     let Scheduler { files, tasks, .. } = s;
     let table = tasks[leader].fds.as_deref_mut().ok_or(EBADF)?;
-    tiger_fd::open(files, table, object, flags, cloexec).map(|fd| fd as i64)
+    stoat_fd::open(files, table, object, flags, cloexec).map(|fd| fd as i64)
 }
 
 /// `EVENTFD(initial, flags)`, `EPOLL_CREATE(flags)`, `EPOLL_CTL(...)` and
@@ -466,7 +466,7 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
 /// monotonic clock is the only one with a disciplined timeline here; claiming
 /// `CLOCK_REALTIME` would mean rearming on every wall-clock step.
 fn timerfd_create(s: &mut Scheduler, leader: usize, a: [u64; 4]) -> Result<i64, i64> {
-    use tiger_protocol::abi::timer;
+    use stoat_protocol::abi::timer;
     if a[0] != timer::SUPPORTED_CLOCK {
         return Err(EINVAL);
     }
@@ -487,7 +487,7 @@ fn timerfd_create(s: &mut Scheduler, leader: usize, a: [u64; 4]) -> Result<i64, 
 /// Reads one `itimerspec` record out of user memory and validates it. Both
 /// nanoseconds fields must be below one second.
 fn timer_spec(s: &Scheduler, leader: usize, pointer: u64) -> Result<(u64, u64, u64, u64), i64> {
-    use tiger_protocol::abi::timer;
+    use stoat_protocol::abi::timer;
     let mut raw = [0u8; timer::SPEC_BYTES];
     s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_in(pointer, &mut raw).map_err(|_| EFAULT)?;
     let field = |at: usize| u64::from_le_bytes(raw[at..at + 8].try_into().expect("eight bytes"));
@@ -512,7 +512,7 @@ fn milliseconds(sec: u64, nanos: u64) -> Result<u64, i64> {
 
 /// `TIMERFD_SETTIME(fd, flags, spec)`.
 fn timerfd_settime(s: &mut Scheduler, leader: usize, a: [u64; 4]) -> Result<i64, i64> {
-    use tiger_protocol::abi::timer;
+    use stoat_protocol::abi::timer;
     if a[1] & !timer::TFD_TIMER_ABSTIME != 0 {
         return Err(EINVAL);
     }
@@ -534,7 +534,7 @@ fn timerfd_settime(s: &mut Scheduler, leader: usize, a: [u64; 4]) -> Result<i64,
 /// `itimerspec`. A timer already expired reports zero remaining time and keeps
 /// its pending count; the next `read` still returns it.
 fn timerfd_gettime(s: &mut Scheduler, leader: usize, a: [u64; 4]) -> Result<i64, i64> {
-    use tiger_protocol::abi::timer;
+    use stoat_protocol::abi::timer;
     let id = {
         let table = s.tasks[leader].fds.as_deref().ok_or(EBADF)?;
         let object = s.files.get(table.get(a[0])?.desc).ok_or(EBADF)?.object.clone();

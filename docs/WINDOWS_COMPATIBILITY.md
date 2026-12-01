@@ -1,13 +1,13 @@
-# Windows executable compatibility: TigerWin audit
+# Windows executable compatibility: StoatWin audit
 
-This is the audit required by the TigerWin mission. It records what the
+This is the audit required by the StoatWin mission. It records what the
 current tree actually implements, what it does not, and the order in which the
 gaps have to be closed. The detailed, per-feature test matrix remains in
-[`TIGERWIN_COMPATIBILITY.md`](TIGERWIN_COMPATIBILITY.md).
+[`STOATWIN_COMPATIBILITY.md`](STOATWIN_COMPATIBILITY.md).
 
 **Evidence status.** The last executed evidence is the Phase 42 acceptance run
-of 2026-11-28: **50 checks, 0 failures**, log `build/tigerwin-threads5.log`,
-serial `build/tigerwin/serial.log`. That run added the per-thread TLS image,
+of 2026-11-28: **50 checks, 0 failures**, log `build/stoatwin-threads5.log`,
+serial `build/stoatwin/serial.log`. That run added the per-thread TLS image,
 which created two real Windows threads and printed:
 
 ```
@@ -20,10 +20,10 @@ areas remain source inspection, not runtime claims. The runtime command is the
 same gate:
 
 ```sh
-cargo xtask tigerwin --tcg --mem 512
+cargo xtask stoatwin --tcg --mem 512
 ```
 
-It boots a 512 MiB QEMU fixture, launches the pinned PE bytes through Tiger
+It boots a 512 MiB QEMU fixture, launches the pinned PE bytes through Stoat
 Terminal, drives real QMP input for the GUI image, and checks serial output and
 screenshots. That is a substantial host memory commitment; do not start it in
 the background while the machine is needed for something else.
@@ -31,7 +31,7 @@ the background while the machine is needed for something else.
 ## 1. Architecture as implemented
 
 ```
-/bin/tigerwin.elf  (ordinary Ring 3 TigerOS ELF)
+/bin/stoatwin.elf  (ordinary Ring 3 StoatOS ELF)
   PE parser + bounds checks
   image mapping at ImageBase (MAP_FIXED)
   DIR64/HIGHLOW relocations
@@ -48,13 +48,13 @@ PE32+ entry point (same Ring 3 process, original machine code)
 
 There is no kernel-side Windows layer, no Wine, no Linux, no recompilation and
 no host forwarding. The loader is a single C userspace program:
-`userland/programs/tigerwin.c` (4,799 lines). The acceptance gate is
-`xtask/src/tigerwin.rs` (498 lines).
+`userland/programs/stoatwin.c` (4,799 lines). The acceptance gate is
+`xtask/src/stoatwin.rs` (498 lines).
 
 Implemented loader behavior:
 
 - DOS `MZ`, `e_lfanew`, `PE\0\0`, AMD64 machine, PE32+ optional header,
-  section table and data-directory validation (`pe_parse` in `tigerwin.c`).
+  section table and data-directory validation (`pe_parse` in `stoatwin.c`).
 - Section mapping with zeroed BSS tails, read-only headers, and W^X rejection
   (`pe_map`, `pe_validate_sections`, `pe_protect_sections`).
 - `IMAGE_REL_BASED_DIR64` and `IMAGE_REL_BASED_HIGHLOW`; unknown relocation
@@ -64,7 +64,7 @@ Implemented loader behavior:
 - Typed Windows handles for files, modules, GDI objects, windows and registry
   keys; bogus handles fail instead of being dereferenced.
 - Console subsystem and GUI subsystem entry points. The GUI path creates a
-  TigerGlass window and dispatches real pointer/keyboard events as `WM_*`
+  StoatGlass window and dispatches real pointer/keyboard events as `WM_*`
   messages to the PE's own `WNDPROC`.
 - A 4 KiB TEB per thread with `NT_TIB.Self`, stack bounds, process/thread
   IDs, `ThreadLocalStoragePointer` at `+0x58` and a 256-byte process-wide PEB
@@ -75,18 +75,18 @@ Implemented loader behavior:
   `DLL_PROCESS_ATTACH` callbacks before the entry point,
   `DLL_THREAD_ATTACH`/`DLL_THREAD_DETACH` callbacks for created threads, and
   reverse-order process detach callbacks from `ExitProcess`/`FreeLibrary`.
-- `CreateThread` on the kernel's real thread primitive (through TigerOS
+- `CreateThread` on the kernel's real thread primitive (through StoatOS
   pthreads), per-thread TLS blocks copied before the new thread starts,
   `WaitForSingleObject` for thread handles, and `CloseHandle` lifetime
   management. The fixture's two workers have distinct kernel tids and separate
   native FS bases.
-- A confined Windows filesystem namespace at `/home/tiger/.tigerwin/C` and a
-  per-user compatibility registry at `/home/tiger/.tigerwin/registry.txt`.
+- A confined Windows filesystem namespace at `/home/stoat/.stoatwin/C` and a
+  per-user compatibility registry at `/home/stoat/.stoatwin/registry.txt`.
 
 Deliberate architectural limits visible in the source:
 
 - AMD64 only. Any other machine and any PE32 optional header are rejected in
-  `pe_parse` (`tigerwin.c`); there is no WoW64/32-bit path.
+  `pe_parse` (`stoatwin.c`); there is no WoW64/32-bit path.
 - Thread creation covers `CreateThread`, per-thread TLS and joining through
   `WaitForSingleObject`; there is no `ExitThread`, `CreateProcess`,
   `CreateRemoteThread`, priorities, suspend/resume, thread pools, events,
@@ -103,7 +103,7 @@ Deliberate architectural limits visible in the source:
 
 ## 2. Implemented Windows API surface
 
-The built-in table has **115 unique exports** (`tigerwin.c:4345-4462`). Counts
+The built-in table has **115 unique exports** (`stoatwin.c:4345-4462`). Counts
 below are source entries; `advapi32.dll!RegOpenKeyExW` appears twice, so the
 file has 116 entries for 115 unique names.
 
@@ -153,7 +153,7 @@ the correct behavior for an unimplemented API.
   certificate APIs.
 - `d3d9.dll`, `d3d11.dll`, `d3d12.dll`, `dxgi.dll`, `opengl32.dll`,
   `vulkan-1.dll` — no Direct3D, OpenGL or Vulkan path. DXVK/vkd3d cannot be
-  considered before TigerOS exposes a Vulkan implementation.
+  considered before StoatOS exposes a Vulkan implementation.
 - `winmm.dll`, `xaudio2_*.dll`, `dsound.dll` — no Windows audio API surface.
 
 ### Kernel32 beyond the fixture scope
@@ -175,13 +175,13 @@ regions, printing or `GetOpenFileName`.
 
 ### System integration
 
-- `.exe` is routed by Tiger Terminal; the Tiger Files association is
+- `.exe` is routed by Stoat Terminal; the Stoat Files association is
   compile-checked but not driven by the gate.
 - Drive letters: only `C:` exists, mapped into the sandbox. No other drives,
   UNC, or removable-media mapping.
 - Installers: no MSI, no setup engine, no registry HKLM, no services.
 - Persistent application data: per-user sandbox and HKCU file only.
-- Window integration: one native TigerGlass client window per Windows window;
+- Window integration: one native StoatGlass client window per Windows window;
   no menus/dialogs/child HWND translation yet.
 
 ## 4. Real-application evidence
@@ -190,7 +190,7 @@ Only one third-party application has been probed: the unchanged MIT-licensed
 `wesmar/notepad` x64 build. The gate records that it parses and then stops at:
 
 ```
-tigerwin: /opt/tigerwin/notepad-x64.exe: unresolved import KERNEL32.dll!MulDiv
+stoatwin: /opt/stoatwin/notepad-x64.exe: unresolved import KERNEL32.dll!MulDiv
 ```
 
 That is a loader diagnosis, not application compatibility. 7-Zip, PuTTY,
@@ -208,18 +208,18 @@ threads, two TEBs, independent TLS blocks, and per-thread callback reasons.
   96 sections, bounded import scans.
 - No W+X page is created; headers become read-only; sections receive the union
   of their page protections.
-- Windows paths are confined to `/home/tiger/.tigerwin/C`; `..` and UNC are
+- Windows paths are confined to `/home/stoat/.stoatwin/C`; `..` and UNC are
   denied. Registry is HKCU-only and bounded.
 - Typed handles reject invalid values. A PE page fault kills only the Windows
   process (`crash.exe` evidence).
 - `SET_GS_BASE` accepts only zero or a 16-byte-aligned user-half address; the
   kernel restores/clears the real GS base per task, and a PE cannot point it at
   kernel memory.
-- Windows threads are ordinary unprivileged TigerOS threads through the
+- Windows threads are ordinary unprivileged StoatOS threads through the
   existing kernel thread table. Their per-thread TLS blocks are heap-backed
   and freed on thread exit; the kernel's thread limit still applies.
 - No Authenticode verification and no syscall sandbox beyond the ordinary
-  TigerOS process boundary; treat downloaded executables accordingly.
+  StoatOS process boundary; treat downloaded executables accordingly.
 
 ## 6. Ordered roadmap and acceptance criteria
 
@@ -248,15 +248,15 @@ PE fixture or a real third-party binary plus gate evidence.
    metrics, pens/bitmaps/DIBs. Acceptance: a real portable GUI utility
    (7-Zip File Manager or PuTTY) drives its own controls, not a fixture.
 6. **Networking.**
-   Winsock `ws2_32` plus `wininet`/`winhttp` over the TigerOS network stack.
+   Winsock `ws2_32` plus `wininet`/`winhttp` over the StoatOS network stack.
    Acceptance: PuTTY connects to a local test SSH endpoint; HTTP fetch through
    `winhttp` returns real bytes.
 7. **COM/OLE and shell integration.**
    `CoInitializeEx`, class factories, IDispatch/BSTR/VARIANT, shell menus and
-   drag-and-drop; file associations driven through Tiger Files.
+   drag-and-drop; file associations driven through Stoat Files.
 8. **Graphics and audio.**
    OpenGL/D3D only after a native GPU/Vulkan path exists; DXVK/vkd3d are
-   downstream of that, never faked. Audio through the native TigerOS mixer.
+   downstream of that, never faked. Audio through the native StoatOS mixer.
 
 ## 7. Immediate cleanup items
 
@@ -265,21 +265,21 @@ PE fixture or a real third-party binary plus gate evidence.
   away from zero, `-1`/`0` error cases) once a fixture or the Notepad probe can
   verify it; it is only one of Notepad's missing imports, so it is not a
   compatibility milestone by itself.
-- Keep `docs/TIGERWIN_COMPATIBILITY.md` as the detailed matrix and this file as
+- Keep `docs/STOATWIN_COMPATIBILITY.md` as the detailed matrix and this file as
   the audit/roadmap; update both with run identifiers whenever the gate runs.
 
 ## 8. Reproduction and file map
 
 ```sh
-cargo xtask tigerwin --tcg --mem 512
+cargo xtask stoatwin --tcg --mem 512
 ```
 
-- `userland/programs/tigerwin.c` — loader, thunks, GUI/registry/filesystem.
-- `xtask/src/tigerwin.rs` — acceptance gate and QMP-driven GUI checks.
-- `userland/tests/tigerwin/` — PE fixtures, sources, hashes, third-party notice.
-- `docs/TIGERWIN.md` — architecture narrative.
-- `docs/TIGERWIN_COMPATIBILITY.md` — detailed status matrix.
-- `build/tigerwin/` — serial log and screenshots from the last run.
+- `userland/programs/stoatwin.c` — loader, thunks, GUI/registry/filesystem.
+- `xtask/src/stoatwin.rs` — acceptance gate and QMP-driven GUI checks.
+- `userland/tests/stoatwin/` — PE fixtures, sources, hashes, third-party notice.
+- `docs/STOATWIN.md` — architecture narrative.
+- `docs/STOATWIN_COMPATIBILITY.md` — detailed status matrix.
+- `build/stoatwin/` — serial log and screenshots from the last run.
 
 No statement in this document asserts that an arbitrary Windows application
 runs. The evidence remains the pinned binaries and the gate output.

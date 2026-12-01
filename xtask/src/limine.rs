@@ -1,6 +1,6 @@
 //! Fetching and verifying the Limine bootloader binaries.
 //!
-//! TigerOS pins one Limine release. The release tarball and the EFI binary
+//! StoatOS pins one Limine release. The release tarball and the EFI binary
 //! extracted from it are both verified against SHA-256 digests recorded here,
 //! so a compromised download can never end up in a bootable image.
 

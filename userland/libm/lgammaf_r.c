@@ -1,4 +1,4 @@
-#include "features.h" /* TigerOS: weak_alias */
+#include "features.h" /* StoatOS: weak_alias */
 /* origin: FreeBSD /usr/src/lib/msun/src/e_lgammaf_r.c */
 /*
  * Conversion to float by Ian Lance Taylor, Cygnus Support, ian@cygnus.com.

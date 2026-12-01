@@ -2,7 +2,7 @@
 //!
 //! The heap lives in its own virtual window ([`layout::HEAP_BASE`]) backed by
 //! frames mapped on demand. The free-list algorithm comes from the
-//! `linked_list_allocator` crate; TigerOS wraps it with an interrupt-safe lock,
+//! `linked_list_allocator` crate; StoatOS wraps it with an interrupt-safe lock,
 //! on-demand growth, usage statistics and failure diagnostics.
 //!
 //! Allocation failure returns null, which makes `alloc` call

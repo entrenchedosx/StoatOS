@@ -81,54 +81,54 @@ dependencies = [
 name = "native-gallery"
 version = "0.1.0"
 dependencies = [
- "tiger-rt",
- "tiger-ui",
+ "stoat-rt",
+ "stoat-ui",
 ]
 
 [[package]]
-name = "tiger-gfx"
+name = "stoat-gfx"
 version = "3.1.0"
 dependencies = [
  "fontdue",
 ]
 
 [[package]]
-name = "tiger-input"
+name = "stoat-input"
 version = "3.1.0"
 
 [[package]]
-name = "tiger-protocol"
+name = "stoat-protocol"
 version = "3.1.0"
 dependencies = [
- "tiger-input",
+ "stoat-input",
 ]
 
 [[package]]
-name = "tiger-rt"
+name = "stoat-rt"
 version = "3.1.0"
 dependencies = [
  "linked_list_allocator",
- "tiger-protocol",
+ "stoat-protocol",
 ]
 
 [[package]]
-name = "tiger-ui"
+name = "stoat-ui"
 version = "3.1.0"
 dependencies = [
- "tiger-gfx",
- "tiger-input",
- "tiger-protocol",
- "tiger-rt",
- "tiger-util",
- "tiger-vfs",
+ "stoat-gfx",
+ "stoat-input",
+ "stoat-protocol",
+ "stoat-rt",
+ "stoat-util",
+ "stoat-vfs",
 ]
 
 [[package]]
-name = "tiger-util"
+name = "stoat-util"
 version = "3.1.0"
 
 [[package]]
-name = "tiger-vfs"
+name = "stoat-vfs"
 version = "3.1.0"
 dependencies = [
  "miniz_oxide",

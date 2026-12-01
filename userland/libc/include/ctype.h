@@ -1,7 +1,7 @@
 #ifndef _CTYPE_H
 #define _CTYPE_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 #include <locale.h>
 __BEGIN_DECLS
 

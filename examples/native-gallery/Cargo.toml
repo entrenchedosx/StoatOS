@@ -6,13 +6,13 @@ rust-version = "1.88"
 publish = false
 build = "build.rs"
 
-# This is a standalone package: it is deliberately not a member of the TigerOS
+# This is a standalone package: it is deliberately not a member of the StoatOS
 # workspace, so `cargo xtask native` exercises the external build path.
 [workspace]
 
 [dependencies]
-tiger-rt = { path = "../../crates/tiger-rt" }
-tiger-ui = { path = "../../crates/tiger-ui" }
+stoat-rt = { path = "../../crates/stoat-rt" }
+stoat-ui = { path = "../../crates/stoat-ui" }
 
 [profile.dev]
 opt-level = 2

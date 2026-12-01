@@ -1,17 +1,17 @@
-//! Tiger Calculator: arithmetic with precedence and parentheses.
+//! Stoat Calculator: arithmetic with precedence and parentheses.
 //!
-//! The window is only a front end for `tiger_util::calc`, which parses a fixed
+//! The window is only a front end for `stoat_util::calc`, which parses a fixed
 //! grammar (it never evaluates arbitrary code). Keyboard and mouse edit the
 //! same expression text.
 
 use alloc::format;
 use alloc::string::String;
 
-use tiger_gfx::canvas::Canvas;
-use tiger_gfx::font::Align;
-use tiger_gfx::geom::{Point, Rect, Size};
-use tiger_input::{Button, Key, KeyEvent, PointerEvent, PointerKind};
-use tiger_util::calc;
+use stoat_gfx::canvas::Canvas;
+use stoat_gfx::font::Align;
+use stoat_gfx::geom::{Point, Rect, Size};
+use stoat_input::{Button, Key, KeyEvent, PointerEvent, PointerKind};
+use stoat_util::calc;
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
 use crate::clipboard;
@@ -188,10 +188,10 @@ impl App for Calculator {
     fn paint(&mut self, canvas: &mut Canvas, ctx: &PaintCtx) {
         self.size = canvas.size();
         let theme = ctx.theme;
-        canvas.clear(palette::SURFACE);
+        canvas.clear(palette::surface());
         let display = Rect::new(PAD, PAD, self.size.w - 2 * PAD, DISPLAY_H - PAD);
-        canvas.fill_rounded_rect(display, 8, palette::SURFACE_SUNKEN);
-        canvas.stroke_rounded_rect(display, 8, 1, palette::BORDER);
+        canvas.fill_rounded_rect(display, 8, palette::surface_sunken());
+        canvas.stroke_rounded_rect(display, 8, 1, palette::border());
         // The expression, right-aligned, showing its end when it is long.
         let shown: String = {
             let chars: alloc::vec::Vec<char> = self.text.chars().collect();
@@ -203,14 +203,14 @@ impl App for Calculator {
             Rect::new(display.x + 12, display.y + 6, display.w - 24, 24),
             Align::Right,
             &shown,
-            palette::TEXT_DIM,
+            palette::text_dim(),
         );
         let (line, color) = match &self.outcome {
-            Some(Ok(result)) => (result.clone(), palette::TEXT),
-            Some(Err(message)) => (message.clone(), palette::DANGER),
+            Some(Ok(result)) => (result.clone(), palette::text()),
+            Some(Err(message)) => (message.clone(), palette::danger()),
             None => match calc::evaluate(&self.text) {
-                Ok(value) if !self.text.trim().is_empty() => (calc::format(value), palette::TEXT_FAINT),
-                _ => (String::from(if self.text.is_empty() { "0" } else { "" }), palette::TEXT_FAINT),
+                Ok(value) if !self.text.trim().is_empty() => (calc::format(value), palette::text_faint()),
+                _ => (String::from(if self.text.is_empty() { "0" } else { "" }), palette::text_faint()),
             },
         };
         let font = if matches!(self.outcome, Some(Err(_))) { Fonts::SMALL } else { Fonts::HEADING };
@@ -240,7 +240,7 @@ impl App for Calculator {
 mod tests {
     use super::*;
     use crate::desktop::settings::Settings;
-    use tiger_input::Modifiers;
+    use stoat_input::Modifiers;
 
     fn type_keys(calc: &mut Calculator, text: &str) {
         let mut settings = Settings::default();

@@ -1,19 +1,19 @@
 # Graphical IPC isolation checks
 
-TigerOS GUI protocol v1 transfers bounded copies of ARGB8888 pixel tiles from
+StoatOS GUI protocol v1 transfers bounded copies of ARGB8888 pixel tiles from
 private Ring 3 memory into kernel-owned compositor surfaces. It does not map
 compositor memory into clients. Window IDs are monotonically allocated handles;
 the server checks the calling PID before changing a window or reading its queue.
 
 The implementation is in `kernel/src/gui.rs`, the wire definitions are in
-`crates/tiger-protocol`, and syscall dispatch/identity checks are in
+`crates/stoat-protocol`, and syscall dispatch/identity checks are in
 `kernel/src/process.rs`. Unknown handles return `-9` (EBADF), foreign live handles
 return `-1` (EPERM), and changing an established application identity returns
 `-13` (EACCES). These are handle ownership checks, not user-account permissions.
 
 ## Reproducible Ring 3 probes
 
-Build the normal image with `cargo xtask image`, then run this in Tiger Terminal:
+Build the normal image with `cargo xtask image`, then run this in Stoat Terminal:
 
 ```text
 run /bin/gui-probe.elf
@@ -153,7 +153,7 @@ smoke02` or `cargo xtask interactions`, TCG, QEMU 11.1, OVMF; evidence in
 | Memory, process-table and surface-budget exhaustion | WORKING | `exhaust-test`: 1.25 GiB is reserved lazily, only touched pages are committed, the process table and surface budget fail with errors, resources return, free frames return to within 128 of the start |
 | Crash notification toast | WORKING | log line plus a pixel check of the card; screenshot kept |
 | Cross-window drag payload isolation | WORKING | the kernel copies and validates the file payload; only the selected destination window can read it, and the destination rechecks the VFS. QEMU covers a move, Ctrl-copy, Escape and a closed-window drag |
-| Clipboard lifetime and malformed file metadata | WORKING | bounded 64 KiB kernel copy survives source exit; typed `TIGER-FILES/1` text with traversal, control-character, count and size rejection; stale cut metadata is revalidated and consumed after a complete paste. `tiger-protocol` host tests cover malformed payloads |
+| Clipboard lifetime and malformed file metadata | WORKING | bounded 64 KiB kernel copy survives source exit; typed `STOAT-FILES/1` text with traversal, control-character, count and size rejection; stale cut metadata is revalidated and consumed after a complete paste. `stoat-protocol` host tests cover malformed payloads |
 | Tooltip and cursor lifetime | PARTIAL | tooltips are shell-owned, clipped and cleared on leave, click, menu, target change and window close; cursor routing covers edges, title, buttons, text, drag targets and Busy. Taskbar/desktop/window-control tooltips are QEMU-verified; the rendered cursor shape has no QEMU assertion |
 | Shared-memory graphics | WORKING | `surface-probe` (smoke02): the mapping is user RW and never executable (a child that jumps into it takes a contained page fault); the kernel never accepts a pointer into it (`-14`); the compositor reads only the front buffer, which the client never draws into; frames are freed only after the window and every mapping let go (destroy, desktop close, exit, kill and crash tested, using the kernel's own shared-run and shared-frame counters); foreign and stale handles, wrong-buffer, flag, rectangle-overflow and size attacks are refused. Not tested: a resize racing a present, and the one-CPU argument that a client cannot run during a compositor read does not hold on SMP |
 | General kernel allocation failure recovery | PARTIAL | Pixel/event/window allocations are fallible; incidental string and desktop allocations can still be fatal. `exhaust-test` did not trigger such a path |

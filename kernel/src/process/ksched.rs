@@ -55,11 +55,11 @@ pub(super) enum FsOutcome {
     /// Replace the waiting process's image (EXECVE); returns 0.
     Exec { name: String, image: Vec<u8>, interp: Option<Vec<u8>>, argv: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: Option<String> },
     /// Bind a freshly opened object to the lowest free descriptor (OPEN).
-    Open { object: tiger_fd::Object, flags: u32, cloexec: bool },
+    Open { object: stoat_fd::Object, flags: u32, cloexec: bool },
     /// A transfer on an open description finished. The description stops being
     /// busy, its position moves to `new_offset`, `output` is copied out and
     /// `value` is returned (a negative `value` is an error and changes nothing).
-    Io { desc: tiger_fd::DescId, output: Option<(u64, Vec<u8>)>, value: i64, new_offset: Option<u64> },
+    Io { desc: stoat_fd::DescId, output: Option<(u64, Vec<u8>)>, value: i64, new_offset: Option<u64> },
     /// Change the working directory (CHDIR).
     Chdir(String),
     /// Map a private snapshot of a file into the waiting process (MMAP).
@@ -81,7 +81,7 @@ struct FsJob {
     pid: u64,
     id: u64,
     /// The description this job holds busy, released even if the caller dies.
-    desc: Option<tiger_fd::DescId>,
+    desc: Option<stoat_fd::DescId>,
     run: FsRun,
 }
 
@@ -249,7 +249,7 @@ impl Scheduler {
 
     /// Like [`Scheduler::defer_fs`], for an operation on an open description:
     /// the description is marked busy until the job finishes or is abandoned.
-    pub(super) fn defer_fs_for(&mut self, task: usize, desc: Option<tiger_fd::DescId>, run: FsRun) -> Result<i64, i64> {
+    pub(super) fn defer_fs_for(&mut self, task: usize, desc: Option<stoat_fd::DescId>, run: FsRun) -> Result<i64, i64> {
         let id = self.next_job;
         self.next_job += 1;
         self.tasks[task].state = State::FsWait(id);
@@ -456,7 +456,7 @@ fn fs_worker() -> ! {
 }
 
 /// Delivers a finished job's result to the process that is waiting for it.
-fn complete_fs_job(pid: u64, id: u64, desc: Option<tiger_fd::DescId>, outcome: FsOutcome) {
+fn complete_fs_job(pid: u64, id: u64, desc: Option<stoat_fd::DescId>, outcome: FsOutcome) {
     let mut s = SCHEDULER.expect("scheduler").lock();
     // The operation is over whether or not anyone still waits for its answer.
     if let Some(description) = desc.and_then(|desc| s.files.get_mut(desc)) {
@@ -526,7 +526,7 @@ fn complete_fs_job(pid: u64, id: u64, desc: Option<tiger_fd::DescId>, outcome: F
             let leader = s.leader_index(i);
             let scheduler = &mut *s;
             match leader.and_then(|leader| scheduler.tasks[leader].fds.as_deref_mut()) {
-                Some(table) => match tiger_fd::open(&mut scheduler.files, table, object, flags, cloexec) {
+                Some(table) => match stoat_fd::open(&mut scheduler.files, table, object, flags, cloexec) {
                     Ok(fd) => fd as i64,
                     Err(error) => error,
                 },

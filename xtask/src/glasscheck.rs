@@ -67,9 +67,9 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32, fault: bool, direct: bool)
         &[],
         &[],
         Some(match (fault, direct) {
-            (true, _) => "tigeros-glasscheck-fault.img",
-            (_, true) => "tigeros-glasscheck-direct.img",
-            _ => "tigeros-glasscheck.img",
+            (true, _) => "stoatos-glasscheck-fault.img",
+            (_, true) => "stoatos-glasscheck-direct.img",
+            _ => "stoatos-glasscheck.img",
         }),
         &[],
     )?;

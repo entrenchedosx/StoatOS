@@ -3,9 +3,9 @@
 # 64 KiB stack. The first word of the record is the top of a stack the library
 # allocated when the caller asked for more than 64 KiB, or zero.
     .text
-    .globl __tiger_thread_entry
-    .type __tiger_thread_entry, @function
-__tiger_thread_entry:
+    .globl __stoat_thread_entry
+    .type __stoat_thread_entry, @function
+__stoat_thread_entry:
     movq (%rdi), %rax
     testq %rax, %rax
     jz 1f
@@ -13,6 +13,6 @@ __tiger_thread_entry:
 1:
     xorl %ebp, %ebp
     andq $-16, %rsp
-    call __tiger_thread_main
+    call __stoat_thread_main
     ud2
-    .size __tiger_thread_entry, . - __tiger_thread_entry
+    .size __stoat_thread_entry, . - __stoat_thread_entry

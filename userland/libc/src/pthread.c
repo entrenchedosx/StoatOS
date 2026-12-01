@@ -25,7 +25,7 @@
 #include <sched.h>
 #include <stdlib.h>
 #include <string.h>
-#include <tiger/tiger.h>
+#include <stoat/stoat.h>
 #include <unistd.h>
 
 #define KERNEL_STACK_BYTES 65536UL
@@ -47,7 +47,7 @@ struct pthread {
     uint32_t tid; /* the kernel's thread id, stored by the thread itself */
 };
 
-extern void __tiger_thread_entry(void);
+extern void __stoat_thread_entry(void);
 
 static struct pthread main_thread;
 static uint32_t live_threads = 1;
@@ -104,7 +104,7 @@ static __lock_t zombie_lock;
 
 static long kernel_join(uint32_t tid)
 {
-    return tiger_syscall(TIGER_SYS_THREAD_JOIN_48, tid, 0, 0, 0);
+    return stoat_syscall(STOAT_SYS_THREAD_JOIN_48, tid, 0, 0, 0);
 }
 
 static void reap_detached(void)
@@ -139,7 +139,7 @@ _Noreturn void pthread_exit(void *result)
         if (!__atomic_compare_exchange_n(&t->state, &joinable, T_EXITED, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
             /* Detached: nobody will join, so leave the slot for the reaper and
              * free the record now. */
-            uint32_t tid = (uint32_t)tiger_syscall(TIGER_SYS_GETTID_49, 0, 0, 0, 0);
+            uint32_t tid = (uint32_t)stoat_syscall(STOAT_SYS_GETTID_49, 0, 0, 0, 0);
             void *stack = t->stack_base;
             free(t);
             __lock(&zombie_lock);
@@ -151,18 +151,18 @@ _Noreturn void pthread_exit(void *result)
             __unlock(&zombie_lock);
         }
     }
-    tiger_syscall(TIGER_SYS_THREAD_EXIT_47, 0, 0, 0, 0);
+    stoat_syscall(STOAT_SYS_THREAD_EXIT_47, 0, 0, 0, 0);
     for (;;) {
     }
 }
 
 /* Called from thread.S on the new thread's stack. */
-_Noreturn __attribute__((used)) void __tiger_thread_main(struct pthread *t);
+_Noreturn __attribute__((used)) void __stoat_thread_main(struct pthread *t);
 
-_Noreturn void __tiger_thread_main(struct pthread *t)
+_Noreturn void __stoat_thread_main(struct pthread *t)
 {
     self_record = t;
-    __atomic_store_n(&t->tid, (uint32_t)tiger_syscall(TIGER_SYS_GETTID_49, 0, 0, 0, 0), __ATOMIC_RELEASE);
+    __atomic_store_n(&t->tid, (uint32_t)stoat_syscall(STOAT_SYS_GETTID_49, 0, 0, 0, 0), __ATOMIC_RELEASE);
     pthread_exit(t->start(t->argument));
 }
 
@@ -196,10 +196,10 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*start)
     /* The new thread may run, finish and (when detached) free `t` before this
      * call returns: nothing touches `t` after THREAD_CREATE succeeds. */
     *thread = (pthread_t)t;
-    long tid = tiger_syscall(TIGER_SYS_THREAD_CREATE_46, (long)__tiger_thread_entry, (long)t, 0, 0);
+    long tid = stoat_syscall(STOAT_SYS_THREAD_CREATE_46, (long)__stoat_thread_entry, (long)t, 0, 0);
     if (tid == -ENOMEM) {
         reap_detached(); /* a detached thread may have finished meanwhile */
-        tid = tiger_syscall(TIGER_SYS_THREAD_CREATE_46, (long)__tiger_thread_entry, (long)t, 0, 0);
+        tid = stoat_syscall(STOAT_SYS_THREAD_CREATE_46, (long)__stoat_thread_entry, (long)t, 0, 0);
     }
     if (tid < 0) {
         __atomic_sub_fetch(&live_threads, 1, __ATOMIC_SEQ_CST);
@@ -415,7 +415,7 @@ int pthread_attr_getguardsize(const pthread_attr_t *attr, size_t *size)
     (void)attr;
     /* Rust's Unix stack-overflow handler refuses to install an alternate
      * signal stack when the thread attributes claim there is no guard page.
-     * TigerOS stack mappings are page-aligned; report the page-sized guard
+     * StoatOS stack mappings are page-aligned; report the page-sized guard
      * that the kernel's thread teardown protects. */
     if (size) *size = 4096;
     return 0;

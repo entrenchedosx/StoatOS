@@ -14,7 +14,7 @@
 #include <signal.h>
 #include <stdint.h>
 #include <sys/wait.h>
-#include <tiger/tiger.h>
+#include <stoat/stoat.h>
 #include <unistd.h>
 
 #define CHUNK (1024 * 1024)
@@ -124,8 +124,8 @@ int main(int argc, char **argv)
     while (hog_count < MAX_HOGS && free_frames() > LOW_WATER) {
         int p[2];
         CHECK(pipe(p) == 0);
-        struct tiger_fd_map map = {.child = 1, .parent = p[1]};
-        pid_t pid = tiger_spawnv("/bin/c-lowmem.elf", hog_argv, no_environment, NULL, &map, 1);
+        struct stoat_fd_map map = {.child = 1, .parent = p[1]};
+        pid_t pid = stoat_spawnv("/bin/c-lowmem.elf", hog_argv, no_environment, NULL, &map, 1);
         close(p[1]);
         if (pid < 0) {
             close(p[0]);
@@ -177,7 +177,7 @@ int main(int argc, char **argv)
      * 2. forced termination: a child that is proven alive by a ready handshake
      *    and then sleeps forever must end with exactly 137 after one kill. */
     char *hello_argv[] = {"c-hello", NULL};
-    pid_t extra = tiger_spawnv("/bin/c-hello.elf", hello_argv, no_environment, NULL, NULL, 0);
+    pid_t extra = stoat_spawnv("/bin/c-hello.elf", hello_argv, no_environment, NULL, NULL, 0);
     if (extra < 0) {
         CHECK(errno == ENOMEM);
     } else {
@@ -187,8 +187,8 @@ int main(int argc, char **argv)
     char *sleeper_argv[] = {"c-lowmem", "sleeper", NULL};
     int sp[2];
     CHECK(pipe(sp) == 0);
-    struct tiger_fd_map smap = {.child = 1, .parent = sp[1]};
-    pid_t sleeper = tiger_spawnv("/bin/c-lowmem.elf", sleeper_argv, no_environment, NULL, &smap, 1);
+    struct stoat_fd_map smap = {.child = 1, .parent = sp[1]};
+    pid_t sleeper = stoat_spawnv("/bin/c-lowmem.elf", sleeper_argv, no_environment, NULL, &smap, 1);
     close(sp[1]);
     if (sleeper < 0) {
         CHECK(errno == ENOMEM);
@@ -211,7 +211,7 @@ int main(int argc, char **argv)
         CHECK(waitpid(oom_pid, &status, 0) == oom_pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
     }
     for (int i = 0; i < hog_count; i++) {
-        tiger_syscall(TIGER_SYS_KILL_28, hogs[i], 0, 0, 0);
+        stoat_syscall(STOAT_SYS_KILL_28, hogs[i], 0, 0, 0);
     }
     for (int i = 0; i < hog_count; i++) {
         int status = 0;
@@ -226,7 +226,7 @@ int main(int argc, char **argv)
     CHECK(again != NULL);
     free(again);
     char *exit_argv[] = {"c-exitcode", "0", NULL};
-    pid_t child = tiger_spawnv("/bin/c-exitcode.elf", exit_argv, no_environment, NULL, NULL, 0);
+    pid_t child = stoat_spawnv("/bin/c-exitcode.elf", exit_argv, no_environment, NULL, NULL, 0);
     CHECK(child > 0); /* a new process can start again */
     int status = -1;
     CHECK(waitpid(child, &status, 0) == child && WEXITSTATUS(status) == 0);

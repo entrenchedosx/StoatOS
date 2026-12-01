@@ -1,6 +1,6 @@
-# TigerOS Security, Phase 36: an installable edition and a real YARA port
+# StoatOS Security, Phase 36: an installable edition and a real YARA port
 
-**Purpose:** what TigerOS Security actually is after this phase, which upstream code
+**Purpose:** what StoatOS Security actually is after this phase, which upstream code
 runs, and what remains unsupported. Read with [PACKAGE_TRUST.md](PACKAGE_TRUST.md) and
 [SECURITY_PHASE35.md](SECURITY_PHASE35.md).
 
@@ -8,12 +8,12 @@ runs, and what remains unsupported. Read with [PACKAGE_TRUST.md](PACKAGE_TRUST.m
 
 The graphical installer's **Edition** page writes one of two complete installed images:
 
-| | TigerOS Desktop | TigerOS Security |
+| | StoatOS Desktop | StoatOS Security |
 | --- | --- | --- |
 | Kernel source, desktop, drivers, package format | same | same (built with the `security-edition` feature) |
 | `/etc/edition` | absent | `security` |
 | Signed packages carried by the installed image | none | ENT 1.0, YARA 4.5.4 |
-| First boot | nothing to provision | installs those packages through TigerPKG |
+| First boot | nothing to provision | installs those packages through StoatPKG |
 | Later boots | — | marker prevents reinstalling anything the user removed |
 
 Both images are built from the same source by `cargo xtask security-edition` (which also
@@ -33,10 +33,10 @@ system with two provisioned package profiles, not two kernels or two distributio
 `kernel/src/provision.rs` runs after package recovery and before the desktop opens. It:
 
 1. reads `/etc/edition` and does nothing unless it says `security`;
-2. does nothing if `/home/tiger/.security-provisioned` already exists;
-3. reads every `.tapp` in `/usr/share/packages` (carried by the installed image);
+2. does nothing if `/home/stoat/.security-provisioned` already exists;
+3. reads every `.sapp` in `/usr/share/packages` (carried by the installed image);
 4. parses each package, requires its publisher to be in `/etc/trusted-publishers`, and
-   installs it with the same `tiger_pkg::install` used by `install` and Tiger Apps;
+   installs it with the same `stoat_pkg::install` used by `install` and Stoat Apps;
 5. writes the marker on the data disk recording what was installed or refused.
 
 There is no network access in this path and no host-side injection. A package with an
@@ -60,7 +60,7 @@ Package signatures prove that a package is the one a trusted publisher signed; t
 `libyara`'s compiler, lexer/parser and generated grammar, hex grammar, atoms,
 Aho-Corasick, regex lexer/parser/VM, arena, scanning engine, file mapping and the
 upstream `yara` command-line scanner. `cargo xtask yara` compiles and links them with the
-TigerOS C runtime and signs the result as `yara`.
+StoatOS C runtime and signs the result as `yara`.
 
 Two build-time selections are made, exactly as YARA's own build system makes them:
 
@@ -83,10 +83,10 @@ Not supported: the modules above, process scanning, multi-process shared scannin
 options that depend on them, and the `yarac` compiler (the CLI compiles text rules
 itself). No claim of YARA compatibility beyond what the tests show is made.
 
-## 3. Tiger Security Tools
+## 3. Stoat Security Tools
 
-A native TigerGlass window (`kernel/src/apps/security_tools.rs`) that reads the actual
-TigerPKG registry, lists only the collection tools this build knows (`ENT`, `YARA`) with
+A native StoatGlass window (`kernel/src/apps/security_tools.rs`) that reads the actual
+StoatPKG registry, lists only the collection tools this build knows (`ENT`, `YARA`) with
 the version and publisher it found, shows usage and description, reports incomplete
 installations, and starts an installed tool through the same fork+exec path as `launch`.
 It never fabricates a row: an absent tool is shown as not installed.
@@ -99,12 +99,12 @@ run unprivileged in Ring 3. It is not a Ring 3 process, which is a deviation fro
 The acceptance gate opens the window from the real launcher, checks that it reports the
 two installed tools it found in the registry, then presses Enter and requires the spawn
 log line `security-tools: launched <tool> as PID <n>`; the launched executable
-is the installed, signed one from `/home/tiger/Applications`.
+is the installed, signed one from `/home/stoat/Applications`.
 
 ## 4. Other tools
 
 Only ENT and YARA are shipped as security packages. `hexdump`, `cat`, `grep`, `stat`,
-`ls` and the rest of the Terminal are original TigerOS utilities, not upstream ports, and
+`ls` and the rest of the Terminal are original StoatOS utilities, not upstream ports, and
 are not listed as part of the security collection. Nmap, Wireshark, Ghidra and Metasploit
 are **not** implemented and are not claimed.
 

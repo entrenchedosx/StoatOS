@@ -12,7 +12,7 @@
  * A program ended by a signal is reported as 128 + the signal number, the same
  * convention a shell uses.
  */
-// tiger-stack: 96
+// stoat-stack: 96
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>

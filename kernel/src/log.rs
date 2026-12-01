@@ -19,7 +19,7 @@
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
-use tiger_util::ringlog::RingLog;
+use stoat_util::ringlog::RingLog;
 
 use crate::arch::serial;
 use crate::sync::SpinLock;

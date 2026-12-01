@@ -2,7 +2,7 @@
  * absolute and disarmed timers; and the refusals. The timing assertions are
  * deliberately loose because QEMU/TCG coalesces host time, but the ordering
  * assertions (not ready before, ready after) are exact. */
-// tiger-stack: 128
+// stoat-stack: 128
 #include <errno.h>
 #include <poll.h>
 #include <stdint.h>

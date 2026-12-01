@@ -1,7 +1,7 @@
 #ifndef _NETINET_IN_H
 #define _NETINET_IN_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 __BEGIN_DECLS
 
 #include <stdint.h>
@@ -26,7 +26,7 @@ struct sockaddr_in {
     unsigned char sin_zero[8];
 };
 
-/* Multicast membership structure. TigerOS has no multicast routing, so the
+/* Multicast membership structure. StoatOS has no multicast routing, so the
  * socket-option calls that use it report ENOPROTOOPT. */
 struct ip_mreq {
     struct in_addr imr_multiaddr;
@@ -34,22 +34,22 @@ struct ip_mreq {
 };
 
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-static inline uint16_t tiger_htons(uint16_t value)
+static inline uint16_t stoat_htons(uint16_t value)
 {
     return (uint16_t)((value << 8) | (value >> 8));
 }
-static inline uint32_t tiger_htonl(uint32_t value)
+static inline uint32_t stoat_htonl(uint32_t value)
 {
     return __builtin_bswap32(value);
 }
 #else
-#define tiger_htons(value) (value)
-#define tiger_htonl(value) (value)
+#define stoat_htons(value) (value)
+#define stoat_htonl(value) (value)
 #endif
-#define htons(value) tiger_htons((uint16_t)(value))
-#define ntohs(value) tiger_htons((uint16_t)(value))
-#define htonl(value) tiger_htonl((uint32_t)(value))
-#define ntohl(value) tiger_htonl((uint32_t)(value))
+#define htons(value) stoat_htons((uint16_t)(value))
+#define ntohs(value) stoat_htons((uint16_t)(value))
+#define htonl(value) stoat_htonl((uint32_t)(value))
+#define ntohl(value) stoat_htonl((uint32_t)(value))
 
 
 __END_DECLS

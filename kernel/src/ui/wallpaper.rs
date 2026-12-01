@@ -1,115 +1,82 @@
-//! Cached centre-fill coastline wallpaper and procedural alternate styles.
+//! Cached desktop landscapes. The procedural styles stay resolution-independent.
 //! Applications embed only a small Settings preview; the full asset is shell-only.
 
-use tiger_gfx::canvas::{Paint, Surface};
-use tiger_gfx::color::Color;
-use tiger_gfx::geom::{Point, Rect, Size};
-use tiger_gfx::shape::px;
+use stoat_gfx::canvas::{Paint, Surface};
+use stoat_gfx::color::Color;
+use stoat_gfx::geom::{Rect, Size};
+use stoat_gfx::shape::px;
 
-use super::icons;
-use super::theme::{Fonts, Theme};
+use super::theme::Theme;
 
-/// Wallpaper choices offered in Tiger Settings.
+/// Wallpaper choices offered in Stoat Settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WallpaperStyle {
-    Graphite,
-    Ember,
+    Forest,
+    Winter,
     Midnight,
+    Dunes,
+    Graphite,
 }
 
 impl WallpaperStyle {
-    pub const ALL: [WallpaperStyle; 3] = [WallpaperStyle::Graphite, WallpaperStyle::Ember, WallpaperStyle::Midnight];
+    pub const ALL: [Self; 5] = [Self::Forest, Self::Winter, Self::Midnight, Self::Dunes, Self::Graphite];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Graphite => "Coast",
-            Self::Ember => "Ember",
+            Self::Forest => "Forest",
+            Self::Winter => "Winter",
             Self::Midnight => "Midnight",
+            Self::Dunes => "Dunes",
         }
     }
 
-    /// (gradient top, gradient bottom, glow colour, glow strength 0-255)
-    pub fn colors(self, theme: &Theme) -> (Color, Color, Color, u32) {
+    pub fn from_name(name: &str) -> Option<Self> {
+        if name.eq_ignore_ascii_case("Ember") {
+            return Some(Self::Dunes);
+        }
+        Self::ALL.into_iter().find(|style| style.name().eq_ignore_ascii_case(name))
+    }
+
+    fn colors(self) -> [u32; 6] {
         match self {
-            Self::Graphite => (Color::hex(0x1A1D23), Color::hex(0x0A0B0E), theme.accent, 70),
-            Self::Ember => (Color::hex(0x24150F), Color::hex(0x0B0706), Color::hex(0xFF6A1A), 105),
-            Self::Midnight => (Color::hex(0x121A27), Color::hex(0x07090E), Color::hex(0x4DA3FF), 80),
+            Self::Forest => [0x243a33, 0x7a9583, 0x657f70, 0x425d50, 0x2a463b, 0x192f27],
+            Self::Winter => [0x8c9c9b, 0xece9df, 0xcdd7cf, 0xaabbb3, 0x829a91, 0x607d75],
+            Self::Midnight => [0x151c20, 0x3e5553, 0x324542, 0x273a36, 0x202f2c, 0x141f1c],
+            Self::Dunes => [0x705b50, 0xc7ab8b, 0xb69a7c, 0x9b7f66, 0x806450, 0x644e41],
+            Self::Graphite => unreachable!("coast uses its own image"),
         }
     }
 }
 
-/// Renders a wallpaper for a screen of `size`; `reserved_bottom` pixels (the
-/// taskbar) are kept free of the brand block.
-pub fn render(size: Size, style: WallpaperStyle, theme: &Theme, reserved_bottom: i32) -> Surface {
+/// Renders a wallpaper into the compositor's existing background cache.
+pub fn render(size: Size, style: WallpaperStyle, _theme: &Theme, _reserved_bottom: i32) -> Surface {
     if style == WallpaperStyle::Graphite {
         return coast(size);
     }
-    let (top, bottom, glow, strength) = style.colors(theme);
     let mut surface = Surface::new(size.w, size.h);
-    let bounds = Rect::new(0, 0, size.w, size.h);
-    let mut canvas = surface.canvas();
-    canvas.fill_rect_paint(bounds, Paint::Vertical(top, bottom));
-
-    // Radial glow behind the brand block (right of centre).
-    let usable_h = size.h - reserved_bottom;
-    let (gx, gy) = (size.w * 70 / 100, usable_h * 46 / 100);
-    let radius = (size.w.max(size.h) * 55 / 100) as i64;
-    let r2 = radius * radius;
-    let area = Rect::from_ltrb(gx - radius as i32, gy - radius as i32, gx + radius as i32, gy + radius as i32).intersection(&bounds);
-    for y in area.y..area.bottom() {
-        let dy = (y - gy) as i64;
-        for x in area.x..area.right() {
-            let dx = (x - gx) as i64;
-            let d2 = dx * dx + dy * dy;
-            if d2 >= r2 {
-                continue;
-            }
-            // (1 - d²/R²)² falls off smoothly without a square root.
-            let t = ((r2 - d2) * 256 / r2) as u32; // 0..=256
-            let alpha = (t * t * strength) >> 16;
-            if alpha != 0 {
-                canvas.put(x, y, glow.with_alpha(alpha.min(255) as u8));
-            }
-        }
-    }
-
-    // Tiger-stripe bands: long tapered diagonals, barely lighter than the base.
-    let band_color = Color::WHITE.with_alpha(7);
-    let accent_band = glow.with_alpha(16);
-    let h = size.h;
-    for i in 0..9i32 {
-        let base_x = size.w * (i * 11 - 6) / 100;
-        let lean = h * 62 / 100;
-        let thick = 26 + (i * 17) % 34;
-        let (x0, y0) = (base_x, h + 30);
-        let (x1, y1) = (base_x + lean, -30);
-        let (mx, my) = ((x0 * 42 + x1 * 58) / 100, (y0 * 42 + y1 * 58) / 100);
-        let color = if i % 4 == 1 { accent_band } else { band_color };
-        canvas.fill_polygon(
-            &[(px(x0), px(y0)), (px(mx + thick), px(my + thick / 3)), (px(x1), px(y1)), (px(mx - thick / 2), px(my - thick / 3))],
-            color,
-        );
-    }
-
-    // Brand block: logo mark, wordmark and tagline.
-    let logo = (size.h / 7).clamp(72, 120);
-    let cx = gx;
-    let cy = gy - logo / 4;
-    let mark = Rect::new(cx - logo / 2, cy - logo / 2, logo, logo);
-    canvas.fill_rounded_rect(mark.outset(8), logo / 4 + 8, Color::BLACK.with_alpha(46));
-    icons::draw_logo(&mut canvas, mark, theme);
-
-    let word = "TigerOS";
-    let word_w = Fonts::DISPLAY.text_width(word);
-    let word_y = mark.bottom() + 22;
-    canvas.draw_text(Fonts::DISPLAY, Point::new(cx - word_w / 2, word_y), word, Color::WHITE.with_alpha(228));
-    let tag = "TigerOS";
-    let tag_w = Fonts::LARGE.text_width(tag);
-    canvas.draw_text(Fonts::LARGE, Point::new(cx - tag_w / 2, word_y + Fonts::DISPLAY.line_height + 4), tag, Color::WHITE.with_alpha(120));
-
-    // The gradient covers every pixel with an opaque colour, so the wallpaper
-    // is fully opaque and can be copied row by row.
+    paint_landscape(&mut surface.canvas(), Rect::new(0, 0, size.w, size.h), style);
     surface
+}
+
+/// Paints the same artwork on the desktop and in the Settings preview.
+pub fn paint_landscape(canvas: &mut stoat_gfx::Canvas, bounds: Rect, style: WallpaperStyle) {
+    let [sky, mist, far, middle, near, foreground] = style.colors().map(Color::hex);
+    canvas.fill_rect_paint(bounds, Paint::Vertical(sky, mist));
+    let point = |x, y| (px(bounds.x) + px(bounds.w) * x / 1000, px(bounds.y) + px(bounds.h) * y / 1000);
+    for (heights, fill) in [
+        ([453, 410, 373, 416, 486, 457, 374, 345, 408, 471, 444], far),
+        ([561, 508, 535, 587, 565, 489, 468, 506, 555, 512, 470], middle),
+        ([620, 595, 630, 675, 679, 643, 603, 591, 637, 615, 579], near),
+        ([678, 721, 735, 799, 842, 808, 753, 736, 709, 744, 713], foreground),
+    ] {
+        let mut edge = [point(0, 1000); 13];
+        for (index, &height) in heights.iter().enumerate() {
+            edge[index] = point(index as i32 * 100, height);
+        }
+        edge[11] = point(1000, 1000);
+        canvas.fill_polygon(&edge, fill);
+    }
 }
 
 /// Embedded RGB565 asset is sampled directly into the existing wallpaper cache.

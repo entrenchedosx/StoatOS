@@ -1,14 +1,14 @@
 #ifndef _SYS_STAT_H
 #define _SYS_STAT_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 __BEGIN_DECLS
 
 #include <sys/types.h>
 #include <time.h>
 
 /*
- * TigerOS keeps no timestamps, owners or permission bits. stat() reports the
+ * StoatOS keeps no timestamps, owners or permission bits. stat() reports the
  * type and size of the file; st_mode permission bits are synthesised (0644 for
  * a file, 0755 for a directory, with the write bits cleared on a read-only
  * file system), and the three times and ids are zero.
@@ -39,11 +39,11 @@ struct stat {
 #define S_IFREG 0100000
 #define S_IFSOCK 0140000
 #define S_ISFIFO(m) (((m) & S_IFMT) == S_IFIFO)
-/* TigerOS exposes no block devices or sockets through stat(); the macros are
+/* StoatOS exposes no block devices or sockets through stat(); the macros are
  * defined so portable programs compile and correctly report false. */
 #define S_ISBLK(m) (((m) & S_IFMT) == S_IFBLK)
 #define S_ISSOCK(m) (((m) & S_IFMT) == S_IFSOCK)
-/* TigerOS has no symbolic links. */
+/* StoatOS has no symbolic links. */
 #define S_ISLNK(m) 0
 #define S_ISCHR(m) (((m) & S_IFMT) == S_IFCHR)
 #define S_ISDIR(m) (((m) & S_IFMT) == S_IFDIR)

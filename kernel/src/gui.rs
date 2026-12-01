@@ -6,9 +6,9 @@ use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use tiger_gfx::canvas::{Canvas, Surface};
-use tiger_gfx::geom::{Point, Rect, Size};
-use tiger_protocol::{CreateSpec, Event, PresentSpec, event_kind};
+use stoat_gfx::canvas::{Canvas, Surface};
+use stoat_gfx::geom::{Point, Rect, Size};
+use stoat_protocol::{CreateSpec, Event, PresentSpec, event_kind};
 
 use crate::apps::AppKind;
 use crate::memory::user::AddressSpace;

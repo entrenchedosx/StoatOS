@@ -6,7 +6,7 @@
 //! the kernel mapped. The drivers call these helpers before computing any
 //! volatile access, so the arithmetic cannot rely on the device telling the
 //! truth. They are `no_std` and allocation-free; the same source is included by
-//! `tiger-util`'s host test harness.
+//! `stoat-util`'s host test harness.
 
 use core::ops::Range;
 

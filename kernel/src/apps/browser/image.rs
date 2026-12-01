@@ -9,8 +9,8 @@
 
 use alloc::vec::Vec;
 
-use tiger_gfx::canvas::Surface;
-use tiger_vfs::tar::inflate_zlib;
+use stoat_gfx::canvas::Surface;
+use stoat_vfs::tar::inflate_zlib;
 
 use super::origin::Origin;
 

@@ -128,7 +128,7 @@ fn phase(d: &mut Driver<'_>, count: usize, window: u32, evidence: &std::path::Pa
 
 pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     let _lock = util::ValidationLock::acquire()?;
-    let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("tigeros-glassmulti.img"), &[])?;
+    let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("stoatos-glassmulti.img"), &[])?;
     let evidence = util::build_dir().join("validation").join("glassmulti");
     let _ = std::fs::remove_dir_all(&evidence);
     std::fs::create_dir_all(evidence.join("screenshots"))?;

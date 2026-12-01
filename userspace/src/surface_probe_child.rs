@@ -8,8 +8,8 @@
 #![no_std]
 #![no_main]
 
-use tiger_rt::protocol::SurfacePresent;
-use tiger_rt::{self as rt};
+use stoat_rt::protocol::SurfacePresent;
+use stoat_rt::{self as rt};
 
 rt::entry!(main);
 

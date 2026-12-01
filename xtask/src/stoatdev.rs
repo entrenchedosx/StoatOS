@@ -1,0 +1,243 @@
+//! The signed StoatDev package: the in-OS C toolchain as an installable `.sapp`.
+//!
+//! The compiler binary is cross-built here once (the documented bootstrap);
+//! everything a user compiles is compiled inside StoatOS. The package carries
+//! the compiler, its runtime helper, the StoatOS C library and math objects,
+//! startup objects, every public header, TinyCC's own headers and the SDK
+//! documentation. It installs into `/home/stoat/Applications/stoatdev`
+//! through the existing StoatPKG transaction and signature checks, so it
+//! survives reboot and an upgrade keeps the working version until the new one
+//! is complete.
+
+use std::path::{Path, PathBuf};
+
+use crate::cbuild;
+use crate::util::{self, Result, err};
+
+pub const PACKAGE_ID: &str = "stoatdev";
+pub const PACKAGE_NAME: &str = "StoatDev";
+/// The version whose update is exercised by the acceptance run.
+pub const PACKAGE_VERSION: &str = "1.0.0";
+pub const UPDATE_VERSION: &str = "1.0.1";
+/// The executable StoatPKG launches for this application. Launching it is the
+/// compiler itself; the editor is Code, a separate signed application.
+pub const EXECUTABLE: &str = "bin/cc";
+
+/// Code ships as its own signed package so the 298 KiB editor is not in
+/// the 128 MiB product initramfs, where it would exceed the measured Limine
+/// boot-module budget. Installing it into `/home` keeps it persistent and lets
+/// the desktop launch it through the ordinary installed-application path.
+pub const CODE_PACKAGE_ID: &str = "stoatcode";
+pub const CODE_PACKAGE_NAME: &str = "Code";
+pub const CODE_PACKAGE_VERSION: &str = "1.0.0";
+pub const CODE_EXECUTABLE: &str = "bin/stoat-code.elf";
+pub const CODE_PACKAGE_FILE: &str = "/usr/share/packages/stoatcode-1.0.0.sapp";
+
+pub struct Build {
+    pub files: Vec<(String, Vec<u8>)>,
+    pub packages: Vec<(String, Vec<u8>)>,
+    pub code_package: Vec<u8>,
+}
+
+fn collect(dir: &Path, prefix: &str, out: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<std::io::Result<_>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path.is_dir() {
+            collect(&path, &format!("{prefix}/{name}"), out)?;
+        } else {
+            out.push((format!("{prefix}/{name}"), std::fs::read(&path)?));
+        }
+    }
+    Ok(())
+}
+
+fn manifest(version: &str) -> stoat_pkg::Manifest {
+    stoat_pkg::Manifest {
+        id: String::from(PACKAGE_ID),
+        name: String::from(PACKAGE_NAME),
+        version: stoat_pkg::Version::parse(version).expect("a valid StoatDev version"),
+        description: String::from("C compiler, C library and SDK headers for StoatOS"),
+        // The name Apps shows as the publisher; the verified one comes from the trust file.
+        publisher: String::from("StoatOS"),
+        exec: String::from(EXECUTABLE),
+        // Code and the driver use ordinary file, process and window
+        // calls present since ABI 1.4.
+        min_abi: (1, 4),
+        capabilities: Vec::new(),
+        depends: Vec::new(),
+    }
+}
+
+fn code_manifest() -> stoat_pkg::Manifest {
+    stoat_pkg::Manifest {
+        id: String::from(CODE_PACKAGE_ID),
+        name: String::from(CODE_PACKAGE_NAME),
+        version: stoat_pkg::Version::parse(CODE_PACKAGE_VERSION).expect("a valid Code version"),
+        description: String::from("Code editor with in-OS build and run"),
+        // The name Apps shows as the publisher; the verified one comes from the trust file.
+        publisher: String::from("StoatOS"),
+        exec: String::from(CODE_EXECUTABLE),
+        min_abi: (1, 4),
+        capabilities: Vec::new(),
+        depends: Vec::new(),
+    }
+}
+
+fn code_readme() -> Vec<u8> {
+    let mut text = String::new();
+    text.push_str("Code — the StoatOS code editor\n");
+    text.push_str("======================================\n\n");
+    text.push_str("Installed at /home/stoat/Applications/stoatcode.\n\n");
+    text.push_str("Open it with `open code` in Terminal or from the launcher.\n");
+    text.push_str("Ctrl+B builds every .c file in the active document's directory and\n");
+    text.push_str("Ctrl+R runs the result. The compiler comes from the signed StoatDev\n");
+    text.push_str("package; without it, Build reports that no compiler is installed.\n");
+    text.into_bytes()
+}
+
+fn sdk_readme() -> Vec<u8> {
+    let mut text = String::new();
+    text.push_str("StoatDev — the StoatOS C toolchain\n");
+    text.push_str("====================================\n\n");
+    text.push_str("Installed at /home/stoat/Applications/stoatdev.\n\n");
+    text.push_str("  bin/cc      driver: TinyCC with the SDK search paths\n");
+    text.push_str("  bin/tcc     the compiler itself\n");
+    text.push_str("  bin/stoatdbg    instruction-level debugger for a traced child\n");
+    text.push_str("  bin/stoatbuild  incremental Stoatfile project builder\n");
+    text.push_str("  include/    StoatOS public C headers\n");
+    text.push_str("  lib/        libc.a, libm.a, libtcc1.a, crt1.o, crti.o, crtn.o\n");
+    text.push_str("  lib/tcc/    TinyCC's own headers\n\n");
+    text.push_str("Code: Ctrl+B builds the active project (Stoatfile when\n");
+    text.push_str("present, otherwise every .c file in the document's directory)\n");
+    text.push_str("and Ctrl+R runs the result.\n\n");
+    text.push_str("Stoatdbg (replace PROG with the compiled ELF):\n\n");
+    text.push_str("  stoatdbg PROG\n");
+    text.push_str("  (tdbg) break main\n");
+    text.push_str("  (tdbg) run\n");
+    text.push_str("  (tdbg) continue\n\n");
+    text.push_str("Stoatbuild (a Stoatfile lives in the project directory):\n\n");
+    text.push_str("  stoatbuild build\n  stoatbuild run\n\n");
+    text.push_str("From Terminal (replace PATH with the project's main.c):\n\n");
+    text.push_str("  /home/stoat/Applications/stoatdev/bin/cc -o hello PATH\n");
+    text.push_str("  ./hello\n\n");
+    text.push_str("Limits: single-threaded C only (TinyCC 0.9.27 cannot emit static\n");
+    text.push_str("TLS relocations, so errno is process-global); tcc -run (JIT) is\n");
+    text.push_str("unavailable by design; executables are static. See\n");
+    text.push_str("share/doc/STOATFORGE.md for the full capability matrix.\n");
+    text.into_bytes()
+}
+
+/// Cross-builds the compiler and SDK and assembles the signed packages.
+pub fn build(release: bool) -> Result<Build> {
+    let toolchain = cbuild::Toolchain::find()?;
+    println!("StoatDev: {}", toolchain.describe());
+    let libc = cbuild::build_libc(&toolchain)?;
+    let sdk = crate::tcc::build(&toolchain, &libc)?;
+    let wrapper = cbuild::build_named(&toolchain, &libc, &["tccwrap"])?.into_iter().next().ok_or("the cc driver did not build")?;
+    let devtools = cbuild::build_devtools(&toolchain, &libc)?;
+
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    files.push((String::from("bin/cc"), std::fs::read(&wrapper.1)?));
+    for (name, path) in &devtools {
+        files.push((format!("bin/{name}"), std::fs::read(path)?));
+    }
+    files.push((String::from("bin/tcc"), std::fs::read(&sdk.compiler)?));
+    files.push((String::from("lib/libc.a"), std::fs::read(&sdk.libc)?));
+    files.push((String::from("lib/libtcc1.a"), std::fs::read(&sdk.libtcc1)?));
+    files.push((String::from("lib/libm.a"), std::fs::read(&sdk.libm)?));
+    files.push((String::from("lib/crt1.o"), std::fs::read(&sdk.crt1)?));
+    files.push((String::from("lib/crti.o"), std::fs::read(&sdk.crti)?));
+    files.push((String::from("lib/crtn.o"), std::fs::read(&sdk.crtn)?));
+    collect(&util::repo_root().join("userland/libc/include"), "include", &mut files)?;
+    collect(&crate::tcc::source_dir().join("include"), "lib/tcc/include", &mut files)?;
+    files.push((String::from("share/doc/README.md"), sdk_readme()));
+    files.push((String::from("share/doc/STOATFORGE.md"), std::fs::read(util::repo_root().join("docs/STOATFORGE.md"))?));
+    files.push((String::from("share/doc/tinycc-port.md"), std::fs::read(util::repo_root().join("userland/ports/tcc/README.md"))?));
+    files.push((
+        String::from("share/stoatdev.conf"),
+        format!("id={PACKAGE_ID}\nversion={PACKAGE_VERSION}\ncompiler=bin/cc\ninclude=include\nlib=lib\n").into_bytes(),
+    ));
+
+    if files.len() > stoat_pkg::MAX_FILES {
+        return err(format!("StoatDev has {} files; a package holds at most 128", files.len()));
+    }
+    let apps = crate::build_userspace(release)?;
+    let (_, code_path) = apps.iter().find(|(name, _)| *name == "stoat-code").ok_or("the Code executable did not build")?;
+    let mut code_files: Vec<(String, Vec<u8>)> = Vec::new();
+    code_files.push((String::from(CODE_EXECUTABLE), std::fs::read(code_path)?));
+    code_files.push((String::from("share/doc/README.md"), code_readme()));
+    if code_files.len() > stoat_pkg::MAX_FILES {
+        return err(format!("Code has {} files; a package holds at most 128", code_files.len()));
+    }
+    let unsigned_code = stoat_pkg::build(&code_manifest(), &code_files).map_err(|error| format!("building Code: {error}"))?;
+    stoat_pkg::parse(&unsigned_code, (stoat_protocol::abi::ABI_MAJOR, stoat_protocol::abi::ABI_MINOR))
+        .map_err(|error| format!("Code fails package validation: {error}"))?;
+    let code_package = crate::trust::sign(&unsigned_code)?;
+    let mut packages = Vec::new();
+    for version in [PACKAGE_VERSION, UPDATE_VERSION] {
+        let unsigned = stoat_pkg::build(&manifest(version), &files).map_err(|error| format!("building StoatDev {version}: {error}"))?;
+        // The installer's own checks, run before anything ships.
+        stoat_pkg::parse(&unsigned, (stoat_protocol::abi::ABI_MAJOR, stoat_protocol::abi::ABI_MINOR))
+            .map_err(|error| format!("StoatDev {version} fails package validation: {error}"))?;
+        let signed = crate::trust::sign(&unsigned)?;
+        packages.push((String::from(version), signed));
+    }
+    println!(
+        "StoatDev: {} files, package {} KiB ({} and {}), signed by the validation publisher",
+        files.len(),
+        packages[0].1.len() / 1024,
+        PACKAGE_VERSION,
+        UPDATE_VERSION
+    );
+    println!(
+        "Code: {} files, package {} KiB ({}), signed by the validation publisher",
+        code_files.len(),
+        code_package.len() / 1024,
+        CODE_PACKAGE_VERSION
+    );
+    Ok(Build { files, packages, code_package })
+}
+
+/// The initramfs resources that carry the packages into the acceptance image.
+/// They are staged under `/usr/share/packages`, the same directory the Security
+/// edition provisions from; they are not installed until the guest asks.
+pub fn resources(build: &Build) -> Vec<(String, Vec<u8>)> {
+    let mut resources: Vec<(String, Vec<u8>)> =
+        build.packages.iter().map(|(version, bytes)| (format!("/usr/share/packages/stoatdev-{version}.sapp"), bytes.clone())).collect();
+    resources.push((String::from(CODE_PACKAGE_FILE), build.code_package.clone()));
+    resources
+}
+
+/// The unpacked SDK root used by host tests; not part of a product image.
+pub fn unpacked_root() -> PathBuf {
+    util::build_dir().join("stoatdev-package")
+}
+
+/// `cargo xtask stoatdev`: build the packages and write them to
+/// `build/stoatdev/` for distribution. Signing uses the image's trusted
+/// validation publisher; a real deployment signs with its own publisher key.
+pub fn package(release: bool) -> Result<()> {
+    let build = build(release)?;
+    let out = util::build_dir().join("stoatdev");
+    std::fs::create_dir_all(&out)?;
+    for (version, bytes) in &build.packages {
+        let path = out.join(format!("{PACKAGE_ID}-{version}.sapp"));
+        std::fs::write(&path, bytes)?;
+        println!("package: {} ({} KiB)", path.display(), bytes.len() / 1024);
+    }
+    let code_path = out.join(format!("{CODE_PACKAGE_ID}-{CODE_PACKAGE_VERSION}.sapp"));
+    std::fs::write(&code_path, &build.code_package)?;
+    println!("package: {} ({} KiB)", code_path.display(), build.code_package.len() / 1024);
+    for (path, bytes) in &build.files {
+        let target = unpacked_root().join(path);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&target, bytes)?;
+    }
+    println!("unpacked SDK: {}", unpacked_root().display());
+    Ok(())
+}

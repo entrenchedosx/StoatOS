@@ -10,9 +10,9 @@
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
 use crate::ui::theme::Fonts;
 use alloc::string::String;
-use tiger_gfx::canvas::Canvas;
-use tiger_gfx::color::Color;
-use tiger_gfx::geom::Point;
+use stoat_gfx::canvas::Canvas;
+use stoat_gfx::color::Color;
+use stoat_gfx::geom::Point;
 
 pub struct ExternalHost;
 

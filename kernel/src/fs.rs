@@ -8,10 +8,10 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 
-use tiger_vfs::cowfs;
-use tiger_vfs::genfs::GeneratedFs;
-use tiger_vfs::ramfs::RamFs;
-use tiger_vfs::{FileSystem, Metadata, NodeKind, Vfs, VfsError, tar};
+use stoat_vfs::cowfs;
+use stoat_vfs::genfs::GeneratedFs;
+use stoat_vfs::ramfs::RamFs;
+use stoat_vfs::{FileSystem, Metadata, NodeKind, Vfs, VfsError, tar};
 
 use crate::memory::page_cache::{self, CacheId};
 use crate::sync::{KMutex, Once};
@@ -24,7 +24,7 @@ static MOUNT_TEXT: Once<String> = Once::new();
 static STORAGE_TEXT: Once<String> = Once::new();
 
 /// Directories every system has, whether or not the initramfs provides them.
-const STANDARD_DIRS: [&str; 6] = ["/tmp", "/etc", "/home", "/home/tiger", "/home/tiger/Desktop", "/usr"];
+const STANDARD_DIRS: [&str; 6] = ["/tmp", "/etc", "/home", "/home/stoat", "/home/stoat/Desktop", "/usr"];
 
 /// Largest executable the initramfs may carry once decompressed (a sanity bound,
 /// not a quota). Large-payload test images carry the genuine SpiderMonkey shell;
@@ -78,13 +78,16 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
         // Exercise the common block-device read path on the virtio data disk
         // before the COW filesystem claims it.
         match crate::drivers::block::inspect_head(&mut device) {
-            Ok(head) => crate::log::info!("block", "TIGERDATA sector 0 read through common interface: head={head:02x?}"),
-            Err(error) => crate::log::warn!("block", "TIGERDATA sector 0 inspection failed: {error}"),
+            Ok(head) => crate::log::info!("block", "STOATDATA sector 0 read through common interface: head={head:02x?}"),
+            Err(error) => crate::log::warn!("block", "STOATDATA sector 0 inspection failed: {error}"),
         }
-        crate::installer::probe(&mut device, "TIGERDATA");
+        crate::installer::probe(&mut device, "STOATDATA");
         let mut seed = RamFs::new();
         match copy_seed(&vfs, "/home", "/", &mut seed).and_then(|()| cowfs::mount(device, seed)) {
-            Ok(diskfs) => {
+            Ok(mut diskfs) => {
+                if let Err(error) = stoat_vfs::identity::migrate_default_home(&mut *diskfs) {
+                    crate::log::warn!("storage", "home migration paused ({error}); original files are retained under /home");
+                }
                 let kind = String::from(diskfs.name());
                 let capacity = diskfs.space().expect("mounted disk capacity").total_bytes;
                 vfs.mount("/home", diskfs).expect("mounting persistent /home");
@@ -93,7 +96,7 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
             Err(e) => crate::log::error!("storage", "persistent /home mount failed: {e}; home is VOLATILE this boot"),
         }
     } else {
-        crate::log::warn!("storage", "TIGERDATA disk unavailable; home is VOLATILE this boot");
+        crate::log::warn!("storage", "STOATDATA disk unavailable; home is VOLATILE this boot");
     }
 
     // These mount snapshots avoid recursively acquiring VFS from a generated
@@ -198,28 +201,28 @@ pub fn with<R>(f: impl FnOnce(&mut Vfs) -> R) -> R {
 /// initramfs trust file. An absent, unreadable or malformed file trusts nobody:
 /// installation then refuses every package instead of silently weakening the
 /// policy. Computed outside [`with`], so callers must not hold the VFS lock.
-pub fn trusted_publishers() -> tiger_pkg::TrustedPublishers {
-    let bytes = match with(|vfs| vfs.read_file(tiger_pkg::TRUST_FILE)) {
+pub fn trusted_publishers() -> stoat_pkg::TrustedPublishers {
+    let bytes = match with(|vfs| vfs.read_file(stoat_pkg::TRUST_FILE)) {
         Ok(bytes) => bytes,
         Err(error) => {
-            crate::log::warn!("pkg", "no trusted publishers ({}: {error}); package installation is disabled", tiger_pkg::TRUST_FILE);
-            return tiger_pkg::TrustedPublishers::new();
+            crate::log::warn!("pkg", "no trusted publishers ({}: {error}); package installation is disabled", stoat_pkg::TRUST_FILE);
+            return stoat_pkg::TrustedPublishers::new();
         }
     };
-    let parsed = core::str::from_utf8(&bytes).map_err(|_| String::from("not UTF-8")).and_then(tiger_pkg::TrustedPublishers::parse);
+    let parsed = core::str::from_utf8(&bytes).map_err(|_| String::from("not UTF-8")).and_then(stoat_pkg::TrustedPublishers::parse);
     match parsed {
         Ok(trust) => {
             crate::log::info!("pkg", "trusted publishers: {}", trust.len());
             trust
         }
         Err(error) => {
-            crate::log::error!("pkg", "{} is invalid ({error}); package installation is disabled", tiger_pkg::TRUST_FILE);
-            tiger_pkg::TrustedPublishers::new()
+            crate::log::error!("pkg", "{} is invalid ({error}); package installation is disabled", stoat_pkg::TRUST_FILE);
+            stoat_pkg::TrustedPublishers::new()
         }
     }
 }
 
-pub fn read_at(path: &str, output: &mut [u8], offset: u64) -> tiger_vfs::Result<usize> {
+pub fn read_at(path: &str, output: &mut [u8], offset: u64) -> stoat_vfs::Result<usize> {
     if let Some(id) = page_cache::id_for_path(path)
         && let Some(count) = page_cache::read(id, output, offset)
     {
@@ -232,7 +235,7 @@ pub fn read_at(path: &str, output: &mut [u8], offset: u64) -> tiger_vfs::Result<
 /// Writes through the VFS and updates a cached image in place. The VFS write is
 /// authoritative for persistence; the cache update makes the change visible to
 /// existing shared mappings and subsequent reads.
-pub fn write_at(path: &str, data: &[u8], offset: u64) -> tiger_vfs::Result<usize> {
+pub fn write_at(path: &str, data: &[u8], offset: u64) -> stoat_vfs::Result<usize> {
     let written = with(|vfs| vfs.write_at(path, data, offset))?;
     if let Some(id) = page_cache::id_for_path(path)
         && page_cache::write(id, &data[..written], offset).is_none()
@@ -242,7 +245,7 @@ pub fn write_at(path: &str, data: &[u8], offset: u64) -> tiger_vfs::Result<usize
     Ok(written)
 }
 
-pub fn write_file(path: &str, data: &[u8]) -> tiger_vfs::Result<()> {
+pub fn write_file(path: &str, data: &[u8]) -> stoat_vfs::Result<()> {
     with(|vfs| vfs.write_file(path, data))?;
     if let Some(id) = page_cache::id_for_path(path)
         && !page_cache::replace(id, data)
@@ -252,7 +255,7 @@ pub fn write_file(path: &str, data: &[u8]) -> tiger_vfs::Result<()> {
     Ok(())
 }
 
-pub fn truncate(path: &str, size: u64) -> tiger_vfs::Result<()> {
+pub fn truncate(path: &str, size: u64) -> stoat_vfs::Result<()> {
     let id = page_cache::id_for_path(path);
     // Freeing a cache frame that a live PTE still references would turn the
     // next user access into a use-after-free, so a mapped file is refused. The
@@ -276,7 +279,7 @@ pub fn truncate(path: &str, size: u64) -> tiger_vfs::Result<()> {
     result
 }
 
-pub fn remove(path: &str) -> tiger_vfs::Result<()> {
+pub fn remove(path: &str) -> stoat_vfs::Result<()> {
     let id = page_cache::id_for_path(path);
     // The cache has no inode identity separate from the name. Keeping the
     // name while a mapping is live prevents a later file at the same path
@@ -297,7 +300,7 @@ pub fn remove(path: &str) -> tiger_vfs::Result<()> {
     result
 }
 
-pub fn rename(old: &str, new: &str) -> tiger_vfs::Result<()> {
+pub fn rename(old: &str, new: &str) -> stoat_vfs::Result<()> {
     let mut claimed = [None, None];
     for (slot, path) in [old, new].into_iter().enumerate() {
         if slot == 1 && old == new {
@@ -324,7 +327,7 @@ pub fn rename(old: &str, new: &str) -> tiger_vfs::Result<()> {
     result
 }
 
-pub fn metadata(path: &str) -> tiger_vfs::Result<Metadata> {
+pub fn metadata(path: &str) -> stoat_vfs::Result<Metadata> {
     let mut metadata = with(|vfs| vfs.metadata(path))?;
     if let Some(id) = page_cache::id_for_path(path)
         && let Some(size) = page_cache::size(id)
@@ -337,7 +340,7 @@ pub fn metadata(path: &str) -> tiger_vfs::Result<Metadata> {
 /// Loads a regular file into the page cache for a shared mapping. The whole
 /// file is loaded once; mappings then fault individual cache pages without
 /// touching the filesystem.
-pub fn load_shared(path: &str) -> tiger_vfs::Result<CacheId> {
+pub fn load_shared(path: &str) -> stoat_vfs::Result<CacheId> {
     if let Some(id) = page_cache::id_for_path(path) {
         return Ok(id);
     }
@@ -347,7 +350,7 @@ pub fn load_shared(path: &str) -> tiger_vfs::Result<CacheId> {
 
 /// Writes dirty cache pages in `[start_page, start_page + count)` back through
 /// the VFS. A page is marked clean only after its write succeeds.
-pub fn flush_cache(id: CacheId, start_page: usize, count: usize) -> tiger_vfs::Result<()> {
+pub fn flush_cache(id: CacheId, start_page: usize, count: usize) -> stoat_vfs::Result<()> {
     let Some(path) = page_cache::path(id) else { return Ok(()) };
     // A missing snapshot is never reported as a successful sync: the cache
     // failed to allocate the bounded copy needed for writeback. The caller
@@ -360,7 +363,7 @@ pub fn flush_cache(id: CacheId, start_page: usize, count: usize) -> tiger_vfs::R
     Ok(())
 }
 
-pub fn fsync_path(path: &str) -> tiger_vfs::Result<()> {
+pub fn fsync_path(path: &str) -> stoat_vfs::Result<()> {
     if let Some(id) = page_cache::id_for_path(path) {
         let pages = page_cache::pages(id).unwrap_or(0);
         flush_cache(id, 0, pages)?;
@@ -368,7 +371,7 @@ pub fn fsync_path(path: &str) -> tiger_vfs::Result<()> {
     with(|vfs| vfs.sync())
 }
 
-fn copy_seed(vfs: &Vfs, source: &str, target: &str, seed: &mut RamFs) -> tiger_vfs::Result<()> {
+fn copy_seed(vfs: &Vfs, source: &str, target: &str, seed: &mut RamFs) -> stoat_vfs::Result<()> {
     for entry in vfs.read_dir(source)? {
         let from = format!("{source}/{}", entry.name);
         let to = if target == "/" { format!("/{}", entry.name) } else { format!("{target}/{}", entry.name) };

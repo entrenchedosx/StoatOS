@@ -1,7 +1,7 @@
 //! `cargo xtask xpcom-string`: build the genuine Mozilla XPCOM string layer
 //! (`xpcom/string`, `xpcom/ds/nsTArray.cpp`, `xpcom/base/nsCRTGlue.cpp`), the
 //! real Rust `nsstring` bridge, and the Mozilla units they reference from the
-//! pinned Gecko tree, then execute the acceptance program in TigerOS.
+//! pinned Gecko tree, then execute the acceptance program in StoatOS.
 //!
 //! This is a component slice, not libxul: no XPCOM component manager, no
 //! nsDebugImpl and no Gecko runtime is claimed. Every C++ and Rust source in
@@ -137,7 +137,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let libc = cbuild::build_libc(&toolchain)?;
     let cxx = libc.cxx.clone().ok_or("the pinned libc++ sources are missing; run `cargo xtask fetch-libcxx`")?;
     // Read the selected toolchain and regenerate both driver wrappers. A stale
-    // `build/tigeros-*.bat` must never be executed just because it exists.
+    // `build/stoatos-*.bat` must never be executed just because it exists.
     let (cc_wrapper, cxx_wrapper) = cbuild::fresh_compiler_wrappers(&stage, &toolchain)?;
     let nspr = util::build_dir().join("c/ports/nspr/libnspr4.a");
     if !nspr.is_file() {
@@ -158,7 +158,7 @@ pub fn run(opts: &Options) -> Result<()> {
             root.join("userland/libc/include"),
             root.join("build/ext/nspr-4.35/nspr/pr/include"),
             root.join("build/ext/nspr-4.35/nspr/lib/libc/include"),
-            root.join("build/ext/nspr-4.35/tiger-src/pr/include"),
+            root.join("build/ext/nspr-4.35/stoat-src/pr/include"),
         ],
         stage: stage.clone(),
     };
@@ -204,11 +204,11 @@ pub fn run(opts: &Options) -> Result<()> {
     cbuild::verify_executable(&elf)?;
     println!("test ELF: {} ({} bytes)", elf.display(), std::fs::metadata(&elf)?.len());
 
-    println!("gate 5/5: boot TigerOS and execute the XPCOM string suite");
+    println!("gate 5/5: boot StoatOS and execute the XPCOM string suite");
     let extra_apps = vec![("xpcom-string-test".to_string(), elf)];
     let startup = vec!["xpcom-string-test".to_string()];
     crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
-    let image = crate::build_image_with_resources(opts.release, &[], None, &extra_apps, &startup, Some("tigeros-xpcom.img"), &[])?;
+    let image = crate::build_image_with_resources(opts.release, &[], None, &extra_apps, &startup, Some("stoatos-xpcom.img"), &[])?;
     let data = stage.join("data.img");
     util::reset_file(&data, "XPCOM data image")?;
     crate::image::ensure_data_image_mib(&data, opts.data_mib)?;
@@ -266,7 +266,7 @@ pub fn run(opts: &Options) -> Result<()> {
     );
     let result = done_wait.is_ok() && exit_wait.is_ok() && shutdown.is_ok() && report.accepted();
     let verdict = format!(
-        "TigerOS XPCOM string layer: {}\nchecks={}/{} failures={}\nserial={}\n",
+        "StoatOS XPCOM string layer: {}\nchecks={}/{} failures={}\nserial={}\n",
         if result { "GUEST-VERIFIED" } else { "FAILED" },
         report.passed,
         EXPECTED_CHECKS.len(),

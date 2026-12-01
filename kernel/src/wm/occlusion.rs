@@ -17,7 +17,7 @@
 //! from leaving a seam. At most [`MAX_HOLES`] rectangles are used (the largest),
 //! which also bounds the pieces a window is cut into.
 
-use tiger_gfx::geom::Rect;
+use stoat_gfx::geom::Rect;
 
 /// Most occluding rectangles a window uses.
 pub const MAX_HOLES: usize = 3;

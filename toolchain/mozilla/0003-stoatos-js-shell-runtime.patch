@@ -1,0 +1,83 @@
+StoatOS JavaScript shell/runtime fixes.
+
+These were present in the working tree but not recorded in 0001/0002.
+
+diff --git a/build/moz.configure/flags.configure b/build/moz.configure/flags.configure
+index f0f4d7aeb2..9f90f274a7 100644
+--- a/build/moz.configure/flags.configure
++++ b/build/moz.configure/flags.configure
+@@ -520,7 +520,7 @@ set_config("EXPAND_LIBS_LIST_STYLE", expand_libs_list_style)
+ # ---------------------------------
+ @depends(building_with_gnu_compatible_cc, target)
+ def moz_program_ldflags(building_with_gnu_compatible_cc, target):
+-    if building_with_gnu_compatible_cc and target.kernel not in ("Darwin", "WASI"):
++    if building_with_gnu_compatible_cc and target.kernel not in ("Darwin", "WASI", "StoatOS"):
+         return ["-pie"]
+ 
+ 
+diff --git a/js/src/shell/js.cpp b/js/src/shell/js.cpp
+index 19ffceecdc..23dc06c2e1 100644
+--- a/js/src/shell/js.cpp
++++ b/js/src/shell/js.cpp
+@@ -12454,6 +12454,7 @@ int main(int argc, char** argv) {
+   }
+ 
+   if (!JS::InitSelfHostedCode(cx, xdrSpan, xdrWriter)) {
++    AutoReportException are(cx);
+     return 1;
+   }
+ 
+diff --git a/js/src/shell/moz.build b/js/src/shell/moz.build
+index d7fa408fc3..fa8b44d015 100644
+--- a/js/src/shell/moz.build
++++ b/js/src/shell/moz.build
+@@ -59,6 +59,16 @@ if CONFIG["OS_ARCH"] == "WASI":
+     LDFLAGS += ["-Wl,-z,stack-size=1048576", "-Wl,--stack-first"]
+     OS_LIBS += ["wasi-emulated-process-clocks", "wasi-emulated-getpid"]
+ 
++# StoatOS user executables are loaded at 0x400000. The kernel's loader
++# requires page-aligned LOAD segments, including the writable data segment.
++if CONFIG["OS_TARGET"] == "StoatOS":
++    LINK_FLAGS["OS"] = LINK_FLAGS.get("OS", []) + [
++        "-Wl,--image-base=0x400000",
++        "-Wl,-z,max-page-size=4096",
++        "-Wl,-z,separate-code",
++        "-Wl,-z,separate-loadable-segments",
++    ]
++
+ # Make JS Shell builds run without LD_LIBRARY_PATH
+ if CONFIG["OS_TARGET"] == "Android":
+     LDFLAGS += [
+diff --git a/js/src/vm/Initialization.cpp b/js/src/vm/Initialization.cpp
+index 3a40368462..36420fb1c0 100644
+--- a/js/src/vm/Initialization.cpp
++++ b/js/src/vm/Initialization.cpp
+@@ -219,20 +219,24 @@ JS_PUBLIC_API bool JS::InitSelfHostedCode(JSContext* cx, SelfHostedCache cache,
+ 
+   JSRuntime* rt = cx->runtime();
+ 
+-  if (!rt->initSelfHostingStencil(cx, cache, writer)) {
++  bool stencilOk = rt->initSelfHostingStencil(cx, cache, writer);
++  if (!stencilOk) {
+     return false;
+   }
+ 
+-  if (!rt->initializeAtoms(cx)) {
++  bool atomsOk = rt->initializeAtoms(cx);
++  if (!atomsOk) {
+     return false;
+   }
+ 
+-  if (!rt->initSelfHostingFromStencil(cx)) {
++  bool fromStencilOk = rt->initSelfHostingFromStencil(cx);
++  if (!fromStencilOk) {
+     return false;
+   }
+ 
+   if (js::jit::HasJitBackend()) {
+-    if (!rt->createJitRuntime(cx)) {
++    bool jitOk = rt->createJitRuntime(cx);
++    if (!jitOk) {
+       return false;
+     }
+   }

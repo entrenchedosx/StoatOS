@@ -3,7 +3,7 @@
 
 #include <stddef.h>
 #include <sys/types.h>
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 
 __BEGIN_DECLS
 
@@ -17,7 +17,7 @@ __BEGIN_DECLS
 #define MAP_FIXED 0x10
 #define MAP_ANONYMOUS 0x20
 #define MAP_ANON MAP_ANONYMOUS
-/* Portable runtime hint; TigerOS treats it as an ordinary anonymous mapping. */
+/* Portable runtime hint; StoatOS treats it as an ordinary anonymous mapping. */
 #define MAP_STACK 0x20000
 #define MAP_FAILED ((void *)-1)
 

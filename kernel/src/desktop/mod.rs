@@ -1,4 +1,4 @@
-//! Tiger Desktop: the shell that ties the window manager, taskbar, launcher,
+//! Stoat Desktop: the shell that ties the window manager, taskbar, launcher,
 //! desktop shortcuts and cursor together and paints the screen.
 //!
 //! The desktop never draws directly to the display. State changes record
@@ -19,14 +19,14 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use tiger_gfx::canvas::{Canvas, Surface};
-use tiger_gfx::font::Align;
-use tiger_gfx::geom::{Point, Rect, Region, Size};
-use tiger_gfx::spring::{ONE, Spring, SpringCfg};
-use tiger_input::{Button, InputEvent, Key, KeyEvent, Modifiers, PointerEvent, PointerKind};
-use tiger_util::datetime::DateTime;
-use tiger_util::dockpins::{self, PinRecord};
-use tiger_vfs::{VfsError, path};
+use stoat_gfx::canvas::{Canvas, Surface};
+use stoat_gfx::font::Align;
+use stoat_gfx::geom::{Point, Rect, Region, Size};
+use stoat_gfx::spring::{ONE, Spring, SpringCfg};
+use stoat_input::{Button, InputEvent, Key, KeyEvent, Modifiers, PointerEvent, PointerKind};
+use stoat_util::datetime::DateTime;
+use stoat_util::dockpins::{self, PinRecord};
+use stoat_vfs::{VfsError, path};
 
 use crate::apps::{AppKind, Request};
 use crate::drivers::ps2;
@@ -64,8 +64,8 @@ enum MenuOwner {
     Entry(PinRecord),
 }
 
-/// Where the dock's pins are saved (plain text, see `tiger_util::dockpins`).
-const PINS_FILE: &str = "/home/tiger/.dock-pins";
+/// Where the dock's pins are saved (plain text, see `stoat_util::dockpins`).
+const PINS_FILE: &str = "/home/stoat/.dock-pins";
 /// How often installed pins are checked against the installed applications.
 const PIN_CHECK_MS: u64 = 1500;
 
@@ -170,7 +170,7 @@ impl Desktop {
             settings.pointer_speed,
             if settings.clock_24h { "24-hour" } else { "12-hour" }
         );
-        let tigermc_installed = crate::fs::with(|vfs| vfs.metadata("/bin/tigermc.elf")).is_ok();
+        let stoatmc_installed = crate::fs::with(|vfs| vfs.metadata("/bin/stoatmc.elf")).is_ok();
         let mut desktop = Self {
             screen: Rect::new(0, 0, screen.w, screen.h),
             applied: settings.clone(),
@@ -179,7 +179,7 @@ impl Desktop {
             wallpaper,
             cursors: Cursors::new(),
             wm: WindowManager::new(screen, work_area),
-            launcher: Launcher::new(taskbar.rect().y, tigermc_installed),
+            launcher: Launcher::new(taskbar.rect().y, stoatmc_installed),
             taskbar,
             shortcuts: Shortcuts::new(work_area),
             glass_lab: GlassLab::default(),
@@ -236,8 +236,8 @@ impl Desktop {
                 Some(taskbar::PinEntry { record: record.clone(), name: name.clone(), kind: Some(kind), icon: None })
             }
             PinRecord::Installed(id) => crate::fs::with(|vfs| {
-                let app = tiger_pkg::load(vfs, id)?;
-                let icon = tiger_pkg::load_icon(vfs, id).map(alloc::rc::Rc::new);
+                let app = stoat_pkg::load(vfs, id)?;
+                let icon = stoat_pkg::load_icon(vfs, id).map(alloc::rc::Rc::new);
                 Some(taskbar::PinEntry { record: record.clone(), name: app.manifest.name, kind: None, icon })
             }),
         }
@@ -291,7 +291,7 @@ impl Desktop {
         }
         self.pins_checked_ms = now_ms;
         let gone = self.taskbar.pins().iter().any(|pin| match &pin.record {
-            PinRecord::Installed(id) => crate::fs::with(|vfs| tiger_pkg::load(vfs, id)).is_none(),
+            PinRecord::Installed(id) => crate::fs::with(|vfs| stoat_pkg::load(vfs, id)).is_none(),
             PinRecord::App(_) => false,
         });
         // An update replaces a package's files, so a check can land while the
@@ -664,11 +664,11 @@ impl Desktop {
             crate::log::info!("desktop", "launcher closed");
         } else {
             let installed = crate::fs::with(|vfs| {
-                tiger_pkg::list(vfs)
+                stoat_pkg::list(vfs)
                     .0
                     .into_iter()
                     .map(|app| {
-                        let icon = tiger_pkg::load_icon(vfs, &app.manifest.id);
+                        let icon = stoat_pkg::load_icon(vfs, &app.manifest.id);
                         (app.manifest.id, app.manifest.name, app.manifest.description, icon)
                     })
                     .collect()
@@ -685,7 +685,7 @@ impl Desktop {
         self.damage(self.taskbar.rect());
     }
 
-    /// Shows or hides the TigerGlass comparison scene. The scene is painted
+    /// Shows or hides the StoatGlass comparison scene. The scene is painted
     /// below every window, so retained window bodies have to drop their
     /// backdrop cache before the next frame.
     fn toggle_glass_lab(&mut self) {
@@ -732,12 +732,12 @@ impl Desktop {
                 self.damage(self.taskbar.launcher_button());
                 self.damage(self.taskbar.rect());
             }
-            Outcome::TigerMc => {
-                crate::log::info!("desktop", "launcher: open TigerMC");
-                match crate::process::spawn_path("/bin/tigermc.elf") {
-                    Ok(pid) => crate::log::info!("desktop", "TigerMC isolated pid={pid}"),
+            Outcome::StoatMc => {
+                crate::log::info!("desktop", "launcher: open StoatMC");
+                match crate::process::spawn_path("/bin/stoatmc.elf") {
+                    Ok(pid) => crate::log::info!("desktop", "StoatMC isolated pid={pid}"),
                     Err(error) => {
-                        self.toasts.push(now_ms, "Couldn't open TigerMC", &alloc::format!("{error:?}"));
+                        self.toasts.push(now_ms, "Couldn't open StoatMC", &alloc::format!("{error:?}"));
                         self.damage(self.toasts.extent());
                     }
                 }
@@ -1394,7 +1394,7 @@ impl Desktop {
     fn apply_settings(&mut self, now_ms: u64) {
         let old = core::mem::replace(&mut self.applied, self.settings.clone());
         let new = self.settings.clone();
-        if new.accent != old.accent || new.wallpaper != old.wallpaper {
+        if new.accent != old.accent || new.wallpaper != old.wallpaper || new.light != old.light {
             self.theme = new.theme();
             let screen = Size::new(self.screen.w, self.screen.h);
             self.wallpaper = wallpaper::render(screen, new.wallpaper, &self.theme, taskbar::HEIGHT);
@@ -1403,9 +1403,10 @@ impl Desktop {
             self.damage(self.screen);
             crate::log::info!(
                 "desktop",
-                "appearance changed: accent {}, wallpaper {}",
+                "appearance changed: accent {}, wallpaper {}, mode {}",
                 crate::ui::theme::ACCENT_PRESETS[new.accent].0,
-                new.wallpaper.name()
+                new.wallpaper.name(),
+                if new.light { "light" } else { "dark" }
             );
         }
         if new.reduce_motion != old.reduce_motion {
@@ -1601,10 +1602,10 @@ impl Desktop {
             c.stroke_rect(rect, 2, self.theme.accent);
         }
         if let Some((card, label)) = self.drag_preview_rect() {
-            c.fill_rounded_rect(card.translate(0, 2), 8, tiger_gfx::color::Color::BLACK.with_alpha(90));
-            c.fill_rounded_rect(card, 8, palette::SURFACE_RAISED);
-            c.stroke_rounded_rect(card, 8, 1, if self.wm.drag_highlight().is_some() { self.theme.accent } else { palette::DANGER });
-            c.draw_text_in(Fonts::SMALL, card.inset_xy(10, 0), Align::Left, &label, palette::TEXT);
+            c.fill_rounded_rect(card.translate(0, 2), 8, stoat_gfx::color::Color::BLACK.with_alpha(90));
+            c.fill_rounded_rect(card, 8, palette::surface_raised());
+            c.stroke_rounded_rect(card, 8, 1, if self.wm.drag_highlight().is_some() { self.theme.accent } else { palette::danger() });
+            c.draw_text_in(Fonts::SMALL, card.inset_xy(10, 0), Align::Left, &label, palette::text());
         }
 
         if let Some(tooltip) = &self.tooltip

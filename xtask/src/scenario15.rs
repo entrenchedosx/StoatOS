@@ -220,7 +220,7 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
         None,
         &programs,
         &["c-dnstest".to_string()],
-        Some("tigeros-dnstest.img"),
+        Some("stoatos-dnstest.img"),
         &[(String::from("/etc/network.conf"), config.into_bytes())],
     )?;
     let evidence = util::build_dir().join("validation").join("dnstest");

@@ -1,18 +1,18 @@
-//! Tiger Notes: a plain-text editor backed by the virtual file system.
+//! Stoat Notes: a plain-text editor backed by the virtual file system.
 
 use alloc::format;
 use alloc::string::String;
 
-use tiger_gfx::canvas::Canvas;
-use tiger_gfx::color::Color;
-use tiger_gfx::font::Align;
-use tiger_gfx::geom::{Point, Rect, Size};
-use tiger_input::{Button, Key, KeyEvent, Modifiers, PointerEvent, PointerKind};
-use tiger_util::field::Field;
-use tiger_util::scroll;
-use tiger_util::textbuf::{Pos, TextBuffer, TextHistory};
-use tiger_util::textsel;
-use tiger_vfs::path;
+use stoat_gfx::canvas::Canvas;
+use stoat_gfx::color::Color;
+use stoat_gfx::font::Align;
+use stoat_gfx::geom::{Point, Rect, Size};
+use stoat_input::{Button, Key, KeyEvent, Modifiers, PointerEvent, PointerKind};
+use stoat_util::field::Field;
+use stoat_util::scroll;
+use stoat_util::textbuf::{Pos, TextBuffer, TextHistory};
+use stoat_util::textsel;
+use stoat_vfs::path;
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
 use crate::clipboard;
@@ -25,7 +25,7 @@ use crate::ui::widgets::{self, ButtonKind, Interaction};
 
 const TOOLBAR_H: i32 = 46;
 const STATUS_H: i32 = 26;
-const HOME: &str = "/home/tiger";
+const HOME: &str = "/home/stoat";
 /// Largest file the editor will load.
 const MAX_FILE_BYTES: usize = 1024 * 1024;
 const TAB_WIDTH: usize = 4;
@@ -52,7 +52,7 @@ impl PickerFs for NotesFs {
     fn list(&self, dir: &str) -> Result<alloc::vec::Vec<PickerEntry>, String> {
         crate::fs::with(|vfs| vfs.read_dir(dir))
             .map(|entries| {
-                entries.into_iter().map(|e| PickerEntry { name: e.name, is_dir: e.kind == tiger_vfs::NodeKind::Directory }).collect()
+                entries.into_iter().map(|e| PickerEntry { name: e.name, is_dir: e.kind == stoat_vfs::NodeKind::Directory }).collect()
             })
             .map_err(|e| format!("Cannot read {dir}: {e}"))
     }
@@ -255,7 +255,7 @@ pub struct Notes {
     /// Native FreeType/HarfBuzz engine for the editor text. Present only in the
     /// shaped-notes userspace build and only when the mono face loaded.
     #[cfg(feature = "shaped-notes")]
-    text: Option<tiger_text::FontSet>,
+    text: Option<stoat_text::FontSet>,
     /// The first shaped row's glyph/cache report has been logged.
     #[cfg(feature = "shaped-notes")]
     text_reported: bool,
@@ -333,20 +333,20 @@ impl Notes {
     /// malformed font is not fatal: the editor keeps the bitmap path.
     #[cfg(feature = "shaped-notes")]
     fn init_text_engine(&mut self) {
-        const MONO: &str = "/usr/share/fonts/tiger/JetBrainsMono-Regular.ttf";
+        const MONO: &str = "/usr/share/fonts/stoat/JetBrainsMono-Regular.ttf";
         /// An installed Arabic face for fallback; absent on a system without it,
         /// in which case Arabic text reports missing glyphs rather than vanishing.
-        const ARABIC: &str = "/usr/share/fonts/tiger/NotoNaskhArabic-Regular.ttf";
+        const ARABIC: &str = "/usr/share/fonts/stoat/NotoNaskhArabic-Regular.ttf";
         /// The packaged build carries its faces in the application's own
         /// `share/` directory, so an installed copy works on a system whose
         /// read-only font directory has no scalable faces at all.
-        const PACKAGED: &str = "/home/tiger/Applications/tiger.notes.text/share";
+        const PACKAGED: &str = "/home/stoat/Applications/stoat.notes.text/share";
         /// The same bound the typography fixture and fontdemo use.
         const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
         let read = |path: &str| -> Option<alloc::vec::Vec<u8>> {
             crate::fs::with(|vfs| {
                 let meta = vfs.metadata(path).ok()?;
-                if meta.kind != tiger_vfs::NodeKind::File || meta.size as usize > MAX_FONT_BYTES {
+                if meta.kind != stoat_vfs::NodeKind::File || meta.size as usize > MAX_FONT_BYTES {
                     return None;
                 }
                 vfs.read_file(path).ok()
@@ -356,7 +356,7 @@ impl Notes {
         let Some(mono) = mono else {
             return crate::log::info!("notes", "shaped text unavailable: cannot read {MONO}; using bitmap glyphs");
         };
-        let mut engine = match tiger_text::FontSet::new(Fonts::MONO.px) {
+        let mut engine = match stoat_text::FontSet::new(Fonts::MONO.px) {
             Ok(engine) => engine,
             Err(error) => return crate::log::info!("notes", "shaped text unavailable: engine error {error}; using bitmap glyphs"),
         };
@@ -402,11 +402,11 @@ impl Notes {
         }
         let result = crate::fs::with(|vfs| {
             let meta = vfs.metadata(&full)?;
-            if meta.kind == tiger_vfs::NodeKind::Directory {
-                return Err(tiger_vfs::VfsError::IsADirectory);
+            if meta.kind == stoat_vfs::NodeKind::Directory {
+                return Err(stoat_vfs::VfsError::IsADirectory);
             }
             if meta.size as usize > MAX_FILE_BYTES {
-                return Err(tiger_vfs::VfsError::NoSpace);
+                return Err(stoat_vfs::VfsError::NoSpace);
             }
             vfs.read_file(&full)
         });
@@ -873,7 +873,7 @@ impl Notes {
         self.last_edit = None;
         self.armed = None;
         self.find_note = format!("{total} replaced");
-        self.set_status(Tone::Ok, format!("Replaced {}", tiger_util::human::count(total, "match")));
+        self.set_status(Tone::Ok, format!("Replaced {}", stoat_util::human::count(total, "match")));
         crate::log::info!("notes", "replace all: {total} replacement(s)");
         self.ensure_cursor_visible();
     }
@@ -1732,7 +1732,7 @@ impl App for Notes {
         self.size = canvas.size();
         let layout = self.layout();
         let theme = ctx.theme;
-        canvas.clear(palette::SURFACE);
+        canvas.clear(palette::surface());
         self.paint_content(canvas, ctx, &layout);
         self.menu.paint(canvas, theme);
         self.paint_modal(canvas, theme);
@@ -1744,8 +1744,8 @@ impl Notes {
         let theme = ctx.theme;
 
         // Toolbar.
-        canvas.fill_rect(Rect::new(0, 0, self.size.w, TOOLBAR_H), palette::SURFACE_RAISED);
-        canvas.hline(0, TOOLBAR_H - 1, self.size.w, palette::BORDER);
+        canvas.fill_rect(Rect::new(0, 0, self.size.w, TOOLBAR_H), palette::surface_raised());
+        canvas.hline(0, TOOLBAR_H - 1, self.size.w, palette::border());
         let state = |t: Target| Interaction::new(self.hover == Some(t), self.pressed == Some(t) && self.hover == Some(t));
         widgets::button(canvas, layout.new, "New", ButtonKind::Normal, state(Target::New), theme);
         widgets::button(canvas, layout.open, "Open", ButtonKind::Normal, state(Target::Open), theme);
@@ -1767,9 +1767,9 @@ impl Notes {
         // Editor.
         let editor = layout.editor;
         let (cell, line_h, gutter) = self.metrics();
-        canvas.fill_rect(editor, palette::SURFACE_SUNKEN);
-        canvas.fill_rect(Rect::new(editor.x, editor.y, gutter, editor.h), palette::SURFACE.darken(20));
-        canvas.vline(gutter, editor.y, editor.h, palette::BORDER);
+        canvas.fill_rect(editor, palette::surface_sunken());
+        canvas.fill_rect(Rect::new(editor.x, editor.y, gutter, editor.h), palette::surface().darken(20));
+        canvas.vline(gutter, editor.y, editor.h, palette::border());
 
         let face = Fonts::MONO;
         let rows = self.visible_rows();
@@ -1851,7 +1851,7 @@ impl Notes {
             if draw.first {
                 let number = format!("{}", line + 1);
                 let nx = gutter - 12 - number.len() as i32 * cell;
-                let num_color = if line == cursor.line { palette::TEXT_DIM } else { palette::TEXT_FAINT };
+                let num_color = if line == cursor.line { palette::text_dim() } else { palette::text_faint() };
                 view.draw_text_grid(face, nx, baseline, &number, num_color);
             }
             // Text, clipped to the editor so long lines do not spill into the gutter.
@@ -1862,7 +1862,7 @@ impl Notes {
                 if let Some(layout) = &shaped
                     && let Some(engine) = self.text.as_mut()
                 {
-                    engine.draw(&mut text_view, layout, text_x, baseline, cell, palette::TEXT);
+                    engine.draw(&mut text_view, layout, text_x, baseline, cell, palette::text());
                     let stats = engine.cache_stats();
                     drawn = true;
                     if !self.text_reported {
@@ -1895,11 +1895,11 @@ impl Notes {
                     }
                 }
                 if !drawn {
-                    text_view.draw_text_grid(face, text_x, baseline, &visible, palette::TEXT);
+                    text_view.draw_text_grid(face, text_x, baseline, &visible, palette::text());
                 }
             }
             #[cfg(not(feature = "shaped-notes"))]
-            text_view.draw_text_grid(face, text_x, baseline, &visible, palette::TEXT);
+            text_view.draw_text_grid(face, text_x, baseline, &visible, palette::text());
 
             if line == cursor.line && caret.is_none() {
                 let in_row = if self.wrap { sub_of_line == cursor_sub } else { cursor.col >= draw.start && cursor.col <= draw.end };
@@ -1940,12 +1940,12 @@ impl Notes {
 
         // Status bar.
         let status = layout.status;
-        canvas.fill_rect(status, palette::SURFACE_RAISED);
-        canvas.hline(0, status.y, status.w, palette::BORDER);
+        canvas.fill_rect(status, palette::surface_raised());
+        canvas.hline(0, status.y, status.w, palette::border());
         let tone_color = match self.tone {
-            Tone::Info => palette::TEXT_DIM,
-            Tone::Ok => palette::SUCCESS,
-            Tone::Error => palette::DANGER,
+            Tone::Info => palette::text_dim(),
+            Tone::Ok => palette::success(),
+            Tone::Error => palette::danger(),
         };
         let position = format!(
             "Ln {}, Col {}   {} chars   {}{}",
@@ -1968,26 +1968,26 @@ impl Notes {
             Rect::new(status.right() - pos_w, status.y, pos_w - 12, status.h),
             Align::Right,
             &position,
-            palette::TEXT_FAINT,
+            palette::text_faint(),
         );
         if self.close_dialog {
             canvas.fill_rect(canvas.bounds(), Color::BLACK.with_alpha(150));
             let (dialog, buttons) = self.close_dialog_rects();
-            canvas.fill_rect(dialog, palette::SURFACE_RAISED);
-            canvas.stroke_rect(dialog, 1, palette::BORDER_STRONG);
+            canvas.fill_rect(dialog, palette::surface_raised());
+            canvas.stroke_rect(dialog, 1, palette::border_strong());
             canvas.draw_text_in(
                 Fonts::BODY,
                 Rect::new(dialog.x + 18, dialog.y + 14, 304, 28),
                 Align::Left,
                 "Save changes before closing?",
-                palette::TEXT,
+                palette::text(),
             );
             canvas.draw_text_in(
                 Fonts::SMALL,
                 Rect::new(dialog.x + 18, dialog.y + 48, 304, 40),
                 Align::Left,
                 "S: Save   D: Discard   Esc: Cancel",
-                palette::TEXT_DIM,
+                palette::text_dim(),
             );
             for (i, label) in ["Save", "Discard", "Cancel"].into_iter().enumerate() {
                 widgets::button(
@@ -2007,8 +2007,8 @@ impl Notes {
     fn paint_bar(&self, canvas: &mut Canvas, ctx: &PaintCtx, layout: &Layout) {
         let theme = ctx.theme;
         let r = self.bar_rects();
-        canvas.fill_rect(layout.bar, palette::SURFACE_RAISED);
-        canvas.hline(0, layout.bar.bottom() - 1, layout.bar.w, palette::BORDER);
+        canvas.fill_rect(layout.bar, palette::surface_raised());
+        canvas.hline(0, layout.bar.bottom() - 1, layout.bar.w, palette::border());
         let field = |canvas: &mut Canvas, rect: Rect, f: &Field, placeholder: &str, focused: bool| {
             if let Some((lo, hi)) = f.selection() {
                 let face = Fonts::BODY;
@@ -2037,7 +2037,7 @@ impl Notes {
                 }
                 if !self.find_note.is_empty() {
                     let note = Rect::new(r.find.right() - 110, r.find.y, 104, r.find.h);
-                    canvas.draw_text_in(Fonts::SMALL, note, Align::Right, &self.find_note, palette::TEXT_DIM);
+                    canvas.draw_text_in(Fonts::SMALL, note, Align::Right, &self.find_note, palette::text_dim());
                 }
             }
             Bar::Closed => {}
@@ -2231,11 +2231,11 @@ mod tests {
     #[test]
     fn a_new_document_forgets_the_old_file_name() {
         let mut notes = Notes::new(None);
-        notes.file = Some(String::from("/home/tiger/old.txt"));
-        notes.path_text = String::from("/home/tiger/old.txt");
+        notes.file = Some(String::from("/home/stoat/old.txt"));
+        notes.path_text = String::from("/home/stoat/old.txt");
         notes.new_document();
         assert!(notes.file.is_none());
-        assert_eq!(notes.path_text, "/home/tiger/", "Save must ask for a new name, not reuse the old one");
+        assert_eq!(notes.path_text, "/home/stoat/", "Save must ask for a new name, not reuse the old one");
     }
 
     #[test]

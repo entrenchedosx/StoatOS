@@ -1,4 +1,4 @@
-//! System information, formatted for the terminal, Tiger About and `/sys`.
+//! System information, formatted for the terminal, Stoat About and `/sys`.
 //!
 //! Every value comes from the live kernel (boot data, CPU identification, the
 //! frame allocator, the heap, the timer); nothing is hard-coded.
@@ -6,7 +6,7 @@
 use alloc::format;
 use alloc::string::String;
 
-use tiger_util::human;
+use stoat_util::human;
 
 use crate::{arch, boot, memory, time};
 
@@ -37,11 +37,11 @@ pub struct Build;
 
 impl Build {
     pub const VERSION: &'static str = env!("CARGO_PKG_VERSION");
-    pub const GIT_COMMIT: &'static str = env!("TIGEROS_GIT_COMMIT");
-    pub const GIT_STATE: &'static str = env!("TIGEROS_GIT_DIRTY");
-    pub const RUSTC: &'static str = env!("TIGEROS_RUSTC");
-    pub const PROFILE: &'static str = env!("TIGEROS_PROFILE");
-    pub const TARGET: &'static str = env!("TIGEROS_TARGET");
+    pub const GIT_COMMIT: &'static str = env!("STOATOS_GIT_COMMIT");
+    pub const GIT_STATE: &'static str = env!("STOATOS_GIT_DIRTY");
+    pub const RUSTC: &'static str = env!("STOATOS_RUSTC");
+    pub const PROFILE: &'static str = env!("STOATOS_PROFILE");
+    pub const TARGET: &'static str = env!("STOATOS_TARGET");
 
     /// `abc123 (clean)`
     pub fn revision() -> String {
@@ -49,7 +49,7 @@ impl Build {
     }
 }
 
-/// How applications run, for Tiger About.
+/// How applications run, for Stoat About.
 pub fn applications() -> &'static str {
     if cfg!(feature = "legacy-desktop") {
         "compatibility mode: apps run in the kernel"
@@ -60,17 +60,20 @@ pub fn applications() -> &'static str {
 
 /// One-line version string.
 pub fn version_line() -> String {
-    format!("TigerOS {} ({}) x86_64, built with {}", Build::VERSION, Build::revision(), Build::RUSTC)
+    format!("StoatOS {} ({}) x86_64, built with {}", Build::VERSION, Build::revision(), Build::RUSTC)
 }
 
 pub fn os_release() -> String {
     format!(
-        "NAME=\"TigerOS\"\nVERSION=\"{}\"\nID=tigeros\nPRETTY_NAME=\"TigerOS {}\"\nBUILD_ID=\"{}\"\nBUILD_PROFILE=\"{}\"\nBUILD_TARGET=\"{}\"\n",
+        "NAME=\"StoatOS\"\nVERSION=\"{}\"\nID=stoatos\nPRETTY_NAME=\"StoatOS {}\"\nBUILD_ID=\"{}\"\nBUILD_PROFILE=\"{}\"\nBUILD_TARGET=\"{}\"\nHOME_URL=\"https://github.com/entrenchedosx/StoatOS\"\nLICENSE=\"{}\"\nABI_VERSION=\"{}.{}\"\n",
         Build::VERSION,
         Build::VERSION,
         Build::revision(),
         Build::PROFILE,
-        Build::TARGET
+        Build::TARGET,
+        env!("CARGO_PKG_LICENSE"),
+        stoat_protocol::abi::ABI_MAJOR,
+        stoat_protocol::abi::ABI_MINOR,
     )
 }
 
@@ -256,7 +259,7 @@ pub fn boot_text() -> String {
         b.rsdp.map_or(String::from("none"), |a| format!("{a:#x}")),
         b.initramfs.map_or(String::from("none"), |i| format!("{} bytes", i.len())),
         b.boot_unix_time.map_or(String::from("unknown"), |t| {
-            let d = tiger_util::datetime::DateTime::from_unix(t);
+            let d = stoat_util::datetime::DateTime::from_unix(t);
             format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC", d.year, d.month, d.day, d.hour, d.minute, d.second)
         }),
         b.tsc_hz.map_or(String::from("not reported"), |hz| format!("{}.{:02} MHz", hz / 1_000_000, hz / 10_000 % 100)),

@@ -4,14 +4,14 @@
 #include <stdint.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
-#include <tiger/syscall.h>
+#include <stoat/syscall.h>
 #include <unistd.h>
 
-#define SYS(n, a, b, c, d) tiger_syscall((n), (long)(a), (long)(b), (long)(c), (long)(d))
+#define SYS(n, a, b, c, d) stoat_syscall((n), (long)(a), (long)(b), (long)(c), (long)(d))
 
 int eventfd(unsigned int initial, int flags)
 {
-    return (int)__tiger_result(SYS(TIGER_SYS_EVENTFD, initial, flags, 0, 0));
+    return (int)__stoat_result(SYS(STOAT_SYS_EVENTFD, initial, flags, 0, 0));
 }
 
 int eventfd_read(int fd, eventfd_t *value)
@@ -40,7 +40,7 @@ int epoll_create1(int flags)
         errno = EINVAL;
         return -1;
     }
-    return (int)__tiger_result(SYS(TIGER_SYS_EPOLL_CREATE, flags, 0, 0, 0));
+    return (int)__stoat_result(SYS(STOAT_SYS_EPOLL_CREATE, flags, 0, 0, 0));
 }
 
 int epoll_ctl(int epoll_fd, int operation, int fd, struct epoll_event *event)
@@ -49,7 +49,7 @@ int epoll_ctl(int epoll_fd, int operation, int fd, struct epoll_event *event)
         errno = EFAULT;
         return -1;
     }
-    return (int)__tiger_result(SYS(TIGER_SYS_EPOLL_CTL, epoll_fd, operation, fd, event));
+    return (int)__stoat_result(SYS(STOAT_SYS_EPOLL_CTL, epoll_fd, operation, fd, event));
 }
 
 int epoll_wait(int epoll_fd, struct epoll_event *events, int max_events, int timeout_ms)
@@ -58,5 +58,5 @@ int epoll_wait(int epoll_fd, struct epoll_event *events, int max_events, int tim
         errno = EINVAL;
         return -1;
     }
-    return (int)__tiger_result(SYS(TIGER_SYS_EPOLL_WAIT, epoll_fd, events, max_events, timeout_ms));
+    return (int)__stoat_result(SYS(STOAT_SYS_EPOLL_WAIT, epoll_fd, events, max_events, timeout_ms));
 }

@@ -1,4 +1,4 @@
-//! The TigerOS network stack.
+//! The StoatOS network stack.
 //!
 //! smoltcp runs in the kernel over [`VirtioNet`]. We own the device, the
 //! interface configuration, every socket buffer and the poll loop; nothing is
@@ -8,7 +8,7 @@
 //! atomic loads and the CPU halts.
 //!
 //! Sockets are kernel objects referred to by a packed id from a per-process
-//! descriptor (`tiger_fd::Object::Socket`). Blocking is decided in
+//! descriptor (`stoat_fd::Object::Socket`). Blocking is decided in
 //! `process::net`: a call that cannot progress marks its task and returns
 //! `EAGAIN`, and the system call is restarted when the stack reports progress.
 
@@ -28,7 +28,7 @@ use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpEndpo
 
 use crate::drivers::virtio_net::{self, VirtioNet};
 use crate::sync::Once;
-use tiger_protocol::abi::errno::*;
+use stoat_protocol::abi::errno::*;
 
 const MAX_SOCKETS: usize = 32;
 // Per-direction TCP socket buffer, and therefore the advertised receive
@@ -649,7 +649,7 @@ impl Network {
                 icmp::PacketBuffer::new(vec![icmp::PacketMetadata::EMPTY; ICMP_METADATA], vec![0u8; ICMP_PAYLOAD]),
             )),
         };
-        self.generations[index] = tiger_protocol::abi::net::next_socket_generation(self.generations[index]);
+        self.generations[index] = stoat_protocol::abi::net::next_socket_generation(self.generations[index]);
         self.entries[index] = Some(SocketEntry {
             kind,
             handle,
@@ -858,7 +858,7 @@ impl Network {
             taken
         };
         let Some(connection) = connection else { return Ok(None) };
-        self.generations[index] = tiger_protocol::abi::net::next_socket_generation(self.generations[index]);
+        self.generations[index] = stoat_protocol::abi::net::next_socket_generation(self.generations[index]);
         let new_id = (self.generations[index] << 8) | index as u32;
         self.entries[index] = Some(SocketEntry {
             kind: SocketKind::Tcp,

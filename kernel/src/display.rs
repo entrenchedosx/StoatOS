@@ -3,10 +3,10 @@
 //! All rendering goes into the back buffer; only damaged rectangles are copied
 //! to the (slow, write-combined) video memory.
 
-use tiger_gfx::canvas::{Canvas, Surface};
-use tiger_gfx::color::Color;
-use tiger_gfx::geom::{Rect, Size};
-use tiger_gfx::pixel::FormatError;
+use stoat_gfx::canvas::{Canvas, Surface};
+use stoat_gfx::color::Color;
+use stoat_gfx::geom::{Rect, Size};
+use stoat_gfx::pixel::FormatError;
 
 use crate::boot::FramebufferInfo;
 use crate::drivers::framebuffer::Framebuffer;

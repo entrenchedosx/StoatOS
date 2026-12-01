@@ -10,7 +10,7 @@
  * measured in the QEMU guest with CLOCK_MONOTONIC; nothing here is a
  * real-hardware claim.
  */
-// tiger-stack: 128
+// stoat-stack: 128
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -25,8 +25,8 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <time.h>
-#include <tiger/syscall.h>
-#include <tiger/tiger.h>
+#include <stoat/syscall.h>
+#include <stoat/stoat.h>
 #include <unistd.h>
 
 #define CHILD "/bin/c-ff-stress.elf"
@@ -66,7 +66,7 @@ static void pause_ms(int ms)
 static int process_count_named(const char *name)
 {
     static char text[16384];
-    long n = tiger_syscall(TIGER_SYS_PROCESS_INFO_27, (long)text, sizeof text - 1, 0, 0);
+    long n = stoat_syscall(STOAT_SYS_PROCESS_INFO_27, (long)text, sizeof text - 1, 0, 0);
     if (n <= 0) {
         return -1;
     }
@@ -277,11 +277,11 @@ int main(int argc, char **argv)
         pid_t children[CHILDREN_PER_WAVE];
         int gate[2];
         check(pipe(gate) == 0, "wave gate pipe");
-        struct tiger_fd_map gate_map[1] = {{.child = 3, .parent = gate[0]}};
+        struct stoat_fd_map gate_map[1] = {{.child = 3, .parent = gate[0]}};
         for (int c = 0; c < CHILDREN_PER_WAVE; c++) {
             char *argv_child[] = {(char *)CHILD, "work", "3", NULL};
             long long started = now_us();
-            children[c] = tiger_spawnv(CHILD, argv_child, env, "/tmp", gate_map, 1);
+            children[c] = stoat_spawnv(CHILD, argv_child, env, "/tmp", gate_map, 1);
             long long ended = now_us();
             check(children[c] > 0, "spawn wave child");
             spawn_samples[spawn_count++] = ended - started;
@@ -330,9 +330,9 @@ int main(int argc, char **argv)
     /* 4. IPC throughput across processes (socketpair, 4 MiB). */
     int sv[2];
     check(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair");
-    struct tiger_fd_map map[] = {{.child = 3, .parent = sv[1]}};
+    struct stoat_fd_map map[] = {{.child = 3, .parent = sv[1]}};
     char *stream_argv[] = {(char *)CHILD, "stream", "3", NULL};
-    pid_t stream = tiger_spawnv(CHILD, stream_argv, env, "/tmp", map, 1);
+    pid_t stream = stoat_spawnv(CHILD, stream_argv, env, "/tmp", map, 1);
     check(stream > 0, "stream child");
     close(sv[1]);
     static char block[64 * 1024];
@@ -379,10 +379,10 @@ int main(int argc, char **argv)
         check(event >= 0 && epoll >= 0, "eventfd/epoll");
         struct epoll_event registration = {.events = EPOLLIN, .data.u64 = 0x55};
         check(epoll_ctl(epoll, EPOLL_CTL_ADD, event, &registration) == 0, "epoll_ctl");
-        struct tiger_fd_map shm_map[] = {{.child = 3, .parent = shm_fd}, {.child = 4, .parent = event}};
+        struct stoat_fd_map shm_map[] = {{.child = 3, .parent = shm_fd}, {.child = 4, .parent = event}};
         char *shm_argv[] = {(char *)CHILD, "shm", "3", "4", NULL};
         long long begin = now_us();
-        pid_t writer = tiger_spawnv(CHILD, shm_argv, env, "/tmp", shm_map, 2);
+        pid_t writer = stoat_spawnv(CHILD, shm_argv, env, "/tmp", shm_map, 2);
         check(writer > 0, "shm child");
         struct epoll_event ready[2];
         long long before_wait = now_us();

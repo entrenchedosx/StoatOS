@@ -1,6 +1,6 @@
 //! ACPI discovery and the small amount of AML needed to power the machine off.
 //!
-//! The byte-level parsers live in `tiger_util::acpi` and are host-tested. This
+//! The byte-level parsers live in `stoat_util::acpi` and are host-tested. This
 //! module supplies firmware bytes from the direct map only after checking that
 //! every page of a table is actually mapped. It discovers the tables once at
 //! boot, records the interrupt and PCIe topology, and keeps the power-off path
@@ -10,7 +10,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use tiger_util::acpi::{
+use stoat_util::acpi::{
     Fadt, McfgEntry, SDT_HEADER_LEN, find_s5, madt_entries, parse_fadt, parse_hpet, parse_madt_header, parse_madt_interrupt_override,
     parse_madt_io_apic, parse_madt_local_apic, parse_madt_local_apic_address_override, parse_madt_x2apic, parse_mcfg, parse_rsdp,
     parse_sdt_header, parse_sdt_prefix, read_u32, read_u64,
@@ -122,7 +122,7 @@ impl Platform {
     }
 
     /// Number of processors described as enabled by the MADT. This is a
-    /// firmware count, not a claim that TigerOS has brought those CPUs online.
+    /// firmware count, not a claim that StoatOS has brought those CPUs online.
     pub fn enabled_processors(&self) -> usize {
         self.madt.as_ref().map_or(0, |m| m.local_apics.iter().filter(|cpu| cpu.enabled).count())
     }
@@ -295,7 +295,7 @@ fn discover() -> Platform {
                         crate::log::warn!(
                             "acpi",
                             "MCFG has more than {} ECAM ranges; extra ranges ignored",
-                            tiger_util::acpi::MAX_MCFG_ENTRIES
+                            stoat_util::acpi::MAX_MCFG_ENTRIES
                         );
                     }
                     platform.mcfg.extend(mcfg.entries().iter().copied().map(McfgRange::from));

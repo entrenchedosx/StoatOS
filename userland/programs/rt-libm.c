@@ -3,7 +3,7 @@
  * errors reported through floating-point exceptions, rounding modes, float
  * variants, identities over a sweep, and concurrent use from several threads.
  * Reference constants are correctly rounded decimal values computed offline. */
-// tiger-stack: 128
+// stoat-stack: 128
 #include <fenv.h>
 #include <math.h>
 #include <pthread.h>

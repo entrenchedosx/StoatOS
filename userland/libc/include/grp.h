@@ -1,5 +1,5 @@
-#ifndef TIGEROS_GRP_H
-#define TIGEROS_GRP_H
+#ifndef STOATOS_GRP_H
+#define STOATOS_GRP_H
 
 #include <sys/types.h>
 

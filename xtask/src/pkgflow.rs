@@ -1,7 +1,7 @@
 //! `cargo xtask pkgflow`: the user's path from a package in the repository to a running app.
 //!
 //! The packages named on the command line (default `ent yara`) are fetched exactly as
-//! `cargo xtask get` fetches them (set `TIGER_PACKAGES_URL` to test against a local copy), put in a
+//! `cargo xtask get` fetches them (set `STOAT_PACKAGES_URL` to test against a local copy), put in a
 //! default image with `--package`, and then installed with real keyboard and mouse input through the
 //! Apps window's "Ready to install" list. The image carries no test trust file: the install only
 //! succeeds because the package is signed by the key in `assets/trusted-publishers`.
@@ -24,7 +24,7 @@ pub fn run(opts: &crate::Options) -> Result<()> {
     crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
     let _lock = util::ValidationLock::acquire()?;
     let resources = crate::pkgrepo::resources_for(&packages)?;
-    let image = crate::build_image_with_resources(opts.release, &[], None, &[], &[], Some("tigeros-pkgflow.img"), &resources)?;
+    let image = crate::build_image_with_resources(opts.release, &[], None, &[], &[], Some("stoatos-pkgflow.img"), &resources)?;
     let evidence = util::build_dir().join("validation").join("pkgflow");
     let _ = std::fs::remove_dir_all(&evidence);
     std::fs::create_dir_all(evidence.join("screenshots"))?;

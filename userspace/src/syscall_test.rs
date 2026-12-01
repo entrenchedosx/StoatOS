@@ -1,6 +1,6 @@
 #![no_std]
 #![no_main]
-use tiger_rt::{self as rt, number as n};
+use stoat_rt::{self as rt, number as n};
 rt::entry!(main);
 fn check(ok: bool, message: &str) {
     if !ok {
@@ -109,8 +109,8 @@ fn main() -> ! {
         recycled.as_mut_slice()[0] = 0xa5;
         drop(recycled);
     }
-    const PATH: &str = "/home/tiger/Documents/userspace-check.txt";
-    const BODY: &[u8] = b"TigerOS standalone Rust userspace filesystem roundtrip\n";
+    const PATH: &str = "/home/stoat/Documents/userspace-check.txt";
+    const BODY: &[u8] = b"StoatOS standalone Rust userspace filesystem roundtrip\n";
     check(rt::write_file(PATH, BODY).is_ok(), "file write");
     // SAFETY: destination is deliberately read-only; the kernel must check
     // write permission and reject the operation before copying any bytes.

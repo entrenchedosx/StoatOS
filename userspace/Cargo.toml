@@ -1,5 +1,5 @@
 [package]
-name = "tiger-userspace"
+name = "stoat-userspace"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,82 +8,82 @@ publish.workspace = true
 build = "build.rs"
 
 [features]
-# Build `tiger-notes-text`: the same Tiger Notes application drawing through
+# Build `stoat-notes-text`: the same Stoat Notes application drawing through
 # real FreeType/HarfBuzz. Kept out of the product image because the native
 # libraries exceed its boot-module budget; `cargo xtask notes-text` uses it in
 # the 1024 MiB typography fixture.
-shaped-notes = ["tiger-client-apps/shaped-notes", "tiger-gfx/shaped-text"]
+shaped-notes = ["stoat-client-apps/shaped-notes", "stoat-gfx/shaped-text"]
 
 [dependencies]
-tiger-rt = { path = "../crates/tiger-rt" }
-tiger-client-apps = { path = "../crates/tiger-client-apps" }
-tiger-ui = { path = "../crates/tiger-ui" }
-tiger-gfx = { path = "../crates/tiger-gfx" }
+stoat-rt = { path = "../crates/stoat-rt" }
+stoat-client-apps = { path = "../crates/stoat-client-apps" }
+stoat-ui = { path = "../crates/stoat-ui" }
+stoat-gfx = { path = "../crates/stoat-gfx" }
 
 [[bin]]
-name = "tiger-terminal"
-path = "src/tiger_terminal.rs"
+name = "stoat-terminal"
+path = "src/stoat_terminal.rs"
 test = false
 bench = false
 [[bin]]
-name = "tiger-files"
-path = "src/tiger_files.rs"
+name = "stoat-files"
+path = "src/stoat_files.rs"
 test = false
 bench = false
 [[bin]]
-name = "tiger-notes"
-path = "src/tiger_notes.rs"
+name = "stoat-notes"
+path = "src/stoat_notes.rs"
 test = false
 bench = false
 [[bin]]
-name = "tiger-notes-text"
-path = "src/tiger_notes_text.rs"
+name = "stoat-notes-text"
+path = "src/stoat_notes_text.rs"
 test = false
 bench = false
 required-features = ["shaped-notes"]
 [[bin]]
-name = "tiger-browser"
-path = "src/tiger_browser.rs"
+name = "stoat-browser"
+path = "src/stoat_browser.rs"
 test = false
 bench = false
 [[bin]]
-name = "tiger-image"
-path = "src/tiger_image.rs"
+name = "stoat-image"
+path = "src/stoat_image.rs"
 test = false
 bench = false
 [[bin]]
-name = "tiger-installer"
-path = "src/tiger_installer.rs"
+name = "stoat-installer"
+path = "src/stoat_installer.rs"
 test = false
 bench = false
 [[bin]]
-name = "tiger-calculator"
-path = "src/tiger_calculator.rs"
+name = "stoat-calculator"
+path = "src/stoat_calculator.rs"
 test = false
 bench = false
 [[bin]]
-name = "tiger-help"
-path = "src/tiger_help.rs"
+name = "stoat-help"
+path = "src/stoat_help.rs"
 test = false
 bench = false
 [[bin]]
-name = "tiger-settings"
-path = "src/tiger_settings.rs"
+name = "stoat-settings"
+path = "src/stoat_settings.rs"
 test = false
 bench = false
 [[bin]]
-name = "tiger-about"
-path = "src/tiger_about.rs"
+name = "stoat-about"
+path = "src/stoat_about.rs"
 test = false
 bench = false
 [[bin]]
-name = "tiger-code"
-path = "src/tiger_code.rs"
+name = "stoat-code"
+path = "src/stoat_code.rs"
 test = false
 bench = false
 [[bin]]
-name = "tiger-processes"
-path = "src/tiger_processes.rs"
+name = "stoat-processes"
+path = "src/stoat_processes.rs"
 test = false
 bench = false
 [[bin]]
@@ -197,8 +197,8 @@ path = "src/fault_test.rs"
 test = false
 bench = false
 [[bin]]
-name = "tiger-status"
-path = "src/tiger_status.rs"
+name = "stoat-status"
+path = "src/stoat_status.rs"
 test = false
 bench = false
 

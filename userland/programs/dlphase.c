@@ -6,7 +6,7 @@
  * Every child is a separate executable started with fork + execve, so each
  * check enters the kernel's loader exactly as a real launcher would.
  */
-// tiger-stack: 128
+// stoat-stack: 128
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -103,7 +103,7 @@ static void test_pie(void)
           "pie-randomized-bias", detail);
 }
 
-/* A static PIE without libc: __tiger_start normally relocates the image again
+/* A static PIE without libc: __stoat_start normally relocates the image again
  * using the RELA addends, which would hide a kernel that reads the addend from
  * the destination word. This image has no startup code, so the kernel's own
  * relocation is the only one. */
@@ -167,35 +167,35 @@ static void test_dynamic(void)
 
 static void test_scripts(void)
 {
-    char *hello[] = {(char *)"/home/tiger/phase25/hello.tsh", (char *)"ignored", NULL};
+    char *hello[] = {(char *)"/home/stoat/phase25/hello.tsh", (char *)"ignored", NULL};
     Result result;
-    run("/home/tiger/phase25/hello.tsh", hello, environment, 0, &result);
+    run("/home/stoat/phase25/hello.tsh", hello, environment, 0, &result);
     char detail[512];
     snprintf(detail, sizeof detail, "status=%d output=[%s]", result.status, result.text);
     check(result.status == 3 && contains(&result, "hello from script"), "shebang-execution", detail);
 
-    char *trace[] = {(char *)"/home/tiger/phase25/trace.tsh", NULL};
-    run("/home/tiger/phase25/trace.tsh", trace, environment, 1, &result);
+    char *trace[] = {(char *)"/home/stoat/phase25/trace.tsh", NULL};
+    run("/home/stoat/phase25/trace.tsh", trace, environment, 1, &result);
     snprintf(detail, sizeof detail, "status=%d output=[%s]", result.status, result.text);
     check(result.status == 5 && contains(&result, "traced") && contains(&result, "+ exit 5"), "shebang-interpreter-argument", detail);
 
-    char *missing[] = {(char *)"/home/tiger/phase25/missing.tsh", NULL};
-    run("/home/tiger/phase25/missing.tsh", missing, environment, 1, &result);
+    char *missing[] = {(char *)"/home/stoat/phase25/missing.tsh", NULL};
+    run("/home/stoat/phase25/missing.tsh", missing, environment, 1, &result);
     snprintf(detail, sizeof detail, "status=%d output=[%s]", result.status, result.text);
     check(result.status == 126 && contains(&result, "errno=2"), "missing-interpreter", detail);
 
-    char *looping[] = {(char *)"/home/tiger/phase25/loop.tsh", NULL};
-    run("/home/tiger/phase25/loop.tsh", looping, environment, 1, &result);
+    char *looping[] = {(char *)"/home/stoat/phase25/loop.tsh", NULL};
+    run("/home/stoat/phase25/loop.tsh", looping, environment, 1, &result);
     snprintf(detail, sizeof detail, "status=%d output=[%s]", result.status, result.text);
     check(result.status == 126 && contains(&result, "errno=40"), "interpreter-loop-refused", detail);
 
-    char *bad[] = {(char *)"/home/tiger/phase25/bad.tsh", NULL};
-    run("/home/tiger/phase25/bad.tsh", bad, environment, 1, &result);
+    char *bad[] = {(char *)"/home/stoat/phase25/bad.tsh", NULL};
+    run("/home/stoat/phase25/bad.tsh", bad, environment, 1, &result);
     snprintf(detail, sizeof detail, "status=%d output=[%s]", result.status, result.text);
     check(result.status == 126 && contains(&result, "errno=8"), "malformed-shebang", detail);
 
-    char *plain[] = {(char *)"/home/tiger/phase25/plain.txt", NULL};
-    run("/home/tiger/phase25/plain.txt", plain, environment, 1, &result);
+    char *plain[] = {(char *)"/home/stoat/phase25/plain.txt", NULL};
+    run("/home/stoat/phase25/plain.txt", plain, environment, 1, &result);
     snprintf(detail, sizeof detail, "status=%d output=[%s]", result.status, result.text);
     check(result.status == 126 && contains(&result, "errno=8"), "non-executable-text", detail);
 }
@@ -206,7 +206,7 @@ static void test_rollback(char *const original_argv[])
 {
     int fd = open("/tmp/dlphase-fd", O_RDONLY | O_CREAT, 0644);
     errno = 0;
-    char *arguments[] = {(char *)"/home/tiger/phase25/plain.txt", NULL};
+    char *arguments[] = {(char *)"/home/stoat/phase25/plain.txt", NULL};
     int rc = execve(arguments[0], arguments, environment);
     int failure = errno;
     char detail[160];

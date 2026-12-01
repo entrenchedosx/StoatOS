@@ -8,7 +8,7 @@
 #include <time.h>
 #include <unistd.h>
 
-struct tiger_file_lock {
+struct stoat_file_lock {
     int32_t type;
     int32_t kind;
     int64_t start;
@@ -57,9 +57,9 @@ int __record_lock(int fd, int command, struct flock *lock)
         errno = EINVAL;
         return -1;
     }
-    struct tiger_file_lock request = {.type = lock->l_type, .kind = KIND_RECORD, .start = start, .len = length};
+    struct stoat_file_lock request = {.type = lock->l_type, .kind = KIND_RECORD, .start = start, .len = length};
     for (unsigned attempt = 0;; attempt++) {
-        long result = tiger_syscall(TIGER_SYS_FILE_LOCK, fd, command == F_GETLK ? CMD_GET : CMD_SET, (long)&request, 0);
+        long result = stoat_syscall(STOAT_SYS_FILE_LOCK, fd, command == F_GETLK ? CMD_GET : CMD_SET, (long)&request, 0);
         if (result == -EAGAIN && command == F_SETLKW) {
             pause_for_retry(attempt);
             continue;
@@ -93,9 +93,9 @@ int flock(int fd, int operation)
         errno = EINVAL;
         return -1;
     }
-    struct tiger_file_lock request = {.type = type, .kind = KIND_FLOCK};
+    struct stoat_file_lock request = {.type = type, .kind = KIND_FLOCK};
     for (unsigned attempt = 0;; attempt++) {
-        long result = tiger_syscall(TIGER_SYS_FILE_LOCK, fd, CMD_SET, (long)&request, 0);
+        long result = stoat_syscall(STOAT_SYS_FILE_LOCK, fd, CMD_SET, (long)&request, 0);
         if (result == -EAGAIN && !(operation & LOCK_NB)) {
             pause_for_retry(attempt);
             continue;

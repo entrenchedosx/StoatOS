@@ -1,6 +1,6 @@
 # Audio
 
-TigerOS has a working audio output path: an emulated Intel 82801AA AC'97 codec
+StoatOS has a working audio output path: an emulated Intel 82801AA AC'97 codec
 is found through PCI, the kernel programs its bus-master engine, a system mixer
 sits between applications and the device, and native Ring 3 programs play
 samples through it. `cargo xtask audiotest` proves the whole path by recording
@@ -25,8 +25,8 @@ Ring 3 program ──AUDIO_WRITE(121)──▶ kernel mixer ring (128 KiB)
 | --- | --- |
 | Codec driver, DMA ring, tick refill | `kernel/src/drivers/ac97.rs` |
 | System mixer, gain and mute, counters | `kernel/src/audio/mod.rs` |
-| ABI 1.16 calls 120–122 | `kernel/src/process.rs`, `crates/tiger-protocol/src/abi.rs` |
-| C interface | `userland/libc/include/tiger/audio.h`, `userland/libc/src/audio.c` |
+| ABI 1.16 calls 120–122 | `kernel/src/process.rs`, `crates/stoat-protocol/src/abi.rs` |
+| C interface | `userland/libc/include/stoat/audio.h`, `userland/libc/src/audio.c` |
 | Native program | `userland/programs/tone.c` |
 | Panel control | `kernel/src/desktop/taskbar.rs` (`TaskbarHit::Volume`) |
 | Verification | `cargo xtask audiotest` (`xtask/src/audiotest.rs`) |
@@ -88,10 +88,10 @@ refilled. All of it is visible in `/sys/audio`.
 | `AUDIO_WRITE` | 121 | samples, bytes (multiple of 4, ≤ 16 KiB) | bytes accepted (may be short), or `ENODEV`/`EINVAL` |
 | `AUDIO_CONTROL` | 122 | volume 0–100 or `-1`, mute 0/1 or `-1` | `volume \| mute << 8`, or `ENODEV`/`EINVAL` |
 
-The record `AUDIO_INFO` fills is `struct tiger_audio_info`: `present`, `rate`,
+The record `AUDIO_INFO` fills is `struct stoat_audio_info`: `present`, `rate`,
 `channels`, `volume`, `muted`, `queued_frames`, `played_frames`,
 `starved_frames`, all little-endian `u32`. The C header and the Rust constants
-are checked against each other by the existing `tiger-protocol` host test.
+are checked against each other by the existing `stoat-protocol` host test.
 
 ## Panel control
 

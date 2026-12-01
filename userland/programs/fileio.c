@@ -1,14 +1,14 @@
 /* File I/O through descriptors and stdio: create, write, close, reopen, read,
  * seek, stat, append, truncate, rename, unlink, directories and the working
  * directory. Everything is checked against the data the program wrote itself. */
-// tiger-stack: 128
+// stoat-stack: 128
 #include "check.h"
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define DIR_PATH "/home/tiger/ctest"
+#define DIR_PATH "/home/stoat/ctest"
 #define FILE_PATH DIR_PATH "/fileio.txt"
 
 static char block[100000];
@@ -33,21 +33,21 @@ static void basic_round_trip(void)
     int fd = open(FILE_PATH, O_WRONLY | O_CREAT | O_TRUNC);
     CHECK(fd >= 3);
     CHECK(write(fd, "hello, ", 7) == 7);
-    CHECK(write(fd, "tigeros\n", 8) == 8);
+    CHECK(write(fd, "stoatos\n", 8) == 8);
     CHECK(close(fd) == 0);
 
     char text[64] = {0};
     fd = open(FILE_PATH, O_RDONLY);
     CHECK(fd >= 3);
     CHECK(read(fd, text, sizeof text) == 15);
-    CHECK(strcmp(text, "hello, tigeros\n") == 0);
+    CHECK(strcmp(text, "hello, stoatos\n") == 0);
     CHECK(read(fd, text, sizeof text) == 0); /* end of file */
     CHECK(read(fd, text, sizeof text) == 0); /* and it stays there */
 
     /* lseek in all three directions. */
     CHECK(lseek(fd, 7, SEEK_SET) == 7);
     memset(text, 0, sizeof text);
-    CHECK(read(fd, text, 7) == 7 && memcmp(text, "tigeros", 7) == 0);
+    CHECK(read(fd, text, 7) == 7 && memcmp(text, "stoatos", 7) == 0);
     CHECK(lseek(fd, -1, SEEK_END) == 14);
     CHECK(read(fd, text, 1) == 1 && text[0] == '\n');
     CHECK(lseek(fd, 0, SEEK_CUR) == 15);
@@ -269,7 +269,7 @@ static void directories_and_cwd(void)
 
     /* A relative path follows the working directory. */
     char cwd[256];
-    CHECK(getcwd(cwd, sizeof cwd) != NULL && strcmp(cwd, "/home/tiger") == 0);
+    CHECK(getcwd(cwd, sizeof cwd) != NULL && strcmp(cwd, "/home/stoat") == 0);
     CHECK(chdir(sub) == 0);
     CHECK(getcwd(cwd, sizeof cwd) != NULL && strcmp(cwd, sub) == 0);
     FILE *f = fopen("alpha", "r");
@@ -284,7 +284,7 @@ static void directories_and_cwd(void)
     CHECK_FAILS(chdir("alpha"), ENOTDIR);
     CHECK(chdir("..") == 0);
     CHECK(getcwd(cwd, sizeof cwd) != NULL && strcmp(cwd, DIR_PATH) == 0);
-    CHECK(chdir("/home/tiger") == 0);
+    CHECK(chdir("/home/stoat") == 0);
 
     const char *remaining[] = {"alpha", "beta2", "gamma"};
     for (int i = 0; i < 3; i++) {

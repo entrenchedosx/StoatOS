@@ -1,6 +1,6 @@
 # Tests
 
-TigerOS has no `tests/` crate of its own; testing is layered so each kind of bug is caught
+StoatOS has no `tests/` crate of its own; testing is layered so each kind of bug is caught
 by the cheapest layer that can see it. All commands are run from the repository root.
 
 | Layer | Command | What it covers | Where the tests live |

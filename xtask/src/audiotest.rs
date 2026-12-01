@@ -1,4 +1,4 @@
-//! `cargo xtask audiotest`: boot TigerOS with an emulated AC'97 codec whose
+//! `cargo xtask audiotest`: boot StoatOS with an emulated AC'97 codec whose
 //! output QEMU records to a WAV file, run the native `tone` program, and verify
 //! the result at both ends.
 //!
@@ -160,7 +160,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let toolchain = crate::cbuild::Toolchain::find()?;
     let libc = crate::cbuild::build_libc(&toolchain)?;
     let programs = crate::cbuild::build_named(&toolchain, &libc, crate::cbuild::AUDIO_PROGRAMS)?;
-    let image = crate::build_image_with_apps(opts.release, &[], None, &programs, &["c-tone".to_string()], Some("tigeros-audiotest.img"))?;
+    let image = crate::build_image_with_apps(opts.release, &[], None, &programs, &["c-tone".to_string()], Some("stoatos-audiotest.img"))?;
     let evidence = evidence_dir();
     std::fs::create_dir_all(&evidence)?;
     let data = evidence.join("data.img");
@@ -175,7 +175,7 @@ pub fn run(opts: &Options) -> Result<()> {
     // The audio device is attached by the QEMU command builder from this
     // variable, so every other scenario keeps its exact device set.
     // SAFETY: this process is single-threaded here apart from validation locks.
-    unsafe { std::env::set_var("TIGEROS_AUDIO_WAV", &wave_path) };
+    unsafe { std::env::set_var("STOATOS_AUDIO_WAV", &wave_path) };
     let config = qemu::Config {
         network: false,
         image: image.clone(),
@@ -231,7 +231,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let _ = child.kill();
     let _ = child.wait();
     // SAFETY: as above.
-    unsafe { std::env::remove_var("TIGEROS_AUDIO_WAV") };
+    unsafe { std::env::remove_var("STOATOS_AUDIO_WAV") };
 
     let log = read_log(&serial);
     let mut failures = 0usize;

@@ -1,14 +1,14 @@
 #ifndef _SYS_SELECT_H
 #define _SYS_SELECT_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 __BEGIN_DECLS
 
 #include <sys/time.h>
 #include <sys/types.h>
 
 /* The fd_set type is needed by portable source that includes <sys/select.h>.
- * TigerOS's readiness primitive is poll(); select() is implemented over it in
+ * StoatOS's readiness primitive is poll(); select() is implemented over it in
  * src/select.c and refuses what poll refuses: a descriptor that names no open
  * description makes the call fail with EBADF, and an epoll or shared-memory
  * descriptor (which the kernel's readiness rule reports as POLLNVAL) is not

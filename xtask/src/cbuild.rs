@@ -1,12 +1,12 @@
-//! Host-side C toolchain for TigerOS: compiles the C library and C programs
+//! Host-side C toolchain for StoatOS: compiles the C library and C programs
 //! with clang, links them statically with lld against `userland/linker.ld`, and
 //! checks every result against the kernel's loader rules before it is packaged.
 //!
 //! No part of the target's own runtime is borrowed from the host: the
 //! compiler runs in freestanding mode with the host's system headers excluded
 //! (`-nostdlibinc`), and the only headers and libraries are those under
-//! `userland/libc`. The LLVM tools are found through `TIGEROS_CLANG`,
-//! `TIGEROS_LLD` and `TIGEROS_LLVM_AR`, then `PATH`, then the usual install
+//! `userland/libc`. The LLVM tools are found through `STOATOS_CLANG`,
+//! `STOATOS_LLD` and `STOATOS_LLVM_AR`, then `PATH`, then the usual install
 //! directories.
 
 use std::path::{Path, PathBuf};
@@ -80,9 +80,9 @@ fn find_tool(variable: &str, names: &[&str]) -> Result<PathBuf> {
 impl Toolchain {
     pub fn find() -> Result<Self> {
         Ok(Self {
-            clang: find_tool("TIGEROS_CLANG", &["clang"])?,
-            lld: find_tool("TIGEROS_LLD", &["ld.lld"])?,
-            ar: find_tool("TIGEROS_LLVM_AR", &["llvm-ar", "ar"])?,
+            clang: find_tool("STOATOS_CLANG", &["clang"])?,
+            lld: find_tool("STOATOS_LLD", &["ld.lld"])?,
+            ar: find_tool("STOATOS_LLVM_AR", &["llvm-ar", "ar"])?,
         })
     }
 
@@ -94,7 +94,7 @@ impl Toolchain {
         &self.lld
     }
 
-    /// The C/C++ compiler selected for TigerOS builds. Callers that need a
+    /// The C/C++ compiler selected for StoatOS builds. Callers that need a
     /// fresh driver wrapper must not guess a path from `build/`.
     pub fn clang(&self) -> &Path {
         &self.clang
@@ -113,7 +113,7 @@ impl Toolchain {
 }
 
 /// Recreate the host-side C and C++ driver wrappers used by gates that need the
-/// TigerOS target but do not link through `cbuild`. The old build directory
+/// StoatOS target but do not link through `cbuild`. The old build directory
 /// contained wrappers that were never regenerated, so an interrupted build or a
 /// stale artifact could silently choose a different compiler or sysroot.
 ///
@@ -145,7 +145,7 @@ pub fn fresh_compiler_wrappers(stage: &Path, toolchain: &Toolchain) -> Result<(P
     let libunwind_include = libcxx.join("libunwind/include");
     for (path, label) in [
         (&resource_include, "clang resource headers"),
-        (&libc_include, "TigerOS libc headers"),
+        (&libc_include, "StoatOS libc headers"),
         (&cxx_site, "libc++ site headers"),
         (&libcxx_include, "libc++ headers"),
         (&libcxxabi_include, "libc++abi headers"),
@@ -156,15 +156,15 @@ pub fn fresh_compiler_wrappers(stage: &Path, toolchain: &Toolchain) -> Result<(P
         }
     }
 
-    let cc = dir.join(if cfg!(windows) { "tigeros-cc.bat" } else { "tigeros-cc" });
-    let cxx = dir.join(if cfg!(windows) { "tigeros-cxx.bat" } else { "tigeros-cxx" });
+    let cc = dir.join(if cfg!(windows) { "stoatos-cc.bat" } else { "stoatos-cc" });
+    let cxx = dir.join(if cfg!(windows) { "stoatos-cxx.bat" } else { "stoatos-cxx" });
     let clang = toolchain.clang();
     let base = |extra_cxx: bool| -> Result<Vec<String>> {
-        let mut args = vec![quote_driver_arg(clang)?, "--target=x86_64-unknown-tigeros".to_string(), "-nostdinc".to_string()];
+        let mut args = vec![quote_driver_arg(clang)?, "--target=x86_64-unknown-stoatos".to_string(), "-nostdinc".to_string()];
         if extra_cxx {
             // libc++ ships forwarding C headers such as <stddef.h> that use
             // `#include_next`; they must come before the clang resource and
-            // TigerOS libc headers that they forward to.
+            // StoatOS libc headers that they forward to.
             args.extend([
                 "-stdlib=libc++".to_string(),
                 "-nostdinc++".to_string(),
@@ -304,7 +304,7 @@ pub fn compile_with_flags(toolchain: &Toolchain, job: &Compile<'_>, extra: &[Str
 
 /// Compiles one object for the in-OS SDK: absolute code in the classic section
 /// layout (no `-ffunction-sections`/`-fdata-sections`), because the compiler
-/// that consumes these objects inside TigerOS is not this repository's linker.
+/// that consumes these objects inside StoatOS is not this repository's linker.
 pub fn compile_guest(toolchain: &Toolchain, job: &Compile<'_>) -> Result<()> {
     compile_flags(toolchain, job, Flavor::Static, false, &[])
 }
@@ -353,7 +353,7 @@ fn compile_flags(toolchain: &Toolchain, job: &Compile<'_>, flavor: Flavor, secti
     // extension; the repository's own C++ files use `.cpp`.
     let cxx = extension == "cpp" || extension == "cc";
     if cxx {
-        // The real libc++ headers, configured for TigerOS by `write_cxx_site`.
+        // The real libc++ headers, configured for StoatOS by `write_cxx_site`.
         // Exceptions and RTTI are part of the C++ ABI Firefox's own C++ code
         // needs, so they are on for both the runtime and user programs.
         cmd.args(["-std=c++20", "-fexceptions", "-frtti", "-funwind-tables", "-nostdinc++"]);
@@ -504,7 +504,7 @@ pub fn build_libc(toolchain: &Toolchain) -> Result<Libc> {
     Ok(Libc { crt0, archive, cxx })
 }
 
-/// The C library archive installed into TigerOS for the in-OS compiler.
+/// The C library archive installed into StoatOS for the in-OS compiler.
 ///
 /// It is built from the same sources as `libc.a` (libc plus the vendored musl
 /// math library) but with two SDK-specific choices:
@@ -695,12 +695,12 @@ fn verify_libcxx_revision() -> Result<()> {
 }
 
 /// Writes the `__config_site` and `__assertion_handler` headers that libc++ expects
-/// its build system to generate. Features that need an OS facility TigerOS lacks
+/// its build system to generate. Features that need an OS facility StoatOS lacks
 /// (locales, wide characters, a file-system API, random devices, time zones) are off.
 fn write_cxx_site() -> Result<()> {
     let dir = cxx_site_dir();
     std::fs::create_dir_all(&dir)?;
-    let site = "// Generated by cargo xtask (cbuild.rs): libc++ configuration for TigerOS.\n\
+    let site = "// Generated by cargo xtask (cbuild.rs): libc++ configuration for StoatOS.\n\
 #ifndef _LIBCPP___CONFIG_SITE\n#define _LIBCPP___CONFIG_SITE\n\
 #define _LIBCPP_ABI_VERSION 1\n#define _LIBCPP_ABI_NAMESPACE __1\n\
 #define _LIBCPP_ABI_FORCE_ITANIUM 0\n#define _LIBCPP_ABI_FORCE_MICROSOFT 0\n\
@@ -771,12 +771,12 @@ pub fn build_sqlite(toolchain: &Toolchain, libc: &Libc) -> Result<(String, PathB
     Ok(("c-rt-sqlite".to_string(), elf))
 }
 
-/// Builds the Rust `std` acceptance binary against TigerOS libc.
+/// Builds the Rust `std` acceptance binary against StoatOS libc.
 ///
 /// The target spec selects std's Linux PAL (`os = linux`); the Linux-ABI
 /// compatibility layer (`userland/rust/linux_shim.c`) supplies the small set of
-/// libc entry points and structures that PAL expects but TigerOS names or
-/// layouts differently. The binary is linked with the TigerOS `crt0.o`, libc,
+/// libc entry points and structures that PAL expects but StoatOS names or
+/// layouts differently. The binary is linked with the StoatOS `crt0.o`, libc,
 /// libc++ and the separately compiled C FFI object.
 pub fn build_rust_std(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
     let root = util::repo_root();
@@ -791,7 +791,7 @@ pub fn build_rust_std(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
     compile(toolchain, &Compile { source: &rust_dir.join("rustffi.c"), object: &ffi, include_dirs: &[], defines: &[], strict: false })?;
 
     // Rust's Linux target description asks for -lgcc_s/-lpthread/-lm/-ldl/-lc;
-    // those implementations all live in TigerOS libc, so the names only need
+    // those implementations all live in StoatOS libc, so the names only need
     // empty archives in the search path.
     let stubs = object_dir.join("stublibs");
     std::fs::create_dir_all(&stubs)?;
@@ -804,7 +804,7 @@ pub fn build_rust_std(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
         }
     }
 
-    let target = rust_dir.join("x86_64-unknown-tigeros-std.json");
+    let target = rust_dir.join("x86_64-unknown-stoatos-std.json");
     // libc.a and the FFI objects are link inputs Cargo does not track. Remove
     // this package's old artifacts so a rebuilt libc (for example the ioctl and
     // pthread guard-size fixes) is actually linked into the test binary.
@@ -813,8 +813,8 @@ pub fn build_rust_std(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
     let _ = clean.status();
     // A stale hardlinked artifact can survive Cargo's package clean. Remove the
     // test binary and its dependency artifact explicitly so Cargo really relinks
-    // against the freshly built TigerOS libc.
-    for dir in [project.join("target/x86_64-unknown-tigeros-std/release"), project.join("target/x86_64-unknown-tigeros-std/release/deps")] {
+    // against the freshly built StoatOS libc.
+    for dir in [project.join("target/x86_64-unknown-stoatos-std/release"), project.join("target/x86_64-unknown-stoatos-std/release/deps")] {
         if let Ok(entries) = std::fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let name = entry.file_name();
@@ -839,9 +839,9 @@ pub fn build_rust_std(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
         .arg(&target);
     util::run(&mut cmd)?;
 
-    let binary = project.join("target/x86_64-unknown-tigeros-std/release/rt-rust");
+    let binary = project.join("target/x86_64-unknown-stoatos-std/release/rt-rust");
     let mut image = std::fs::read(&binary)?;
-    // The TigerOS ELF contract requires the System V OS/ABI byte; rustc's Linux
+    // The StoatOS ELF contract requires the System V OS/ABI byte; rustc's Linux
     // target emits GNU/Linux (3).
     if image.get(7) != Some(&0) {
         image[7] = 0;
@@ -914,10 +914,10 @@ fn build_cxx_runtime(toolchain: &Toolchain, libc_newest: SystemTime) -> Result<O
     cmd.arg("rcs").arg(&archive).args(&object_paths);
     util::run(&mut cmd)?;
     println!("libcxx: rebuilt {} object(s) into {}", jobs.len(), archive.display());
-    // A stock C++ archive without TigerOS's cxxrt.cpp compatibility shim. The
+    // A stock C++ archive without StoatOS's cxxrt.cpp compatibility shim. The
     // SpiderMonkey shell supplies its own __cxa_pure_virtual and mozalloc abort;
     // linking cxxrt.o as well would be a duplicate definition. libcxx.a keeps
-    // cxxrt for the normal TigerOS C++ link rule. cxxrt normally supplies the
+    // cxxrt for the normal StoatOS C++ link rule. cxxrt normally supplies the
     // guard and atexit ABI, so the standalone archive compiles libc++abi's own
     // objects for those symbols.
     let standalone = out.join("libc++.a");
@@ -1043,7 +1043,7 @@ fn builtin_stub(toolchain: &Toolchain) -> Result<PathBuf> {
     let source = lib_dir().join("stub.c");
     std::fs::write(
         &source,
-        "int __tiger_dl_stub;
+        "int __stoat_dl_stub;
 ",
     )?;
     let object = lib_dir().join("stub.o");
@@ -1186,7 +1186,7 @@ pub fn link_pie(toolchain: &Toolchain, pie: &PieLibc, spec: &LinkSpec<'_>) -> Re
     // until a dynamic-aware linker script can keep every LOAD page aligned.
     cmd.args(["-pie", "-z", "max-page-size=4096", "-z", "separate-code", "-z", "norelro"])
         .args(["--no-dynamic-linker", "--build-id=none", "--hash-style=sysv", "-e", "_start", "-s", "--eh-frame-hdr"])
-        .args(["--gc-sections", "-u", "__tiger_dl_init_main"])
+        .args(["--gc-sections", "-u", "__stoat_dl_init_main"])
         .arg("-z")
         .arg(format!("stack-size={}", spec.stack_kib * 1024))
         .arg("-o")
@@ -1222,17 +1222,17 @@ pub fn link_pie_freestanding(toolchain: &Toolchain, spec: &LinkSpec<'_>) -> Resu
 }
 
 /// Links an executable that the system interpreter starts: ET_DYN with
-/// `PT_INTERP=/lib/ld-tigeros.so`, real `DT_NEEDED` libraries, and the whole C
+/// `PT_INTERP=/lib/ld-stoatos.so`, real `DT_NEEDED` libraries, and the whole C
 /// library exported so those libraries resolve their libc references against
 /// the executable.
 pub fn link_interp_dynamic(toolchain: &Toolchain, pie: &PieLibc, spec: &LinkSpec<'_>, libs: &[PathBuf]) -> Result<PathBuf> {
     let output = output_dir().join("bin").join(format!("{}.elf", spec.name));
     std::fs::create_dir_all(output.parent().expect("output directory"))?;
     let mut cmd = Command::new(&toolchain.lld);
-    cmd.args(["-pie", "--dynamic-linker=/lib/ld-tigeros.so", "-z", "max-page-size=4096"])
+    cmd.args(["-pie", "--dynamic-linker=/lib/ld-stoatos.so", "-z", "max-page-size=4096"])
         .args(["-z", "separate-code", "-z", "norelro", "--build-id=none", "--export-dynamic", "--hash-style=sysv"])
         .args(["-e", "_start", "-s", "--eh-frame-hdr", "--allow-shlib-undefined", "--gc-sections"])
-        .args(["-u", "__tiger_dl_init_main"])
+        .args(["-u", "__stoat_dl_init_main"])
         .arg("-z")
         .arg(format!("stack-size={}", spec.stack_kib * 1024))
         .arg("-o")
@@ -1248,7 +1248,7 @@ pub fn link_interp_dynamic(toolchain: &Toolchain, pie: &PieLibc, spec: &LinkSpec
     Ok(output)
 }
 
-/// Builds `/lib/ld-tigeros.so`, the PT_INTERP interpreter.
+/// Builds `/lib/ld-stoatos.so`, the PT_INTERP interpreter.
 ///
 /// It is a static ET_EXEC at 0x40000000 whose C library is compiled with
 /// `-D__thread=`: the process has exactly one static TLS block (the kernel's,
@@ -1260,7 +1260,7 @@ pub fn build_interpreter(toolchain: &Toolchain) -> Result<PathBuf> {
     let out = output_dir();
     let objects = out.join("interp-obj");
     std::fs::create_dir_all(&objects)?;
-    let output = out.join("bin").join("ld-tigeros.so.elf");
+    let output = out.join("bin").join("ld-stoatos.so.elf");
     let mut sources = files_with_extension(&libc_dir().join("src"), &["c", "S"])?;
     sources.retain(|path| path.file_name().and_then(|name| name.to_str()) != Some("crt0.S"));
     sources.push(root.join("userland/interp/interp.c"));
@@ -1355,7 +1355,7 @@ fn verify_interpreter(path: &Path) -> Result<()> {
 /// resources. Only the libraries a test needs are installed: `libmissing.so` is
 /// deliberately absent so its absence is testable.
 pub fn phase25_resources(build: &InterpBuild) -> Result<Vec<(String, Vec<u8>)>> {
-    let mut resources = vec![("/lib/ld-tigeros.so".to_string(), std::fs::read(&build.interpreter)?)];
+    let mut resources = vec![("/lib/ld-stoatos.so".to_string(), std::fs::read(&build.interpreter)?)];
     let native = build.libs.iter().find(|(name, _)| name == "libnative.so").ok_or("libnative.so was not built")?;
     resources.push(("/lib/libnative.so".to_string(), std::fs::read(&native.1)?));
     for (path, contents) in PHASE25_SCRIPTS {
@@ -1369,18 +1369,18 @@ pub fn phase25_resources(build: &InterpBuild) -> Result<Vec<(String, Vec<u8>)>> 
 /// real script.
 pub const PHASE25_SCRIPTS: &[(&str, &[u8])] = &[
     (
-        "/home/tiger/phase25/hello.tsh",
+        "/home/stoat/phase25/hello.tsh",
         b"#!/bin/c-tsh.elf\n# a real script, interpreted by the native tsh\necho hello from script\nexit 3\n",
     ),
-    ("/home/tiger/phase25/trace.tsh", b"#!/bin/c-tsh.elf -x\necho traced\nexit 5\n"),
-    ("/home/tiger/phase25/loop.tsh", b"#!/home/tiger/phase25/loop.tsh\nexit 0\n"),
-    ("/home/tiger/phase25/missing.tsh", b"#!/bin/c-no-such-interpreter.elf\nexit 0\n"),
-    ("/home/tiger/phase25/bad.tsh", b"#!\nexit 0\n"),
-    ("/home/tiger/phase25/plain.txt", b"this file is not an executable image\n"),
+    ("/home/stoat/phase25/trace.tsh", b"#!/bin/c-tsh.elf -x\necho traced\nexit 5\n"),
+    ("/home/stoat/phase25/loop.tsh", b"#!/home/stoat/phase25/loop.tsh\nexit 0\n"),
+    ("/home/stoat/phase25/missing.tsh", b"#!/bin/c-no-such-interpreter.elf\nexit 0\n"),
+    ("/home/stoat/phase25/bad.tsh", b"#!\nexit 0\n"),
+    ("/home/stoat/phase25/plain.txt", b"this file is not an executable image\n"),
 ];
 
 /// Programs that need the interpreter, a PIE demo and a second C library: they
-/// are built only for images that also install `ld-tigeros.so`.
+/// are built only for images that also install `ld-stoatos.so`.
 pub struct InterpBuild {
     pub libs: Vec<(String, PathBuf)>,
     pub programs: Vec<(String, PathBuf)>,
@@ -1409,7 +1409,7 @@ pub fn build_interp(toolchain: &Toolchain, libc: &Libc) -> Result<InterpBuild> {
     ));
     for source in files_with_extension(&root.join("userland/interpprograms"), &["c"])? {
         let name = source.file_stem().and_then(|s| s.to_str()).ok_or("non-UTF-8 program name")?.to_string();
-        let wanted = annotation(&std::fs::read_to_string(&source)?, "// tiger-link:");
+        let wanted = annotation(&std::fs::read_to_string(&source)?, "// stoat-link:");
         let mut lib_paths = Vec::new();
         for lib in &wanted {
             lib_paths.push(
@@ -1484,7 +1484,7 @@ fn verify_image(path: &Path, dynamic: bool, allow_interp: bool) -> Result<()> {
 }
 
 /// A C program of this repository: `userland/programs/<name>.c`. A comment
-/// line `// tiger-stack: <KiB>` raises the main stack above the 64 KiB default.
+/// line `// stoat-stack: <KiB>` raises the main stack above the 64 KiB default.
 pub struct Program {
     pub name: String,
     pub source: PathBuf,
@@ -1499,10 +1499,10 @@ pub fn programs() -> Result<Vec<Program>> {
         let text = std::fs::read_to_string(&source)?;
         let stack_kib = text
             .lines()
-            .find_map(|line| line.trim().strip_prefix("// tiger-stack:"))
+            .find_map(|line| line.trim().strip_prefix("// stoat-stack:"))
             .map(|value| value.trim().parse::<u64>())
             .transpose()
-            .map_err(|_| format!("{}: tiger-stack must be a number of KiB", source.display()))?
+            .map_err(|_| format!("{}: stoat-stack must be a number of KiB", source.display()))?
             .unwrap_or(64);
         programs.push(Program { name, source, stack_kib });
     }
@@ -1558,15 +1558,15 @@ pub fn build_named(toolchain: &Toolchain, libc: &Libc, names: &[&str]) -> Result
     build_programs_where(toolchain, libc, |name| names.contains(&name))
 }
 
-/// Builds the developer tools that ship inside TigerDev rather than the product
-/// initramfs: `tigerdbg` and `tigerbuild`. They live in `userland/devtools` so
+/// Builds the developer tools that ship inside StoatDev rather than the product
+/// initramfs: `stoatdbg` and `stoatbuild`. They live in `userland/devtools` so
 /// the ordinary `/bin` program scan and the 128 MiB boot budget never see them.
 pub fn build_devtools(toolchain: &Toolchain, libc: &Libc) -> Result<Vec<(String, PathBuf)>> {
     let directory = util::repo_root().join("userland/devtools");
     let objects = output_dir().join("devtools");
     std::fs::create_dir_all(&objects)?;
     let mut built = Vec::new();
-    for name in ["tigerdbg", "tigerbuild"] {
+    for name in ["stoatdbg", "stoatbuild"] {
         let source = directory.join(format!("{name}.c"));
         let object = objects.join(format!("{name}.o"));
         compile(
@@ -1590,11 +1590,11 @@ fn build_programs_where(toolchain: &Toolchain, libc: &Libc, wanted: impl Fn(&str
     let mut built = Vec::new();
     // The ports that need third-party headers are compiled by their own port
     // build (SQLite's amalgamation, libpng's Firefox tree, FreeType/HarfBuzz),
-    // never here. `tiger_text_test` belongs to the typography gate, which adds
+    // never here. `stoat_text_test` belongs to the typography gate, which adds
     // the text port's own include path.
     for program in programs()?
         .into_iter()
-        .filter(|p| wanted(&p.name) && !matches!(p.name.as_str(), "rt-sqlite" | "rt-png" | "fontdemo" | "tiger_text" | "tiger_text_test"))
+        .filter(|p| wanted(&p.name) && !matches!(p.name.as_str(), "rt-sqlite" | "rt-png" | "fontdemo" | "stoat_text" | "stoat_text_test"))
     {
         let object = obj_dir.join(format!("{}.o", program.name));
         let include_dirs = [util::repo_root().join("userland/programs"), util::repo_root().join("userland/rt")];
@@ -1628,9 +1628,9 @@ pub fn run() -> Result<()> {
 
 /// Shared objects and dynamically linked programs of this repository:
 /// `userland/dynlibs/<name>.c` becomes `lib<name>.so` (an optional comment
-/// `// tiger-needs: libother.so` names a dependency), and
+/// `// stoat-needs: libother.so` names a dependency), and
 /// `userland/dynprograms/<name>.c` becomes the dynamic executable `c-<name>`
-/// (`// tiger-link: libdemo.so ...` lists the libraries it is linked against).
+/// (`// stoat-link: libdemo.so ...` lists the libraries it is linked against).
 pub struct DynamicBuild {
     /// `(soname, path)`; the guest finds them in `/lib`.
     pub libs: Vec<(String, PathBuf)>,
@@ -1655,7 +1655,7 @@ pub fn build_dynamic(toolchain: &Toolchain, libc: &Libc) -> Result<DynamicBuild>
     let mut pending: Vec<(String, PathBuf, Vec<String>)> = Vec::new();
     for source in sources {
         let stem = source.file_stem().and_then(|s| s.to_str()).ok_or("non-UTF-8 library name")?.to_string();
-        let needs = annotation(&std::fs::read_to_string(&source)?, "// tiger-needs:");
+        let needs = annotation(&std::fs::read_to_string(&source)?, "// stoat-needs:");
         pending.push((format!("lib{stem}.so"), source, needs));
     }
     while !pending.is_empty() {
@@ -1695,7 +1695,7 @@ pub fn build_dynamic(toolchain: &Toolchain, libc: &Libc) -> Result<DynamicBuild>
     for source in files_with_extension(&root.join("userland/dynprograms"), &["c", "cpp"])? {
         let name = source.file_stem().and_then(|s| s.to_str()).ok_or("non-UTF-8 program name")?.to_string();
         let text = std::fs::read_to_string(&source)?;
-        let wanted = annotation(&text, "// tiger-link:");
+        let wanted = annotation(&text, "// stoat-link:");
         let mut lib_paths = Vec::new();
         for lib in &wanted {
             lib_paths

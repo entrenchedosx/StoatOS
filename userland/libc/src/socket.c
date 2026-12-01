@@ -1,4 +1,4 @@
-/* BSD-style sockets over the TigerOS ABI 1.2 calls. */
+/* BSD-style sockets over the StoatOS ABI 1.2 calls. */
 #include "internal.h"
 #include <arpa/inet.h>
 #include <errno.h>
@@ -10,40 +10,40 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
-#include <tiger/syscall.h>
+#include <stoat/syscall.h>
 #include <unistd.h>
 
-#define SYS(n, a, b, c, d) tiger_syscall((n), (long)(a), (long)(b), (long)(c), (long)(d))
+#define SYS(n, a, b, c, d) stoat_syscall((n), (long)(a), (long)(b), (long)(c), (long)(d))
 
 int socket(int domain, int type, int protocol)
 {
-    return (int)__tiger_result(SYS(TIGER_SYS_SOCKET, domain, type, protocol, 0));
+    return (int)__stoat_result(SYS(STOAT_SYS_SOCKET, domain, type, protocol, 0));
 }
 
 int socketpair(int domain, int type, int protocol, int sv[2])
 {
-    long result = tiger_syscall(TIGER_SYS_SOCKETPAIR, (long)domain, (long)type, (long)protocol, (long)sv);
-    return (int)__tiger_result(result);
+    long result = stoat_syscall(STOAT_SYS_SOCKETPAIR, (long)domain, (long)type, (long)protocol, (long)sv);
+    return (int)__stoat_result(result);
 }
 
 int bind(int fd, const struct sockaddr *address, socklen_t length)
 {
-    return (int)__tiger_result(SYS(TIGER_SYS_BIND, fd, address, length, 0));
+    return (int)__stoat_result(SYS(STOAT_SYS_BIND, fd, address, length, 0));
 }
 
 int connect(int fd, const struct sockaddr *address, socklen_t length)
 {
-    return (int)__tiger_result(SYS(TIGER_SYS_CONNECT, fd, address, length, 0));
+    return (int)__stoat_result(SYS(STOAT_SYS_CONNECT, fd, address, length, 0));
 }
 
 int listen(int fd, int backlog)
 {
-    return (int)__tiger_result(SYS(TIGER_SYS_LISTEN, fd, backlog, 0, 0));
+    return (int)__stoat_result(SYS(STOAT_SYS_LISTEN, fd, backlog, 0, 0));
 }
 
 int accept(int fd, struct sockaddr *address, socklen_t *length)
 {
-    return (int)__tiger_result(SYS(TIGER_SYS_ACCEPT, fd, address, length, 0));
+    return (int)__stoat_result(SYS(STOAT_SYS_ACCEPT, fd, address, length, 0));
 }
 
 ssize_t send(int fd, const void *buffer, size_t length, int flags)
@@ -52,7 +52,7 @@ ssize_t send(int fd, const void *buffer, size_t length, int flags)
         errno = EOPNOTSUPP;
         return -1;
     }
-    return __tiger_result(SYS(TIGER_SYS_SEND, fd, buffer, length, flags));
+    return __stoat_result(SYS(STOAT_SYS_SEND, fd, buffer, length, flags));
 }
 
 ssize_t recv(int fd, void *buffer, size_t length, int flags)
@@ -61,7 +61,7 @@ ssize_t recv(int fd, void *buffer, size_t length, int flags)
         errno = EOPNOTSUPP;
         return -1;
     }
-    return __tiger_result(SYS(TIGER_SYS_RECV, fd, buffer, length, flags));
+    return __stoat_result(SYS(STOAT_SYS_RECV, fd, buffer, length, flags));
 }
 
 ssize_t sendto(int fd, const void *buffer, size_t length, int flags, const struct sockaddr *address, socklen_t address_length)
@@ -75,7 +75,7 @@ ssize_t sendto(int fd, const void *buffer, size_t length, int flags, const struc
         errno = EOPNOTSUPP;
         return -1;
     }
-    return __tiger_result(SYS(TIGER_SYS_SENDTO, fd, buffer, length, address));
+    return __stoat_result(SYS(STOAT_SYS_SENDTO, fd, buffer, length, address));
 }
 
 ssize_t recvfrom(int fd, void *buffer, size_t length, int flags, struct sockaddr *address, socklen_t *address_length)
@@ -89,8 +89,8 @@ ssize_t recvfrom(int fd, void *buffer, size_t length, int flags, struct sockaddr
      * writing a 16-byte sockaddr_in into an unknown-sized buffer. A caller that
      * supplies an address without an address_length still receives its data,
      * but no source address: there is no capacity to validate in that case. */
-    struct tiger_recvfrom2 record;
-    struct tiger_recvfrom2 *source = 0;
+    struct stoat_recvfrom2 record;
+    struct stoat_recvfrom2 *source = 0;
     socklen_t capacity = 0;
     if (address && address_length) {
         capacity = *address_length;
@@ -99,7 +99,7 @@ ssize_t recvfrom(int fd, void *buffer, size_t length, int flags, struct sockaddr
         memset(record.address, 0, sizeof record.address);
         source = &record;
     }
-    long result = __tiger_result(SYS(TIGER_SYS_RECVFROM2, fd, buffer, length, source));
+    long result = __stoat_result(SYS(STOAT_SYS_RECVFROM2, fd, buffer, length, source));
     if (result >= 0 && address && address_length) {
         socklen_t actual = record.length;
         socklen_t copied = capacity < actual ? capacity : actual;
@@ -114,17 +114,17 @@ ssize_t recvfrom(int fd, void *buffer, size_t length, int flags, struct sockaddr
 
 int shutdown(int fd, int how)
 {
-    return (int)__tiger_result(SYS(TIGER_SYS_SHUTDOWN, fd, how, 0, 0));
+    return (int)__stoat_result(SYS(STOAT_SYS_SHUTDOWN, fd, how, 0, 0));
 }
 
 int getsockname(int fd, struct sockaddr *address, socklen_t *length)
 {
-    return (int)__tiger_result(SYS(TIGER_SYS_GETSOCKNAME, fd, address, length, 0));
+    return (int)__stoat_result(SYS(STOAT_SYS_GETSOCKNAME, fd, address, length, 0));
 }
 
 int getpeername(int fd, struct sockaddr *address, socklen_t *length)
 {
-    return (int)__tiger_result(SYS(TIGER_SYS_GETPEERNAME, fd, address, length, 0));
+    return (int)__stoat_result(SYS(STOAT_SYS_GETPEERNAME, fd, address, length, 0));
 }
 
 /* The kernel stores timeouts as milliseconds. POSIX passes a timeval, so it is
@@ -153,7 +153,7 @@ int setsockopt(int fd, int level, int option, const void *value, socklen_t lengt
             int64_t seconds;
             int64_t nanos;
         } wire = {timeout->tv_sec, (int64_t)timeout->tv_usec * 1000};
-        return (int)__tiger_result(SYS(TIGER_SYS_SETSOCKOPT, fd, level, option, &wire));
+        return (int)__stoat_result(SYS(STOAT_SYS_SETSOCKOPT, fd, level, option, &wire));
     }
     errno = ENOPROTOOPT;
     return -1;
@@ -173,7 +173,7 @@ int getsockopt(int fd, int level, int option, void *value, socklen_t *length)
      * portable runtime can finish a nonblocking connect without inventing a
      * result. The trampoline carries four arguments; the caller's capacity is
      * checked and updated here. */
-    long result = __tiger_result(SYS(TIGER_SYS_GETSOCKOPT, fd, level, option, value));
+    long result = __stoat_result(SYS(STOAT_SYS_GETSOCKOPT, fd, level, option, value));
     if (result < 0) {
         return (int)result;
     }
@@ -187,7 +187,7 @@ int poll(struct pollfd *fds, nfds_t count, int timeout_ms)
         errno = EFAULT;
         return -1;
     }
-    return (int)__tiger_result(SYS(TIGER_SYS_POLL, fds, count, timeout_ms, 0));
+    return (int)__stoat_result(SYS(STOAT_SYS_POLL, fds, count, timeout_ms, 0));
 }
 
 /* ---- address conversion ---- */
@@ -289,7 +289,7 @@ struct hostent *gethostbyname(const char *name)
         return NULL;
     }
     memcpy(hostname, name, length + 1);
-    long raw = SYS(TIGER_SYS_RESOLVE, hostname, length, &address.s_addr, 0);
+    long raw = SYS(STOAT_SYS_RESOLVE, hostname, length, &address.s_addr, 0);
     if (raw < 0) {
         errno = (int)-raw;
         return NULL;
@@ -317,7 +317,7 @@ ssize_t sendmsg(int fd, const struct msghdr *message, int flags)
         errno = EOPNOTSUPP;
         return -1;
     }
-    return __tiger_result(SYS(TIGER_SYS_SENDMSG, fd, message, flags, 0));
+    return __stoat_result(SYS(STOAT_SYS_SENDMSG, fd, message, flags, 0));
 }
 
 ssize_t recvmsg(int fd, struct msghdr *message, int flags)
@@ -332,5 +332,5 @@ ssize_t recvmsg(int fd, struct msghdr *message, int flags)
         errno = EOPNOTSUPP;
         return -1;
     }
-    return __tiger_result(SYS(TIGER_SYS_RECVMSG, fd, message, flags, 0));
+    return __stoat_result(SYS(STOAT_SYS_RECVMSG, fd, message, flags, 0));
 }

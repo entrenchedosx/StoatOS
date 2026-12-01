@@ -6,7 +6,7 @@
  * each other, that MAP_PRIVATE does not modify the file, and that truncation
  * while a shared mapping exists is refused rather than freeing a live frame.
  */
-// tiger-stack: 96
+// stoat-stack: 96
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -16,7 +16,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#include <tiger/tiger.h>
+#include <stoat/stoat.h>
 #include "check.h"
 
 #define PAGE 4096UL
@@ -86,7 +86,7 @@ static void truncate_race(void)
 
     char *arguments[] = {(char *)"/bin/c-cachetest.elf", (char *)"racer", NULL};
     char *environment[] = {NULL};
-    pid_t racer = tiger_spawnv("/bin/c-cachetest.elf", arguments, environment, NULL, NULL, 0);
+    pid_t racer = stoat_spawnv("/bin/c-cachetest.elf", arguments, environment, NULL, NULL, 0);
     CHECK(racer > 0);
     static const off_t sizes[] = {PAGE, 2 * PAGE, PAGE / 2 + 1, 2 * PAGE - 3};
     off_t last = 2 * PAGE;
@@ -186,7 +186,7 @@ int main(int argc, char **argv)
 
     char *arguments[] = {(char *)"/bin/c-cachetest.elf", (char *)"child", NULL};
     char *environment[] = {NULL};
-    pid_t child = tiger_spawnv("/bin/c-cachetest.elf", arguments, environment, NULL, NULL, 0);
+    pid_t child = stoat_spawnv("/bin/c-cachetest.elf", arguments, environment, NULL, NULL, 0);
     CHECK(child > 0);
     int status = -1;
     CHECK(waitpid(child, &status, 0) == child);

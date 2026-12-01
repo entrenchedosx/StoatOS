@@ -307,9 +307,9 @@ mod tests {
         assert!(!needs_preflight("GET", &[(String::from("Accept-Language"), String::from("en"))]));
         assert!(needs_preflight("PUT", &[]));
         assert!(needs_preflight("DELETE", &[]));
-        assert!(needs_preflight("GET", &[(String::from("X-Tiger"), String::from("1"))]));
+        assert!(needs_preflight("GET", &[(String::from("X-Stoat"), String::from("1"))]));
         assert!(needs_preflight("POST", &[(String::from("Content-Type"), String::from("application/json"))]));
-        assert_eq!(preflight_header_names(&[(String::from("X-Tiger"), String::from("1"))]), vec![String::from("x-tiger")]);
+        assert_eq!(preflight_header_names(&[(String::from("X-Stoat"), String::from("1"))]), vec![String::from("x-stoat")]);
         assert_eq!(
             preflight_header_names(&[
                 (String::from("X-A"), String::from("1")),
@@ -327,10 +327,10 @@ mod tests {
             &[
                 ("access-control-allow-origin", "http://example.com"),
                 ("access-control-allow-methods", "POST, GET"),
-                ("access-control-allow-headers", "X-Tiger"),
+                ("access-control-allow-headers", "X-Stoat"),
             ],
         );
-        let names = vec![String::from("x-tiger")];
+        let names = vec![String::from("x-stoat")];
         assert!(preflight_allows(&granted, &site(), false, "POST", &names).is_ok());
         assert!(preflight_allows(&granted, &site(), false, "PUT", &names).is_err());
         assert!(preflight_allows(&granted, &site(), false, "POST", &[String::from("x-other")]).is_err());
@@ -358,10 +358,10 @@ mod tests {
 
     #[test]
     fn cross_origin_headers_are_filtered() {
-        let exposed = vec![String::from("x-tiger-secret")];
+        let exposed = vec![String::from("x-stoat-secret")];
         assert!(header_visible("Content-Type", true, &exposed));
-        assert!(header_visible("X-Tiger-Secret", true, &exposed));
-        assert!(header_visible("x-tiger-secret", true, &exposed));
+        assert!(header_visible("X-Stoat-Secret", true, &exposed));
+        assert!(header_visible("x-stoat-secret", true, &exposed));
         assert!(!header_visible("X-Hidden-Secret", true, &exposed));
         assert!(!header_visible("Set-Cookie", false, &exposed));
         assert!(!header_visible("set-cookie", true, &exposed));

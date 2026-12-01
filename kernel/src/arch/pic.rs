@@ -1,6 +1,6 @@
 //! Legacy 8259A Programmable Interrupt Controller pair.
 //!
-//! TigerOS drives the PS/2 devices and the PIT through the PIC. Limine leaves
+//! StoatOS drives the PS/2 devices and the PIT through the PIC. Limine leaves
 //! every IRQ masked; this module remaps the vectors away from the CPU exception
 //! range, unmasks lines on request and acknowledges interrupts.
 

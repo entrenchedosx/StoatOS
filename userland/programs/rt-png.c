@@ -1,8 +1,8 @@
-/* libpng as vendored by the Firefox source tree, running as a TigerOS guest
+/* libpng as vendored by the Firefox source tree, running as a StoatOS guest
  * process: encode a real PNG, decode it back and compare every pixel, then feed
  * libpng truncated and corrupted files and require its own setjmp error path to
  * refuse them without taking the process down. */
-// tiger-stack: 512
+// stoat-stack: 512
 #include <png.h>
 #include <setjmp.h>
 #include <stdio.h>

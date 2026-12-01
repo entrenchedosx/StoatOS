@@ -1,4 +1,4 @@
-// C++ on TigerOS, built against the real upstream libc++ (headers and library
+// C++ on StoatOS, built against the real upstream libc++ (headers and library
 // sources of LLVM 22.1.8): constructors of statics, destructors at exit, function-local
 // statics, virtual dispatch, new/delete, std::string, std::vector, std::unordered_map,
 // std::map, std::sort, std::unique_ptr, std::shared_ptr, std::function, lambdas,
@@ -104,12 +104,12 @@ extern "C" int main() {
     CHECK(std::accumulate(numbers.begin(), numbers.end(), 0L) > 0);
     CHECK(std::binary_search(numbers.begin(), numbers.end(), numbers[500]));
 
-    std::string text = "tiger";
+    std::string text = "stoat";
     text += "os ";
     text.append(std::to_string(2026));
-    CHECK(text == "tigeros 2026" && text.find("os") == 5);
+    CHECK(text == "stoatos 2026" && text.find("os") == 5);
     std::string_view view = text;
-    CHECK(view.substr(0, 5) == "tiger");
+    CHECK(view.substr(0, 5) == "stoat");
 
     std::unordered_map<std::string, int> table;
     for (int i = 0; i < 200; ++i) {

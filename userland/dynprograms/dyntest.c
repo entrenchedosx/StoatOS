@@ -3,7 +3,7 @@
  * Linked against libdemo.so and libdemo2.so (DT_NEEDED, bound before main),
  * and loading libplug.so with dlopen. Each check prints `rt: PASS <name>` or
  * `rt: FAIL <name>`; the host harness requires the PASS lines. */
-// tiger-link: libdemo.so libdemo2.so
+// stoat-link: libdemo.so libdemo2.so
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -83,7 +83,7 @@ int main(void)
     rt_check("dyn-copy-relocation", demo_counter == 101 && demo2_counter_via_lib() == 101);
     demo_counter = 500;
     rt_check("dyn-data-shared", demo2_counter_via_lib() == 500);
-    rt_check("dyn-libc-from-executable", demo_strlen_via_libc("tigeros") == 7);
+    rt_check("dyn-libc-from-executable", demo_strlen_via_libc("stoatos") == 7);
     demo_set_callback(doubler);
     rt_check("dyn-callback-into-executable", demo_call_back(21) == 42);
 

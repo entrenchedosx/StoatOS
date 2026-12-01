@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 
-use tiger_protocol::file_transfer;
+use stoat_protocol::file_transfer;
 
 use crate::sync::SpinLock;
 
@@ -55,7 +55,7 @@ pub fn note_event_read(handle: u64, popped: Option<u32>) {
         DROP_DONE.store(true, Ordering::Release);
         crate::log::info!("dnd", "#{} destination {handle} finished handling the drop", SEQUENCE.load(Ordering::Relaxed));
     }
-    if popped == Some(tiger_protocol::event_kind::DROP) {
+    if popped == Some(stoat_protocol::event_kind::DROP) {
         DROP_TAKEN.store(handle + 1, Ordering::Release);
     }
 }

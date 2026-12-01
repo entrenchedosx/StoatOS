@@ -3,8 +3,8 @@
 #![no_std]
 #![no_main]
 use core::mem::size_of;
-use tiger_rt as rt;
-use tiger_rt::protocol::DirRecord;
+use stoat_rt as rt;
+use stoat_rt::protocol::DirRecord;
 
 rt::entry!(main);
 

@@ -1,4 +1,4 @@
-/* Genuine SpiderMonkey acceptance script, run by /bin/js.elf in TigerOS.
+/* Genuine SpiderMonkey acceptance script, run by /bin/js.elf in StoatOS.
  * Every check prints a line the host harness reads; quit(1) fails the suite. */
 function check(name, condition) {
   if (!condition) {
@@ -9,8 +9,8 @@ function check(name, condition) {
 }
 
 check("arithmetic", 1 + 2 * 3 === 7 && (1 << 10) === 1024);
-check("strings", ("tiger" + "os").toUpperCase() === "TIGEROS" && "abc".slice(1) === "bc");
-check("objects", ({ name: "TigerOS", nested: { value: 42 } }).nested.value === 42);
+check("strings", ("stoat" + "os").toUpperCase() === "STOATOS" && "abc".slice(1) === "bc");
+check("objects", ({ name: "StoatOS", nested: { value: 42 } }).nested.value === 42);
 check("arrays", [1, 2, 3].map(x => x * 2).join(",") === "2,4,6" && [4, 5, 6].reduce((a, b) => a + b, 0) === 15);
 check("functions-closures", (() => {
   function makeAdder(n) { return x => x + n; }
@@ -19,11 +19,11 @@ check("functions-closures", (() => {
 
 let caught = "";
 try {
-  throw new Error("tigeros");
+  throw new Error("stoatos");
 } catch (error) {
   caught = error.message;
 }
-check("exceptions", caught === "tigeros");
+check("exceptions", caught === "stoatos");
 
 if (typeof gc === "function") {
   gc();

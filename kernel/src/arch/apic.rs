@@ -2,7 +2,7 @@
 //!
 //! Limine (base revision 5 and later) enables the local APIC and masks all its
 //! local vector table entries, including LINT0, the pin through which the
-//! legacy 8259 PIC delivers its interrupts ("ExtINT"). TigerOS keeps using the
+//! legacy 8259 PIC delivers its interrupts ("ExtINT"). StoatOS keeps using the
 //! PIC for the PIT and PS/2 devices, so it must unmask LINT0 in ExtINT mode —
 //! the classic *virtual wire* setup — or no legacy interrupt would ever reach
 //! the CPU.

@@ -7,7 +7,7 @@
  * (`cargo xtask firefox-foundation`) reads from the serial line. Measurements
  * the tests print are forwarded so the host can record them verbatim.
  */
-// tiger-stack: 128
+// stoat-stack: 128
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -18,7 +18,7 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <time.h>
-#include <tiger/tiger.h>
+#include <stoat/stoat.h>
 #include <unistd.h>
 
 #define MAX_OUTPUT 65536
@@ -94,9 +94,9 @@ static int run(const char *name, char *const arguments[], Capture *capture)
         argv[argc++] = arguments[i];
     }
     argv[argc] = NULL;
-    struct tiger_fd_map map[1] = {{.child = 1, .parent = out[1]}};
+    struct stoat_fd_map map[1] = {{.child = 1, .parent = out[1]}};
     char *env[] = {NULL};
-    pid_t pid = tiger_spawnv(path, argv, env, "/tmp", map, 1);
+    pid_t pid = stoat_spawnv(path, argv, env, "/tmp", map, 1);
     int saved = errno;
     close(out[1]);
     if (pid < 0) {

@@ -1,10 +1,10 @@
 #ifndef _SYS_UTSNAME_H
 #define _SYS_UTSNAME_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 __BEGIN_DECLS
 
-/* TigerOS has one fixed identity: it is not a multi-host or multi-user system.
+/* StoatOS has one fixed identity: it is not a multi-host or multi-user system.
  * The strings are the kernel's own description, not values probed from
  * hardware. */
 #define _UTSNAME_LENGTH 65

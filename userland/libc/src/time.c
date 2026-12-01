@@ -8,7 +8,7 @@
 
 int clock_gettime(clockid_t clock, struct timespec *result)
 {
-    return (int)__tiger_result(tiger_syscall(TIGER_SYS_CLOCK_GETTIME, clock, (long)result, 0, 0));
+    return (int)__stoat_result(stoat_syscall(STOAT_SYS_CLOCK_GETTIME, clock, (long)result, 0, 0));
 }
 
 int clock_getres(clockid_t clock, struct timespec *result)
@@ -25,7 +25,7 @@ int clock_getres(clockid_t clock, struct timespec *result)
     return 0;
 }
 
-/* TigerOS uses UTC; there is no timezone database yet. */
+/* StoatOS uses UTC; there is no timezone database yet. */
 void tzset(void)
 {
 }
@@ -79,7 +79,7 @@ int nanosleep(const struct timespec *request, struct timespec *remaining)
     long long ms = (long long)request->tv_sec * 1000 + (request->tv_nsec + 999999) / 1000000;
     while (ms > 0) {
         long step = ms > 3600000 ? 3600000 : (long)ms;
-        tiger_syscall(TIGER_SYS_SLEEP_3, step, 0, 0, 0);
+        stoat_syscall(STOAT_SYS_SLEEP_3, step, 0, 0, 0);
         ms -= step;
     }
     if (remaining) {

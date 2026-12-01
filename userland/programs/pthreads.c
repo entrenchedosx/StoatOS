@@ -1,5 +1,5 @@
 /*
- * POSIX threads on TigerOS: creation, joining, detaching and slot recycling,
+ * POSIX threads on StoatOS: creation, joining, detaching and slot recycling,
  * every synchronisation primitive, and the thread safety of the allocator,
  * stdio and the thread-local library state. Threads share one CPU and are
  * preempted by a timer, so the tests give up the CPU in the middle of critical
@@ -8,7 +8,7 @@
  * A failed check ends the process with status 1 and a message on the console,
  * which the runner reports. A watchdog thread ends a hung test with status 3.
  */
-// tiger-stack: 128
+// stoat-stack: 128
 #include "check.h"
 #include <fcntl.h>
 #include <limits.h>
@@ -17,12 +17,12 @@
 #include <semaphore.h>
 #include <stdint.h>
 #include <sys/stat.h>
-#include <tiger/tiger.h>
+#include <stoat/stoat.h>
 #include <time.h>
 #include <unistd.h>
 #include <wchar.h>
 
-#define DIR_PATH "/home/tiger/ctest"
+#define DIR_PATH "/home/stoat/ctest"
 #define WATCHDOG_SECONDS 240
 /* A process has 64 threads in all: main, the watchdog and 62 more. */
 #define FREE_THREADS 62
@@ -915,8 +915,8 @@ static void *malloc_worker(void *argument)
 
 static void test_malloc(void)
 {
-    struct tiger_heap_stats before, after;
-    tiger_heap_stats(&before);
+    struct stoat_heap_stats before, after;
+    stoat_heap_stats(&before);
     pthread_t t[4];
     for (long i = 0; i < 4; i++) {
         CHECK(pthread_create(&t[i], NULL, malloc_worker, (void *)i) == 0);
@@ -924,7 +924,7 @@ static void test_malloc(void)
     for (int i = 0; i < 4; i++) {
         CHECK(pthread_join(t[i], NULL) == 0);
     }
-    tiger_heap_stats(&after);
+    stoat_heap_stats(&after);
     CHECK(after.live_bytes == before.live_bytes); /* every block came back, the heap books balance */
     printf("pthreads: malloc: 4 threads, 10000 allocations with growth and large blocks, no corruption, live bytes %zu = %zu\n",
            before.live_bytes, after.live_bytes);
@@ -1235,8 +1235,8 @@ static void test_stacks(void)
     CHECK(stack_used > 390000 && stack_used < 512 * 1024);
 
     /* A thread on a library-allocated stack can be detached too, and its stack is returned. */
-    struct tiger_heap_stats before, after;
-    tiger_heap_stats(&before);
+    struct stoat_heap_stats before, after;
+    stoat_heap_stats(&before);
     detached_done = 0;
     CHECK(pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED) == 0);
     CHECK(pthread_create(&t, &attr, detached_worker, NULL) == 0);
@@ -1245,7 +1245,7 @@ static void test_stacks(void)
     pthread_t reaper;
     CHECK(pthread_attr_destroy(&attr) == 0 && pthread_create(&reaper, NULL, wait_at_gate, NULL) == 0); /* creating reaps the finished one */
     CHECK(sem_post(&gate) == 0 && pthread_join(reaper, NULL) == 0);
-    tiger_heap_stats(&after);
+    stoat_heap_stats(&after);
     CHECK(after.live_bytes == before.live_bytes);
     printf("pthreads: stacks: %zu bytes used of 64 KiB, %zu of a 512 KiB stack; a detached big-stack thread is reclaimed\n", on_default, stack_used);
 }
@@ -1260,33 +1260,33 @@ static void *nothing(void *argument)
 static void measure(void)
 {
     enum { ROUNDS = 200 };
-    uint64_t start = tiger_monotonic_us();
+    uint64_t start = stoat_monotonic_us();
     for (int i = 0; i < ROUNDS; i++) {
         pthread_t t;
         CHECK(pthread_create(&t, NULL, nothing, NULL) == 0 && pthread_join(t, NULL) == 0);
     }
-    uint64_t create_join = (tiger_monotonic_us() - start) / ROUNDS;
+    uint64_t create_join = (stoat_monotonic_us() - start) / ROUNDS;
 
     pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
     enum { LOCKS = 100000 };
-    start = tiger_monotonic_us();
+    start = stoat_monotonic_us();
     for (int i = 0; i < LOCKS; i++) {
         pthread_mutex_lock(&m);
         pthread_mutex_unlock(&m);
     }
-    uint64_t lock_ns = (tiger_monotonic_us() - start) * 1000 / LOCKS;
+    uint64_t lock_ns = (stoat_monotonic_us() - start) * 1000 / LOCKS;
 
-    start = tiger_monotonic_us();
+    start = stoat_monotonic_us();
     for (int i = 0; i < 20000; i++) {
         void *p = malloc(100);
         free(p);
     }
-    uint64_t malloc_ns = (tiger_monotonic_us() - start) * 1000 / 20000;
+    uint64_t malloc_ns = (stoat_monotonic_us() - start) * 1000 / 20000;
 
     counter = 0;
-    start = tiger_monotonic_us();
+    start = stoat_monotonic_us();
     run_four(increment_locked);
-    uint64_t contended_us = tiger_monotonic_us() - start;
+    uint64_t contended_us = stoat_monotonic_us() - start;
     CHECK(counter == 4 * INCREMENTS);
     printf("pthreads: MEASURE create+join %lu us per thread; uncontended lock+unlock %lu ns; malloc+free %lu ns; 4 threads x %d contended increments %lu us\n",
            (unsigned long)create_join, (unsigned long)lock_ns, (unsigned long)malloc_ns, INCREMENTS, (unsigned long)contended_us);

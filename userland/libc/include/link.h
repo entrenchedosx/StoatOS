@@ -1,5 +1,5 @@
-#ifndef TIGEROS_LINK_H
-#define TIGEROS_LINK_H
+#ifndef STOATOS_LINK_H
+#define STOATOS_LINK_H
 
 #include <elf.h>
 #include <stddef.h>
@@ -17,7 +17,7 @@ struct dl_phdr_info {
     const char *dlpi_name;
     const Elf64_Phdr *dlpi_phdr;
     Elf64_Half dlpi_phnum;
-    /* glibc extensions: object-add/remove generation counters. TigerOS never
+    /* glibc extensions: object-add/remove generation counters. StoatOS never
      * unloads an object that another object depends on, but it does unload
      * dlclose'd top-level objects, so these change. */
     unsigned long long dlpi_adds;

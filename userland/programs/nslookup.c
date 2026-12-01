@@ -1,5 +1,5 @@
-// TigerOS nslookup: an A-record query through the kernel resolver.
-// tiger-stack: 96
+// StoatOS nslookup: an A-record query through the kernel resolver.
+// stoat-stack: 96
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netdb.h>
@@ -16,7 +16,7 @@ int main(int argc, char **argv)
     }
     char address[INET_ADDRSTRLEN];
     inet_ntop(AF_INET, host->h_addr, address, sizeof address);
-    printf("Server:  TigerOS resolver\n");
+    printf("Server:  StoatOS resolver\n");
     printf("Name:    %s\n", host->h_name);
     printf("Address: %s\n", address);
     return 0;

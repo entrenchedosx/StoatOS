@@ -1,7 +1,7 @@
 /* mremap: growing in place, growing into a move, an explicit destination, a
  * shrink, and the refusals. The data checks matter more than the addresses: the
  * kernel promises to move the pages, not to copy the bytes in the library. */
-// tiger-stack: 128
+// stoat-stack: 128
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>

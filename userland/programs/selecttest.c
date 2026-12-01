@@ -13,7 +13,7 @@
  *     ready in the set that watched it, instead of returning a count with an
  *     empty set.
  */
-// tiger-stack: 96
+// stoat-stack: 96
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>

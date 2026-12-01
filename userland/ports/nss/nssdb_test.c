@@ -1,9 +1,9 @@
 /*
- * NSS SQLite certificate database on TigerOS.
+ * NSS SQLite certificate database on StoatOS.
  *
  * NSS_Init creates its real cert9.db/key4.db through softoken's sdb.c and the
  * SQLite amalgamation. The test closes NSS and opens the same database again,
- * proving that the certificate DB is on TigerOS's writable filesystem rather
+ * proving that the certificate DB is on StoatOS's writable filesystem rather
  * than in-process state.
  */
 #include <errno.h>
@@ -31,17 +31,17 @@ static void check(int condition, const char *what)
 
 int main(void)
 {
-    const char *dir = "/home/tiger/nssdb";
-    const char *config = "sql:/home/tiger/nssdb";
-    int home_rc = mkdir("/home/tiger", 0755);
+    const char *dir = "/home/stoat/nssdb";
+    const char *config = "sql:/home/stoat/nssdb";
+    int home_rc = mkdir("/home/stoat", 0755);
     int dir_rc = mkdir(dir, 0700);
-    printf("nssdb: mkdir /home/tiger=%d errno=%d, nssdb=%d errno=%d\n", home_rc, errno, dir_rc, errno);
-    unlink("/home/tiger/nssdb/cert9.db");
-    unlink("/home/tiger/nssdb/key4.db");
-    unlink("/home/tiger/nssdb/pkcs11.txt");
+    printf("nssdb: mkdir /home/stoat=%d errno=%d, nssdb=%d errno=%d\n", home_rc, errno, dir_rc, errno);
+    unlink("/home/stoat/nssdb/cert9.db");
+    unlink("/home/stoat/nssdb/key4.db");
+    unlink("/home/stoat/nssdb/pkcs11.txt");
 
     sqlite3 *probe = NULL;
-    int sql_rc = sqlite3_open("/home/tiger/nssdb/probe.db", &probe);
+    int sql_rc = sqlite3_open("/home/stoat/nssdb/probe.db", &probe);
     printf("nssdb: sqlite open=%d (%s)\n", sql_rc, probe ? sqlite3_errmsg(probe) : "no handle");
     if (sql_rc == SQLITE_OK) {
         char *message = NULL;
@@ -50,7 +50,7 @@ int main(void)
         sqlite3_free(message);
         sqlite3_close(probe);
     }
-    printf("nssdb: probe.db exists=%d\n", access("/home/tiger/nssdb/probe.db", F_OK) == 0);
+    printf("nssdb: probe.db exists=%d\n", access("/home/stoat/nssdb/probe.db", F_OK) == 0);
 
     setenv("NSS_SDB_USE_CACHE", "no", 1);
     PR_Init(PR_USER_THREAD, PR_PRIORITY_NORMAL, 0);
@@ -70,8 +70,8 @@ int main(void)
         check(PK11_IsInternal(slot), "the DB key slot is the internal softoken slot");
         PK11_FreeSlot(slot);
     }
-    check(access("/home/tiger/nssdb/cert9.db", F_OK) == 0, "cert9.db exists on the TigerOS filesystem");
-    check(access("/home/tiger/nssdb/key4.db", F_OK) == 0, "key4.db exists on the TigerOS filesystem");
+    check(access("/home/stoat/nssdb/cert9.db", F_OK) == 0, "cert9.db exists on the StoatOS filesystem");
+    check(access("/home/stoat/nssdb/key4.db", F_OK) == 0, "key4.db exists on the StoatOS filesystem");
     check(NSS_Shutdown() == SECSuccess, "NSS_Shutdown closes the certificate DB");
 
     rv = NSS_Init(config);

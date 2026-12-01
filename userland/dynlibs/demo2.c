@@ -1,5 +1,5 @@
 /* libdemo2.so depends on libdemo.so (DT_NEEDED chain). */
-// tiger-needs: libdemo.so
+// stoat-needs: libdemo.so
 extern int demo_add(int, int);
 extern int demo_counter;
 

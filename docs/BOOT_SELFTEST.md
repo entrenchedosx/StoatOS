@@ -59,7 +59,7 @@ logs and the criterion is tested with their real values.
 
 ## Fix
 
-The criterion lives in `crates/tiger-util/src/selftest.rs` (`preemption_verdict`), shared by the
+The criterion lives in `crates/stoat-util/src/selftest.rs` (`preemption_verdict`), shared by the
 kernel and the test harness, with unit tests built from the counts seen in the logs:
 
 * both workers must be preempted by the timer at least once (they must also exit with status 0, so
@@ -78,7 +78,7 @@ The self-test is not disabled and no timeout was changed.
 * Every harness timeout (`Guest::wait_for` / `wait_after`) now reports the guest's own clock at its
   last log line, quotes that diagnostic if present, and keeps the serial log under `build/failures/`
   (the newest 24 are kept).
-* `cargo xtask bootstress` boots N times (`TIGEROS_BOOTS`, default 10; `--mem`, default 128) and
+* `cargo xtask bootstress` boots N times (`STOATOS_BOOTS`, default 10; `--mem`, default 128) and
   classifies each failure: no kernel line (firmware or bootloader), kernel started but no
   `desktop ready` (kernel initialisation), the kernel's own diagnostic (a self-test input is
   missing), a guest clock far behind the host clock (stalled or starved guest), or a marker

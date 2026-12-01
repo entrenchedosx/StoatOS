@@ -1,6 +1,6 @@
 /* Linked against libmissing.so, which the guest image does not install. The
  * interpreter must report the missing dependency and exit 127. */
-// tiger-link: libmissing.so
+// stoat-link: libmissing.so
 #include <stdio.h>
 
 extern int missing_function(void);

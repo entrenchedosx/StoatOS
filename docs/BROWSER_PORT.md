@@ -1,13 +1,13 @@
 # Native browser port (1.1)
 
-**Outcome of this work: the browser is BLOCKED. No Chromium, Firefox or other browser engine runs on TigerOS, no
+**Outcome of this work: the browser is BLOCKED. No Chromium, Firefox or other browser engine runs on StoatOS, no
 browser is installed, and no web page has been rendered.** Nothing here should be read as a browser. What was built are
 the runtime foundations a browser port needs first, each with a guest test, and an exact account of what stands between
-TigerOS and Chromium. Status words: **WORKING AND GUEST-VERIFIED**, **COMPILES BUT NOT RUNNING**, **PARTIAL**,
+StoatOS and Chromium. Status words: **WORKING AND GUEST-VERIFIED**, **COMPILES BUT NOT RUNNING**, **PARTIAL**,
 **NOT IMPLEMENTED**, **BLOCKED**.
 
 > **Related claims — keep these separate.** This page owns the Chromium/native port and its blockers.
-> [BROWSER.md](BROWSER.md) owns the separate Tiger Browser (own HTML/CSS engine, bounded genuine JavaScript DOM binding, no Gecko).
+> [BROWSER.md](BROWSER.md) owns the separate Stoat Browser (own HTML/CSS engine, bounded genuine JavaScript DOM binding, no Gecko).
 > [FIREFOX_PORT.md](FIREFOX_PORT.md) and [FIREFOX_REQUIREMENTS.md](FIREFOX_REQUIREMENTS.md) own Mozilla NSPR,
 > NSS and SpiderMonkey status; neither is a browser. The canonical claim index is
 > [docs/README.md](README.md#browser-and-mozilla-which-document-answers-what).
@@ -49,7 +49,7 @@ and the existing libm/locale/toolchain/disk blockers. No browser source was down
 
 | Piece | Status | Evidence |
 | --- | --- | --- |
-| **Real upstream libc++** (headers and library sources of LLVM 22.1.8, commit `ca7933e47d3a3451d81e72ac174dcb5aa28b59d1`, the same commit as the installed clang) compiled for TigerOS into `libcxx.a` (323 KB) with 19 upstream source files | WORKING AND GUEST-VERIFIED | `cargo xtask fetch-libcxx` (49 MiB sparse checkout) then `cargo xtask cbuild`; the `cxxrt` guest test |
+| **Real upstream libc++** (headers and library sources of LLVM 22.1.8, commit `ca7933e47d3a3451d81e72ac174dcb5aa28b59d1`, the same commit as the installed clang) compiled for StoatOS into `libcxx.a` (323 KB) with 19 upstream source files | WORKING AND GUEST-VERIFIED | `cargo xtask fetch-libcxx` (49 MiB sparse checkout) then `cargo xtask cbuild`; the `cxxrt` guest test |
 | C++ start-up: constructors of static objects before `main` (`.init_array`, priorities honoured), destructors at exit (`__cxa_atexit`, `.fini_array`), thread-safe function-local statics, pure-virtual traps | WORKING AND GUEST-VERIFIED | `userland/cxx/cxxrt.cpp`, `start.c`, `linker.ld`; guest checks `cxxrt` and `cxxrt-static-destructor-at-exit` |
 | A C++20 program using `std::vector`, `std::string`, `std::unordered_map`, `std::map`, `std::sort`, `std::unique_ptr`, `std::shared_ptr`, `std::function`, lambdas, `std::optional`, `std::variant`, `std::atomic`, `std::mutex`, virtual dispatch, `new`/`delete`, 5,000 allocations of varying size | WORKING AND GUEST-VERIFIED | `userland/programs/cxxrt.cpp` prints `cxxrt PASS ...` in the guest; 54 KB ELF |
 | `mmap`/`munmap`/`mprotect` (anonymous private memory) with real semantics: `PROT_NONE` guard pages, read-only pages, W^X enforcement, partial `munmap` that splits a mapping, executing code written into a mapped page | WORKING AND GUEST-VERIFIED | ABI 1.4 calls 90 and 91 ([ABI.md](ABI.md#abi-14-memory-mapping)); guest test `mmaptest`; four fault cases (`guard`, `readonly`, `nx`, `unmapped`) end the program with a contained page fault while the kernel keeps running |
@@ -70,7 +70,7 @@ as a claim about the current tree without checking those updates.
 
 "Verified" means I read the code or ran a guest test; "No" means only the symbol or an assumption exists.
 
-| Subsystem | What Chromium needs | TigerOS today | Missing work | Verified |
+| Subsystem | What Chromium needs | StoatOS today | Missing work | Verified |
 | --- | --- | --- | --- | --- |
 | Address space | tens of GB of virtual reservations (PartitionAlloc, V8 pointer-compression cage), demand paging, large `mmap` | 128 TiB canonical lower half, 96 TiB VMA arena, demand paging, 16 GiB single reservation, 256 VMAs per process; a touched page costs one frame, an untouched one costs nothing (`vmtest`) | still no per-process address-space accounting limit or overcommit policy; a deliberate large `mmap` is refused at 16 GiB per call | Yes (guest tests) |
 | `mmap` family | file-backed, shared, fixed, `madvise`, `mremap` | anonymous private/shared, `MAP_FIXED`, private snapshots and coherent shared regular-file mappings up to 64 MiB; `msync`/`fsync`; mapped paths are `EBUSY` for truncate/rename/unlink | `madvise`, `mremap`, more than 64 MiB from one file, inode lifetime across rename/unlink | Yes (guest tests) |
@@ -83,12 +83,12 @@ as a claim about the current tree without checking those updates.
 | C/C++ runtime | libc++/libc++abi, libunwind (or no exceptions), `<atomic>`, TLS | libc++ subset **works** (section 2); no exceptions, no RTTI, no locales, no iostream | decide Chromium's needs against the build it ships (it is built without exceptions and RTTI, with its own libc++ checkout) | Yes (guest test) |
 | libm / wide characters / locale | ICU, `sin`/`cos`/`pow`/`exp`, wide strings | none (4 functions in `libm`) | a real libm, `wchar` functions | Yes |
 | Networking | TCP, UDP, DNS, non-blocking sockets, `poll` | TCP/UDP/ICMP, DHCP, DNS, BSD sockets, `poll` (ABI 1.2) | verified only with plain HTTP to QEMU's user network | Yes |
-| **TLS and certificates** | BoringSSL (shipped in the tree), a root-store, trusted time, secure randomness | **no Chromium-compatible TLS integration**: BoringSSL is not linked and no Chromium root store exists. `GETRANDOM` (ABI 1.12) and RTC time now exist, and Tiger Browser has separate rustls HTTPS, but neither supplies Chromium's certificate/TLS stack | integrate BoringSSL, a CA bundle and certificate validation; define trusted time (NTP or documented RTC trust) | Yes (for the separate Tiger Browser stack, not Chromium) |
+| **TLS and certificates** | BoringSSL (shipped in the tree), a root-store, trusted time, secure randomness | **no Chromium-compatible TLS integration**: BoringSSL is not linked and no Chromium root store exists. `GETRANDOM` (ABI 1.12) and RTC time now exist, and Stoat Browser has separate rustls HTTPS, but neither supplies Chromium's certificate/TLS stack | integrate BoringSSL, a CA bundle and certificate validation; define trusted time (NTP or documented RTC trust) | Yes (for the separate Stoat Browser stack, not Chromium) |
 | Graphics | a native Ozone/Views platform, shared-memory surfaces | window surfaces up to 1920x1080 with shared back/front buffers, damage, focus, input events, clipboard | an Ozone platform implementation, resize, IME-less text input, cursors, popups | Yes |
 | Input | key events, text input, mouse, wheel, cursors | PS/2 keyboard and mouse (absolute pointer under QEMU), delivered as events | text composition; touch is out of scope | Yes |
 | Filesystem | profile, cache, `fsync`, `rename`, large files, `/proc` and `/dev/shm` probes | persistent COW home (`/home`), 128 MiB test disk, 64 MiB coherent shared file cache, `fsync` per regular file; no `/proc`, `/dev` or `/dev/shm` path | inode identity across rename/unlink, larger volumes, crash consistency | Yes |
-| Sandbox | seccomp-bpf, namespaces, `setuid` | per-process address spaces, capability bits, W^X; no users, no seccomp | a policy layer (TigerOS capabilities could play the role) | Yes |
-| Build system | GN and Ninja with a target OS for TigerOS, a sysroot, Linux/Windows host | none for this target; `cbuild` builds C and C++ of this repository only | add `target_os` for TigerOS to Chromium's GN toolchain (large: Fuchsia and Cast are the precedents), a sysroot, host tools | Yes |
+| Sandbox | seccomp-bpf, namespaces, `setuid` | per-process address spaces, capability bits, W^X; no users, no seccomp | a policy layer (StoatOS capabilities could play the role) | Yes |
+| Build system | GN and Ninja with a target OS for StoatOS, a sysroot, Linux/Windows host | none for this target; `cbuild` builds C and C++ of this repository only | add `target_os` for StoatOS to Chromium's GN toolchain (large: Fuchsia and Cast are the precedents), a sysroot, host tools | Yes |
 | Disk and RAM to build | at least 100 GB disk, 16+ GB RAM | 47-61 GB free, one drive | more disk | Yes |
 
 ## 4. Blockers, in dependency order
@@ -98,7 +98,7 @@ as a claim about the current tree without checking those updates.
    demand paging), and shared writable file mappings now work, but a cached file/mapping is capped at 64 MiB and there is
    no `madvise`/`mremap`, inode-stable mapping or overcommit policy. Large parts of Chromium's allocator still need those
    semantics.
-3. **A GN/Ninja target for TigerOS** and a cross sysroot, plus building Chromium's own tools on a supported host.
+3. **A GN/Ninja target for StoatOS** and a cross sysroot, plus building Chromium's own tools on a supported host.
 4. **IPC and shared memory** between browser, renderer and GPU/network processes: shared memory, AF_UNIX sockets and
    `socketpair`, `sendmsg`/`recvmsg` and `SCM_RIGHTS` descriptor passing exist, so Mojo's bootstrap channel can be
    expressed; what remains is process-shared synchronization (mutex/condvar in shared memory).
@@ -106,10 +106,10 @@ as a claim about the current tree without checking those updates.
    `SIGPIPE`; alternate stacks, signal queues, job-control stop/continue and `EINTR` on every blocking descriptor still need work.
 6. **TLS with certificate validation, secure randomness and trusted time.** Until
    these exist for Chromium, its HTTPS cannot be claimed; the Terminal's `httpget`
-   speaks plain HTTP only. Tiger Browser's separate userspace rustls HTTPS is not
+   speaks plain HTTP only. Stoat Browser's separate userspace rustls HTTPS is not
    Chromium's TLS stack and does not satisfy this requirement.
 7. **libm, wide characters and locale support** (Chromium ships ICU, but its builds assume these C library pieces).
-8. **An Ozone platform** that presents into TigerGlass windows.
+8. **An Ozone platform** that presents into StoatGlass windows.
 
 ## 5. Continuation plan (each step is independently useful and testable)
 
@@ -122,9 +122,9 @@ as a claim about the current tree without checking those updates.
    Chromium; a smaller library such as mbedTLS or BearSSL can prove the path first) and a CA bundle; test against a local HTTPS
    server and prove invalid certificates are rejected.
 5. Write a libm (or port musl's) and the wide-character functions.
-6. Bring up a standalone Chromium component first (`base`, then `net`, then `skia`) built with a TigerOS GN toolchain; run its unit
+6. Bring up a standalone Chromium component first (`base`, then `net`, then `skia`) built with a StoatOS GN toolchain; run its unit
    tests in the guest, as `cxxrt` and `mmaptest` do for the runtime.
-7. Only then the content layer, V8 (jitless first: no executable mappings needed), and an Ozone platform for TigerGlass windows.
+7. Only then the content layer, V8 (jitless first: no executable mappings needed), and an Ozone platform for StoatGlass windows.
 
 ## 6. Storage
 
@@ -136,7 +136,7 @@ as a claim about the current tree without checking those updates.
 | Free space at the 1.1 checkpoint (10 November 2026) | 27 GiB; `build/` 8.8 GiB, `target/` 3.5 GiB, validation artifacts 5.68 GiB |
 
 The checkout lives under `build/ext/` (git-ignored, the same place as the other pinned third-party sources); `cargo xtask prune`
-is unchanged and `TigerMC/` was not touched.
+is unchanged and `horizon-source/` was not touched.
 
 
 **2.0 note (10 November 2026).** The brief now targets Firefox. Assessment, measurements and the blocker are in [FIREFOX_PORT.md](FIREFOX_PORT.md): 22.5 GiB free disk and no Rust std target stop it before any source is fetched.

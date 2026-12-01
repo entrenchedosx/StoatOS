@@ -140,7 +140,7 @@ pub fn run(opts: &Options) -> Result<()> {
         None,
         &apps,
         &["c-debugtest".to_string()],
-        Some("tigeros-debugflow.img"),
+        Some("stoatos-debugflow.img"),
     )?;
 
     let evidence = evidence_dir();
@@ -150,7 +150,7 @@ pub fn run(opts: &Options) -> Result<()> {
     crate::image::ensure_data_image_mib(&data, 128)?;
     let serial = evidence.join("serial.log");
 
-    println!("boot: trace, breakpoint, step, fault and ordinary execution inside TigerOS ({} MiB)...", opts.memory_mib);
+    println!("boot: trace, breakpoint, step, fault and ordinary execution inside StoatOS ({} MiB)...", opts.memory_mib);
     let mut child = boot(&image, &data, &serial, opts)?;
     let mut qmp = qemu::Qmp::from_child(&mut child)?;
     let completed = wait_for(&mut child, &serial, "debugflow: DONE", Duration::from_secs(900));
@@ -183,7 +183,7 @@ pub fn run(opts: &Options) -> Result<()> {
     report.check("no kernel exception or panic", !log.contains("KERNEL EXCEPTION") && !log.contains("KERNEL PANIC"), "");
     let failures = report.failures();
     let verdict = format!(
-        "TigerOS native tracing run: {}\nchecks={} failures={}\nmemory={} MiB (large-payload development fixture; not the 128 MiB product boot)\nserial={}\n",
+        "StoatOS native tracing run: {}\nchecks={} failures={}\nmemory={} MiB (large-payload development fixture; not the 128 MiB product boot)\nserial={}\n",
         if failures == 0 { "PASS" } else { "FAIL" },
         report.rows.len(),
         failures,

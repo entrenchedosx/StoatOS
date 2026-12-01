@@ -1,6 +1,6 @@
-# TigerOS LLVM/Clang toolchain
+# StoatOS LLVM/Clang toolchain
 
-TigerOS uses a patched LLVM/Clang so `x86_64-unknown-tigeros` is a real target,
+StoatOS uses a patched LLVM/Clang so `x86_64-unknown-stoatos` is a real target,
 not a wrapper around `x86_64-unknown-none-elf` and not a disguised Linux target.
 
 ## Pinned source
@@ -22,31 +22,31 @@ uses an existing `ld.lld` on the host.
 Apply the target patch after checking out the pinned commit:
 
     git -C build/ext/llvm-runtimes apply \
-      ../../toolchain/llvm/0001-tigeros-target.patch
+      ../../toolchain/llvm/0001-stoatos-target.patch
 
 ## Target implementation
 
-`0001-tigeros-target.patch` changes:
+`0001-stoatos-target.patch` changes:
 
-- `llvm/include/llvm/TargetParser/Triple.h`: adds `Triple::TigerOS`, updates
-  `LastOSType`, and adds `isOSTigerOS()`.
-- `llvm/lib/TargetParser/Triple.cpp`: parses/normalizes `tigeros` and reports the
+- `llvm/include/llvm/TargetParser/Triple.h`: adds `Triple::StoatOS`, updates
+  `LastOSType`, and adds `isOSStoatOS()`.
+- `llvm/lib/TargetParser/Triple.cpp`: parses/normalizes `stoatos` and reports the
   OS name. The existing x86-64 default-format rule selects ELF.
-- `clang/lib/Basic/Targets/OSTargets.h`: adds `TigerOSTargetInfo`, defining
-  `__TigerOS__=1`, `__unix__`, `_REENTRANT` for POSIX threads and `__FLOAT128__`
+- `clang/lib/Basic/Targets/OSTargets.h`: adds `StoatOSTargetInfo`, defining
+  `__StoatOS__=1`, `__unix__`, `_REENTRANT` for POSIX threads and `__FLOAT128__`
   where x86-64 supports it. It deliberately does not define `__linux__` or
   `__FreeBSD__`.
-- `clang/lib/Basic/Targets.cpp`: selects `TigerOSTargetInfo<X86_64TargetInfo>`.
-- `clang/lib/Driver/Driver.cpp`: selects the `TigerOS` toolchain.
-- `clang/lib/Driver/ToolChains/Gnu.h` / `Gnu.cpp`: defines `TigerOS :
+- `clang/lib/Basic/Targets.cpp`: selects `StoatOSTargetInfo<X86_64TargetInfo>`.
+- `clang/lib/Driver/Driver.cpp`: selects the `StoatOS` toolchain.
+- `clang/lib/Driver/ToolChains/Gnu.h` / `Gnu.cpp`: defines `StoatOS :
   Generic_ELF` with its own anchor and `buildLinker()` using the GNU tools'
   `Linker` directly, because there is no host gcc driver to delegate to. This
-  keeps host Linux driver behaviour out of a TigerOS link while preserving the
+  keeps host Linux driver behaviour out of a StoatOS link while preserving the
   ELF sysroot and `ld.lld` path.
 
 The target keeps the System V x86-64 ABI, ELF object format, DWARF exception
 metadata, TLS, PIE-capable code generation and the normal C++ RTTI/exception
-lowering. The TigerOS runtime libraries are supplied through the project's
+lowering. The StoatOS runtime libraries are supplied through the project's
 `libc.a`, `libcxx.a`, `crt0.o` and linker flags; no host `libc` is linked by the
 project build.
 
@@ -71,7 +71,7 @@ outside tracked source and must not be added to the base initramfs.
 
     cargo xtask firefox-target
 
-Checks the triple, `__TigerOS__` and absence of host-OS macros, C ELF output,
+Checks the triple, `__StoatOS__` and absence of host-OS macros, C ELF output,
 C++ exception/RTTI compilation, `.eh_frame`/`.gcc_except_table`, the native Rust
 spec, and Mozilla's `config.sub`/mozbuild target tables. A green run is
 `CONFIGURED`/host-verified only; `cargo xtask firefox-runtime` remains the guest

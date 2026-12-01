@@ -8,7 +8,7 @@
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
-use tiger_util::fixedstr::FixedString;
+use stoat_util::fixedstr::FixedString;
 use x86_64::registers::control::{Cr0, Cr2, Cr3, Cr4};
 
 use crate::arch::idt::TrapFrame;

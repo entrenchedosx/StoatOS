@@ -3,7 +3,7 @@
 // function-local statics, and the traps for calls through a missing virtual. Everything
 // else (operator new, std::string, std::vector, ...) comes from upstream libc++.
 //
-// There is NO unwinding: TigerOS programs for this runtime are built with
+// There is NO unwinding: StoatOS programs for this runtime are built with
 // -fno-exceptions, so `throw` does not exist and a failed allocation aborts.
 #include <stddef.h>
 #include <stdint.h>

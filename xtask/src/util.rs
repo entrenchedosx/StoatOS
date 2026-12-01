@@ -132,13 +132,13 @@ pub fn free_disk_bytes(path: &Path) -> Option<u64> {
     text.parse().ok()
 }
 
-/// Least free space a QEMU validation run may start with (GiB); `TIGEROS_MIN_FREE_GIB` overrides it.
+/// Least free space a QEMU validation run may start with (GiB); `STOATOS_MIN_FREE_GIB` overrides it.
 const MIN_FREE_GIB: f64 = 1.5;
 
 /// Refuses to start a guest run on a nearly full disk, where it would fail half way with a
 /// confusing "not enough space" error and could damage the evidence it was producing.
 pub fn require_free_space() -> Result<()> {
-    let need_gib = std::env::var("TIGEROS_MIN_FREE_GIB").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(MIN_FREE_GIB);
+    let need_gib = std::env::var("STOATOS_MIN_FREE_GIB").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(MIN_FREE_GIB);
     let Some(free) = free_disk_bytes(&build_dir()) else { return Ok(()) };
     let free_gib = free as f64 / (1024.0 * 1024.0 * 1024.0);
     if free_gib < need_gib {

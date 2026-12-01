@@ -230,8 +230,8 @@ impl Guest {
             if log.contains(needle) {
                 return Ok(());
             }
-            if needle.starts_with("tigermc ") && log.contains("tigermc FAILED") {
-                return err(format!("native TigerMC reported failure before {needle:?}"));
+            if needle.starts_with("stoatmc ") && log.contains("stoatmc FAILED") {
+                return err(format!("native StoatMC reported failure before {needle:?}"));
             }
             if let Some(status) = self.child.try_wait()? {
                 return err(format!(
@@ -260,8 +260,8 @@ impl Guest {
         loop {
             let log = self.log();
             let tail = tail_from(&log, from);
-            if needle.starts_with("tigermc ") && tail.contains("tigermc FAILED") {
-                return err(format!("native TigerMC reported failure before {needle:?}"));
+            if needle.starts_with("stoatmc ") && tail.contains("stoatmc FAILED") {
+                return err(format!("native StoatMC reported failure before {needle:?}"));
             }
             if let Some(position) = tail.find(needle) {
                 // The serial file is read while the guest is still writing it, so
@@ -354,8 +354,8 @@ pub fn run(opts: &Options) -> Result<()> {
                 opts.resolution,
                 &[],
                 &[],
-                Some("tigeros-browser.img"),
-                &[("/etc/ssl/certs/tiger-test-ca.der".to_string(), ca)],
+                Some("stoatos-browser.img"),
+                &[("/etc/ssl/certs/stoat-test-ca.der".to_string(), ca)],
             )?
         }
         None if opts.interactions => {
@@ -458,7 +458,7 @@ pub fn run(opts: &Options) -> Result<()> {
         qmp_stdio: true,
         absolute_pointer: opts.absolute_pointer,
     };
-    println!("booting TigerOS in QEMU (headless{})...", if opts.absolute_pointer { ", absolute pointer" } else { "" });
+    println!("booting StoatOS in QEMU (headless{})...", if opts.absolute_pointer { ", absolute pointer" } else { "" });
     let child = qemu::command(&config)?.spawn().map_err(|e| format!("cannot start QEMU: {e}"))?;
     let mut guest = Guest { child, serial, absolute_pointer: opts.absolute_pointer };
     let mut report = Report { rows: Vec::new() };
@@ -514,7 +514,7 @@ pub fn run(opts: &Options) -> Result<()> {
             qmp_stdio: true,
             absolute_pointer: opts.absolute_pointer,
         };
-        println!("booting a second TigerOS VM with the same writable disk...");
+        println!("booting a second StoatOS VM with the same writable disk...");
         let child = qemu::command(&config)?.spawn()?;
         second_boot_run = true;
         let mut guest = Guest { child, serial, absolute_pointer: opts.absolute_pointer };
@@ -539,7 +539,7 @@ pub fn run(opts: &Options) -> Result<()> {
     println!("\n{} checks, {} failed", report.rows.len(), report.failures());
     println!("screenshots: {}", shots.display());
     let mut evidence = format!(
-        "TigerOS QEMU integration: {} checks, {} failed\nprofile={} tcg={} memory={} MiB fault={:?} reboot={}\n        userspace_graphics={} interactions={} resolution={:?} data_size={} MiB second_boot={}\nboot_image_sha256={}\n",
+        "StoatOS QEMU integration: {} checks, {} failed\nprofile={} tcg={} memory={} MiB fault={:?} reboot={}\n        userspace_graphics={} interactions={} resolution={:?} data_size={} MiB second_boot={}\nboot_image_sha256={}\n",
         report.rows.len(),
         report.failures(),
         if opts.release { "release" } else { "debug" },
@@ -642,7 +642,7 @@ pub(crate) fn run_native_demo(image: PathBuf, app: &str, tcg: bool, memory_mib: 
         Err(_) => "FAIL",
     };
     let evidence_text = format!(
-        "TigerOS external app: {result}\napp={app}\nmemory={memory_mib} MiB\nserial={}\nscreenshot={}\n",
+        "StoatOS external app: {result}\napp={app}\nmemory={memory_mib} MiB\nserial={}\nscreenshot={}\n",
         serial.display(),
         screenshot.display()
     );
@@ -662,7 +662,7 @@ pub(crate) fn run_native_demo(image: PathBuf, app: &str, tcg: bool, memory_mib: 
 /// persistent viewer state across process exit and a complete second VM boot.
 pub(crate) fn run_native_game(image: PathBuf, tcg: bool, memory_mib: u32, data_mib: u32) -> Result<()> {
     let _lock = util::ValidationLock::acquire()?;
-    let label = format!("tigermc-{}-{memory_mib}m", if tcg { "tcg" } else { "auto" });
+    let label = format!("stoatmc-{}-{memory_mib}m", if tcg { "tcg" } else { "auto" });
     let base = util::build_dir().join("validation");
     let mut evidence = base.join(&label);
     let mut attempt = 1;
@@ -689,7 +689,7 @@ pub(crate) fn run_native_game(image: PathBuf, tcg: bool, memory_mib: u32, data_m
             qmp_stdio: true,
             absolute_pointer: true,
         };
-        println!("booting TigerMC validation VM {}...", boot + 1);
+        println!("booting StoatMC validation VM {}...", boot + 1);
         let child = qemu::command(&config)?.spawn()?;
         let mut guest = Guest { child, serial, absolute_pointer: true };
         if let Err(error) = validate_game_boot(&mut guest, &shots, &mut report, boot != 0) {
@@ -706,7 +706,7 @@ pub(crate) fn run_native_game(image: PathBuf, tcg: bool, memory_mib: u32, data_m
         }
     }
     let mut result = format!(
-        "TigerOS TigerMC: {} checks, {} failed\nmemory={memory_mib} MiB\nboot_image_sha256={boot_hash}\n",
+        "StoatOS StoatMC: {} checks, {} failed\nmemory={memory_mib} MiB\nboot_image_sha256={boot_hash}\n",
         report.rows.len(),
         report.failures()
     );
@@ -714,44 +714,44 @@ pub(crate) fn run_native_game(image: PathBuf, tcg: bool, memory_mib: u32, data_m
         result.push_str(&format!("[{}] {name} {detail}\n", if *ok { "PASS" } else { "FAIL" }));
     }
     std::fs::write(evidence.join("results.txt"), result)?;
-    println!("TigerMC evidence: {}", evidence.display());
+    println!("StoatMC evidence: {}", evidence.display());
     crate::prune::compact_after_test();
     if report.failures() != 0 {
-        return err("TigerMC native validation failed");
+        return err("StoatMC native validation failed");
     }
     Ok(())
 }
 
 fn validate_game_boot(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -> Result<()> {
     use crate::scenario::{Driver, find_window, parse_layout};
-    guest.wait_for("tigermc WINDOW", Duration::from_secs(180))?;
+    guest.wait_for("stoatmc WINDOW", Duration::from_secs(180))?;
     guest.wait_for("desktop ready", Duration::from_secs(120))?;
     if reboot {
-        guest.wait_for("tigermc RELOAD", Duration::from_secs(30))?;
+        guest.wait_for("stoatmc RELOAD", Duration::from_secs(30))?;
     }
     let layout = parse_layout(&guest.log())?;
     let qmp = qemu::Qmp::from_child(&mut guest.child)?;
     let mut d = Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
-    d.report.check(if reboot { "native state reloaded after VM reboot" } else { "external TigerMC ELF painted a shared window" }, true, "");
-    let pid = native_pid(&d.guest.log(), "tigermc").ok_or("no native TigerMC process recorded")?;
-    let window = find_window(&d.guest.log(), "TigerMC").ok_or("no TigerMC window recorded")?;
+    d.report.check(if reboot { "native state reloaded after VM reboot" } else { "external StoatMC ELF painted a shared window" }, true, "");
+    let pid = native_pid(&d.guest.log(), "stoatmc").ok_or("no native StoatMC process recorded")?;
+    let window = find_window(&d.guest.log(), "StoatMC").ok_or("no StoatMC window recorded")?;
     let (x, y, w, h) = d.frame(window)?;
     let centre = (x + w / 2, y + (h + d.layout.title_h) / 2);
     d.click_at(centre)?;
-    let before = d.shot(if reboot { "tigermc-reboot-before-input" } else { "tigermc-before-input" })?;
+    let before = d.shot(if reboot { "stoatmc-reboot-before-input" } else { "stoatmc-before-input" })?;
     let mark = d.mark();
     d.qmp.send_key(&["w"], 3000)?;
-    d.guest.wait_after(mark, "tigermc INPUT key W down", Duration::from_secs(30))?;
-    d.guest.wait_after(mark, "tigermc INPUT key W up", Duration::from_secs(30))?;
-    d.guest.wait_after(mark, "tigermc INPUT-FRAME", Duration::from_secs(30))?;
-    d.guest.wait_for("tigermc INPUT pointer", Duration::from_secs(30))?;
-    let shot = d.shot(if reboot { "tigermc-reboot" } else { "tigermc-world" })?;
+    d.guest.wait_after(mark, "stoatmc INPUT key W down", Duration::from_secs(30))?;
+    d.guest.wait_after(mark, "stoatmc INPUT key W up", Duration::from_secs(30))?;
+    d.guest.wait_after(mark, "stoatmc INPUT-FRAME", Duration::from_secs(30))?;
+    d.guest.wait_for("stoatmc INPUT pointer", Duration::from_secs(30))?;
+    let shot = d.shot(if reboot { "stoatmc-reboot" } else { "stoatmc-world" })?;
     d.report.check("native keyboard and pointer input", true, "QMP hardware events acknowledged by game");
     let changed = before.diff_pixels(&shot);
     d.report.check("world view responds to camera input", changed > 500, format!("{changed} changed pixels"));
     d.report.check("rendered frame has varied pixels", shot.distinct_colors() > 200, format!("{} sampled colors", shot.distinct_colors()));
     d.qmp.send_key(&["esc"], 40)?;
-    d.guest.wait_for("tigermc PASS", Duration::from_secs(90))?;
+    d.guest.wait_for("stoatmc PASS", Duration::from_secs(90))?;
     wait_native_exit(d.guest, pid)?;
     d.report.check("native game saved and exited; address space reaped", true, format!("pid={pid}"));
     if !reboot {
@@ -759,17 +759,17 @@ fn validate_game_boot(guest: &mut Guest, shots: &Path, report: &mut Report, rebo
         // desktop launch path a user takes rather than a direct spawn syscall.
         let mark = d.mark();
         d.qmp.send_key(&["meta_l"], 30)?;
-        d.qmp.type_text("tigermc")?;
-        d.guest.wait_after(mark, "launcher search \"tigermc\" matches=1", Duration::from_secs(30))?;
-        d.shot("tigermc-launcher")?;
+        d.qmp.type_text("stoatmc")?;
+        d.guest.wait_after(mark, "launcher search \"stoatmc\" matches=1", Duration::from_secs(30))?;
+        d.shot("stoatmc-launcher")?;
         d.click_at(d.layout.launcher_row0)?;
-        d.guest.wait_after(mark, "tigermc WINDOW", Duration::from_secs(120))?;
-        d.guest.wait_after(mark, "tigermc RELOAD", Duration::from_secs(30))?;
-        let pid = native_pid(&d.guest.log(), "tigermc").ok_or("launcher did not spawn TigerMC")?;
-        d.report.check("launcher click ran TigerMC and restored its saved state", true, format!("pid={pid}"));
-        d.shot("tigermc-relaunched")?;
+        d.guest.wait_after(mark, "stoatmc WINDOW", Duration::from_secs(120))?;
+        d.guest.wait_after(mark, "stoatmc RELOAD", Duration::from_secs(30))?;
+        let pid = native_pid(&d.guest.log(), "stoatmc").ok_or("launcher did not spawn StoatMC")?;
+        d.report.check("launcher click ran StoatMC and restored its saved state", true, format!("pid={pid}"));
+        d.shot("stoatmc-relaunched")?;
         d.qmp.send_key(&["esc"], 40)?;
-        d.guest.wait_after(mark, "tigermc PASS", Duration::from_secs(90))?;
+        d.guest.wait_after(mark, "stoatmc PASS", Duration::from_secs(90))?;
         wait_native_exit(d.guest, pid)?;
     }
     let log = d.guest.log();
@@ -789,8 +789,8 @@ fn native_pid(log: &str, name: &str) -> Option<u64> {
 }
 
 fn wait_native_exit(guest: &mut Guest, pid: u64) -> Result<()> {
-    guest.wait_for(&format!("process: exit pid={pid} tigermc status=0"), Duration::from_secs(30))?;
-    guest.wait_for(&format!("process: reaped pid={pid} tigermc freed_frames="), Duration::from_secs(30))?;
+    guest.wait_for(&format!("process: exit pid={pid} stoatmc status=0"), Duration::from_secs(30))?;
+    guest.wait_for(&format!("process: reaped pid={pid} stoatmc freed_frames="), Duration::from_secs(30))?;
     Ok(())
 }
 

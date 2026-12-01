@@ -1,10 +1,10 @@
-/* TinyCC configuration for the TigerOS target.
+/* TinyCC configuration for the StoatOS target.
  *
  * This file replaces the config.h that TinyCC's `configure` would generate.
- * It is not an upstream file. Paths are absolute VFS paths inside TigerOS.
+ * It is not an upstream file. Paths are absolute VFS paths inside StoatOS.
  */
-#ifndef TCC_TIGEROS_CONFIG_H
-#define TCC_TIGEROS_CONFIG_H
+#ifndef TCC_STOATOS_CONFIG_H
+#define TCC_STOATOS_CONFIG_H
 
 #define CONFIG_TCCDIR "/usr/lib/tcc"
 #define CONFIG_TCC_CRTPREFIX "/usr/lib"

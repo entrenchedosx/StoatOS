@@ -1,9 +1,9 @@
 // Intentionally hostile operations, each compiled as a distinct ELF. Inline
 // assembly expresses forbidden accesses without constructing invalid Rust
 // references, so an observed fault tests hardware isolation rather than UB.
-tiger_rt::entry!(main);
+stoat_rt::entry!(main);
 fn main() -> ! {
-    tiger_rt::print("isolation probe started\n");
+    stoat_rt::print("isolation probe started\n");
     match MODE {
         0 => {
             // SAFETY: intentional user null-page fault; parent expects PF14.
@@ -15,7 +15,7 @@ fn main() -> ! {
             unsafe { core::arch::asm!("mov byte ptr [rax], 0", in("rax") 0x0040_0000u64); }
         }
         2 => {
-            let mut pages = tiger_rt::Pages::allocate(1).unwrap_or_else(|_| tiger_rt::exit(98));
+            let mut pages = stoat_rt::Pages::allocate(1).unwrap_or_else(|_| stoat_rt::exit(98));
             pages.as_mut_slice()[0] = 0xc3; // RET, if execution were permitted.
             let address = pages.as_slice().as_ptr() as usize;
             // SAFETY: intentional execution from a private RW+NX page; if
@@ -32,8 +32,8 @@ fn main() -> ! {
             // must terminate this process without changing kernel IF.
             unsafe { core::arch::asm!("cli"); }
         }
-        _ => tiger_rt::exit(97),
+        _ => stoat_rt::exit(97),
     }
-    tiger_rt::print("isolation probe FAILED: operation unexpectedly returned\n");
-    tiger_rt::exit(99)
+    stoat_rt::print("isolation probe FAILED: operation unexpectedly returned\n");
+    stoat_rt::exit(99)
 }

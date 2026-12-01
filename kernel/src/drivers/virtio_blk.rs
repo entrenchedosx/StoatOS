@@ -21,8 +21,8 @@ use alloc::string::String;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 
-use tiger_vfs::snapshot::{BlockDevice, SECTOR_SIZE};
-use tiger_vfs::{Result, VfsError};
+use stoat_vfs::snapshot::{BlockDevice, SECTOR_SIZE};
+use stoat_vfs::{Result, VfsError};
 use x86_64::instructions::port::Port;
 
 use crate::arch::interrupts::register_irq_named;
@@ -1404,16 +1404,16 @@ pub fn discover_data() -> Option<VirtioBlk> {
                             crate::pci::bar(address, 0)
                         );
                         match identifier(&mut queue) {
-                            Ok(id) if id.starts_with(b"TIGERDATA") && id[9..].iter().all(|&b| b == 0 || b == b' ') => {
+                            Ok(id) if matches!(&id[..9], b"STOATDATA" | b"TIGERDATA") && id[9..].iter().all(|&b| b == 0 || b == b' ') => {
                                 let sectors = queue.sectors;
                                 crate::log::info!(
                                     "virtio-blk",
-                                    "TIGERDATA at {bus:02x}:{slot:02x}.{function}, {sectors} sectors; flush negotiated, {SLOTS} requests in flight"
+                                    "STOATDATA at {bus:02x}:{slot:02x}.{function}, {sectors} sectors; flush negotiated, {SLOTS} requests in flight"
                                 );
                                 crate::drivers::block::register(crate::drivers::block::DeviceInfo {
-                                    name: String::from("TIGERDATA"),
+                                    name: String::from("STOATDATA"),
                                     controller: String::from("virtio-blk"),
-                                    driver: String::from("tiger-virtio-blk"),
+                                    driver: String::from("stoat-virtio-blk"),
                                     address: address.location(),
                                     sectors,
                                     logical_sector: SECTOR_SIZE as u32,

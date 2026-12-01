@@ -5,7 +5,7 @@
 #![no_std]
 #![no_main]
 
-use tiger_rt::{self as rt, Error, Pages, protocol::CreateSpec};
+use stoat_rt::{self as rt, Error, Pages, protocol::CreateSpec};
 
 rt::entry!(main);
 
@@ -77,7 +77,7 @@ fn processes() {
     let mut started = 0;
     let mut refused = None;
     for slot in &mut children {
-        match rt::spawn("/bin/tiger-status.elf") {
+        match rt::spawn("/bin/stoat-status.elf") {
             Ok(pid) => {
                 *slot = pid;
                 started += 1;

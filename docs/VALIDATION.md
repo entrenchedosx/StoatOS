@@ -19,15 +19,15 @@ evidence trail.
 
 ## Security tool suite (30 November 2026)
 
-`cargo xtask secsuite` builds ten genuine upstream tools against the TigerOS C
-library, signs each as its own `.tapp`, generates the signed repository index and
+`cargo xtask secsuite` builds ten genuine upstream tools against the StoatOS C
+library, signs each as its own `.sapp`, generates the signed repository index and
 runs a two-boot guest scenario. Source pins, licences, adaptations and limits are
 in [SECURITY_SUITE.md](SECURITY_SUITE.md).
 
 | Run | Result |
 | --- | --- |
-| `cargo xtask secsuite --tcg --mem 512` | **62 checks, 0 failed** over two boots. `install help` reported the ten-package catalogue; all ten installed from the signed index; `ssdeep -V` printed 2.13 and hashed the 8 KiB fixture; `foremost` carved the embedded PNG and its audit said `png:= 1`; `pngcheck` accepted a valid PNG and named the `IDAT` CRC error in a corrupted one; `argon2` derived an Argon2i hash from a piped password; `XORSearch` found the XOR-obfuscated marker; `xxhsum` printed the pinned XXH64 `c955cf3287bca7e4`; `jhead -nofinfo` read `Camera make  : TigerOS` from the EXIF fixture; `rhash --brief --skip-ok -c` printed `Everything OK`; `dump-pe` reported `Sec Name: .text` for the crafted PE32+; `cstool x64 4831c0c3` decoded `xor rax, rax`; `pkg verify` passed; after rebooting, all ten were still installed, each of the five new tools ran again, and all ten uninstalled cleanly |
-| `cargo test -p tiger-pkg` | **33 passed, 0 failed** |
+| `cargo xtask secsuite --tcg --mem 512` | **62 checks, 0 failed** over two boots. `install help` reported the ten-package catalogue; all ten installed from the signed index; `ssdeep -V` printed 2.13 and hashed the 8 KiB fixture; `foremost` carved the embedded PNG and its audit said `png:= 1`; `pngcheck` accepted a valid PNG and named the `IDAT` CRC error in a corrupted one; `argon2` derived an Argon2i hash from a piped password; `XORSearch` found the XOR-obfuscated marker; `xxhsum` printed the pinned XXH64 `c955cf3287bca7e4`; `jhead -nofinfo` read `Camera make  : StoatOS` from the EXIF fixture; `rhash --brief --skip-ok -c` printed `Everything OK`; `dump-pe` reported `Sec Name: .text` for the crafted PE32+; `cstool x64 4831c0c3` decoded `xor rax, rax`; `pkg verify` passed; after rebooting, all ten were still installed, each of the five new tools ran again, and all ten uninstalled cleanly |
+| `cargo test -p stoat-pkg` | **33 passed, 0 failed** |
 | `cargo test -p xtask --bin xtask` | **45 passed, 0 failed** |
 | `cargo xtask image` | initramfs **2822 KiB** of the **2856 KiB** budget; the packages are staged only in the validation image, so the product image is unchanged |
 
@@ -45,15 +45,15 @@ assumed single space.
 
 ## Package catalogue in the Terminal (30 November 2026)
 
-`tiger-pkg::repository` reads a signed, versioned repository index; the Terminal
-resolves packages by name against that index and the `.tapp` files staged in the
+`stoat-pkg::repository` reads a signed, versioned repository index; the Terminal
+resolves packages by name against that index and the `.sapp` files staged in the
 image. Checked at three levels.
 
 | Run | Result |
 | --- | --- |
-| `cargo test -p tiger-pkg` | **33 passed, 0 failed**, including 10 index tests: signature verification, a changed entry, an unsigned index, a foreign key, strict fields and unsafe file names, newest-version selection, dependency order, cycles and search |
+| `cargo test -p stoat-pkg` | **33 passed, 0 failed**, including 10 index tests: signature verification, a changed entry, an unsigned index, a foreign key, strict fields and unsafe file names, newest-version selection, dependency order, cycles and search |
 | `cargo test -p xtask --bin xtask` | **45 passed, 0 failed** |
-| `cargo xtask pkg-index` | A 6-entry index generated and read back through the guest's verifier; a damaged fixture (`tampered.tapp`) was reported and left out |
+| `cargo xtask pkg-index` | A 6-entry index generated and read back through the guest's verifier; a damaged fixture (`tampered.sapp`) was reported and left out |
 | `cargo xtask image` | product initramfs **2822 KiB** of the **2856 KiB** budget |
 | `cargo xtask smoke --tcg --mem 512` | **99 checks, 0 failed** over two boots, including `install help` and `pkg verify` typed into the guest Terminal (`build/validation/…/smoke.log`) |
 
@@ -85,7 +85,7 @@ probe set was 2,985 KiB and exceeded the 2,856 KiB boot budget before QEMU
 started. The launcher-PID parser and the `about` completion expectation were
 fixed in the same pass, which is why this run reports 97 checks instead of 94.
 
-## Tiger Browser ES modules (28 November 2026)
+## Stoat Browser ES modules (28 November 2026)
 
 QEMU 11.1/OVMF, TCG, Windows 11, 1024 MiB guest, 128 MiB writable data disk,
 1280x800 display. The 18,312,192-byte SpiderMonkey shell remains on the data
@@ -96,8 +96,8 @@ proxy or fake body is involved, and certificate validation was not relaxed.
 | Run | Result |
 | --- | --- |
 | `cargo xtask browser --tcg --mem 1024` | **PASS, 245 checks, 0 failed, exit 0** over two boots; `build/browser-modules9.log`, run 83, `build/validation/debug-tcg-1024m-browser-disk128m-run83/` |
-| `cargo test -p tiger-client-apps --lib --offline` | **144/144** (`build/host-modules-client.log`) |
-| `cargo test -p tiger-gfx --lib --offline` | **109/109** (`build/host-modules-gfx.log`) |
+| `cargo test -p stoat-client-apps --lib --offline` | **144/144** (`build/host-modules-client.log`) |
+| `cargo test -p stoat-gfx --lib --offline` | **109/109** (`build/host-modules-gfx.log`) |
 | `cargo xtask js --tcg --mem 1024` | **26/26**, `done=true`, `exit0=true` (`build/js-modules.log`) |
 | `cargo xtask bootlimit --tcg` | **7/7** (`build/bootlimit-modules.log`) |
 | Boot payload | initramfs **2,774 KiB**, boot ELF **3,085 KiB**, payload **5,859 KiB** of the 9,216 KiB budget; the shell stays on disk |
@@ -139,7 +139,7 @@ WebSocket, IndexedDB, service workers, canvas/WebGL and media. CORS and
 mixed-content enforcement remain absent. The older sections below record their
 own runs and are not re-dated by this one.
 
-## Tiger Browser asynchronous web foundation (28 November 2026)
+## Stoat Browser asynchronous web foundation (28 November 2026)
 
 QEMU 11.1/OVMF, TCG, Windows 11, 1024 MiB guest, 128 MiB writable data disk,
 1280x800 display. The 18,312,192-byte SpiderMonkey shell remains on the data
@@ -149,8 +149,8 @@ validation was not relaxed and no host forwarding or fake response is involved.
 | Run | Result |
 | --- | --- |
 | `cargo xtask browser --tcg --mem 1024` | **PASS, 210 checks, 0 failed, exit 0** over two boots; `build/browser-webapi11.log`, run 74, `build/validation/debug-tcg-1024m-browser-disk128m-run74/` |
-| `cargo test -p tiger-client-apps --lib --offline` | **143/143** (`build/host-webapi-client.log`) |
-| `cargo test -p tiger-gfx --lib --offline` | **109/109** (`build/host-webapi-gfx.log`) |
+| `cargo test -p stoat-client-apps --lib --offline` | **143/143** (`build/host-webapi-client.log`) |
+| `cargo test -p stoat-gfx --lib --offline` | **109/109** (`build/host-webapi-gfx.log`) |
 | `cargo xtask js --tcg --mem 1024` | **26/26**, `done=true`, `exit0=true` (`build/js-webapi.log`) |
 | `cargo xtask bootlimit --tcg` | **7/7** (`build/bootlimit-webapi.log`) |
 | Boot payload | initramfs **2,774 KiB**, boot ELF **3,085 KiB**, payload **5,859 KiB** of the 9,216 KiB budget; the shell stays on disk |
@@ -197,7 +197,7 @@ workers, canvas/WebGL, media, CORS/mixed-content enforcement, request bodies
 beyond a string, and same-origin/site isolation. Web fonts, JPEG/GIF/WebP,
 external SVG documents, HTTP/2 and the CSS gaps recorded in Phase 54 remain.
 
-## Tiger Browser element-scoped selectors and live nodes (28 November 2026)
+## Stoat Browser element-scoped selectors and live nodes (28 November 2026)
 
 QEMU 11.1/OVMF, TCG, Windows 11, final tree for the selector/live-node pass. The
 browser is the Ring 3 process; the 18,312,192-byte SpiderMonkey shell remains on
@@ -208,8 +208,8 @@ spawn.
 | --- | --- |
 | `cargo xtask browser --tcg --mem 1024` | **PASS, 172 checks, 0 failed, exit 0** over two boots; `build/browser-selectors8.log`, run 64, screenshots in `build/validation/debug-tcg-1024m-browser-disk128m-run64/screenshots` |
 | Product boot size from the same build | initramfs **2,768 KiB**, boot ELF **3,069 KiB**, payload **5,837 KiB** of the 9,216 KiB budget; the helper is not in the initramfs |
-| `cargo test -p tiger-client-apps --lib --offline` | **140/140** (`build/host-selectors2-client.log`) |
-| `cargo test -p tiger-gfx --lib --offline` | **109/109** (`build/host-selectors2-gfx.log`) |
+| `cargo test -p stoat-client-apps --lib --offline` | **140/140** (`build/host-selectors2-client.log`) |
+| `cargo test -p stoat-gfx --lib --offline` | **109/109** (`build/host-selectors2-gfx.log`) |
 | `cargo xtask js --tcg --mem 1024` | **26/26**, `done=true`, `exit0=true` (`build/js-selectors2.log`) |
 | `cargo xtask bootlimit --tcg` | **7/7** (`build/bootlimit-selectors2.log`) |
 
@@ -253,7 +253,7 @@ Guest selector evidence from run 64:
   site-specific browser case was added; the harness simply stopped outrunning
   the emulated keyboard during a busy startup window.
 
-## Tiger Browser persistent event loop and guest input (27 November 2026)
+## Stoat Browser persistent event loop and guest input (27 November 2026)
 
 QEMU 11.1/OVMF, TCG, Windows 11, final tree for the event-loop pass. The helper is the
 genuine 18,312,192-byte SpiderMonkey shell on the writable data disk (SHA-256
@@ -264,8 +264,8 @@ verified by the browser), not an initramfs member.
 | `cargo xtask browser --tcg --mem 1024` | **PASS, 152 checks, 0 failed, exit 0**; `build/browser-events9.log`, run 56, screenshots in `build/validation/debug-tcg-1024m-browser-disk128m-run56/screenshots` |
 | Product boot size from the same build | initramfs **2,762 KiB**, boot ELF **3,069 KiB**, payload **5,831 KiB** of the 9,216 KiB budget; helper remains on disk |
 | `cargo xtask js --tcg --mem 1024` | **26/26**, `done=true`, `exit0=true` (`build/js-events.log`) |
-| `cargo test -p tiger-client-apps --lib --offline` | **140/140** (`build/host-events-client.log`), including protocol `READY`/`WAKE` and event/defer driver assertions |
-| `cargo test -p tiger-gfx --lib --offline` | **109/109** (`build/host-events-gfx.log`) |
+| `cargo test -p stoat-client-apps --lib --offline` | **140/140** (`build/host-events-client.log`), including protocol `READY`/`WAKE` and event/defer driver assertions |
+| `cargo test -p stoat-gfx --lib --offline` | **109/109** (`build/host-events-gfx.log`) |
 | `cargo xtask bootlimit --tcg` | **7/7**, including the damaged-member 128 MiB boot (`build/bootlimit-events.log`) |
 
 Guest event-loop evidence from run 56:
@@ -311,10 +311,10 @@ the runs below were made after it was closed.
 | `cargo xtask smoke02` (512 MiB) | **150/150** |
 | `cargo xtask interactions` (512 MiB) | **114/114** |
 | `cargo xtask apps` (512 MiB) | **57/57** (install, run, update, remove through the Apps window) |
-| `cargo xtask tigerforge` (512 MiB) | **exit 0, 47 checks passed, none failed**: edit, build, run, a failing build is reported and does not run a stale executable, uninstall and reinstall of the developer tools |
+| `cargo xtask stoatforge` (512 MiB) | **exit 0, 47 checks passed, none failed**: edit, build, run, a failing build is reported and does not run a stale executable, uninstall and reinstall of the developer tools |
 | `cargo xtask bootlimit` | **6/7**. The padded 2767 KiB image fails in Limine (`High memory allocator: Out of memory`); the product-sized image with a damaged member and both oversize checks pass. Boot ELF 3302 KiB + 2767 KiB = 6069 KiB, above the 6050 KiB that BOOT_MEMORY.md records as the largest payload that booted; the baseline's 3298 KiB ELF gives 6065 KiB, which that document records as failing. **Not run on a pre-change build**, so this is arithmetic, not a comparison |
 | `cargo xtask smoke02 --mem 128` | **Does not reach the desktop** ("desktop ready" never logged; Limine prints nothing). Run twice with this change and once with this change's files stashed (HEAD plus the other uncommitted work): **the same failure in all three**, so it is not caused by this change. The payload is 5988 KiB with it, 5990 KiB without |
-| `cargo xtask lint` | **Fails before reaching clippy**: `cargo fmt --check` reports differences in `process/*`, `tigerwin.rs`, `tcc.rs`, `glass_lab.rs` and others this change did not author. `cargo clippy --no-deps` on `tiger-util`, `tiger-vfs`, `tiger-ui` and `tiger-client-apps`: 28 errors, all in `tiger_code.rs`, none in files changed here (one lint raised by new code was fixed). Workspace clippy stops earlier in `tiger-gfx` (2 precedence lints). Not run: kernel and userspace clippy |
+| `cargo xtask lint` | **Fails before reaching clippy**: `cargo fmt --check` reports differences in `process/*`, `stoatwin.rs`, `tcc.rs`, `glass_lab.rs` and others this change did not author. `cargo clippy --no-deps` on `stoat-util`, `stoat-vfs`, `stoat-ui` and `stoat-client-apps`: 28 errors, all in `stoat_code.rs`, none in files changed here (one lint raised by new code was fixed). Workspace clippy stops earlier in `stoat-gfx` (2 precedence lints). Not run: kernel and userspace clippy |
 
 Second part (package ids, placeholder icons, first-run files), same environment:
 
@@ -322,7 +322,7 @@ Second part (package ids, placeholder icons, first-run files), same environment:
 | --- | --- |
 | `cargo test` | all host tests pass |
 | `cargo xtask apps` | **57/57** with the plain ids |
-| `cargo xtask tigerforge` | **exit 0, 47 passed, none failed** |
+| `cargo xtask stoatforge` | **exit 0, 47 passed, none failed** |
 | `cargo xtask ux` | **141/141** |
 | `cargo xtask diskfull` | **30/30** |
 | `cargo xtask perf` | exit 0 (report in `build/validation/perf/perf.txt`) |
@@ -334,7 +334,7 @@ Second part (package ids, placeholder icons, first-run files), same environment:
 Guest-clock figures logged by `ux` (TCG, not hardware): application launch to first window, 7 launches, mean 31 ms,
 worst 115 ms (the first Terminal); first output of an interactive program 6-33 ms.
 
-Not re-run: Security edition, TigerWin, the live disk installer, `liquid`, `glasscheck`, `dnd`, `browser`.
+Not re-run: Security edition, StoatWin, the live disk installer, `liquid`, `glasscheck`, `dnd`, `browser`.
 The Terminal, Files, Apps, Settings, System Information, Processes and Notes windows were exercised by the runs above;
 Security Tools and the disk installer text changed but were only compiled.
 
@@ -350,7 +350,7 @@ build. Evidence is under `build/nssstack/`.
 | `cargo xtask nssinit --tcg --mem 512` | **PASS, 11 checks**. NSS 3.28.6, internal softoken slot/token, SHA-256/SHA-1 through `PK11_HashBuf` against FIPS vectors, clean shutdown |
 | `cargo xtask nssdb --tcg --mem 512` | **PASS, 9 checks**. SQLite `cert9.db`/`key4.db` creation, default DB and key slot, reopen and shutdown |
 | `cargo xtask certverify --tcg --mem 1024` | **PASS, 34 checks**. Test CA trust, CA→intermediate→leaf, SAN hostname, wrong hostname, expired, not-yet-valid, untrusted CA, tampered signature, missing intermediate, DB reopen. Also proves `fstat`/`dup` path inodes agree with `stat` and that `cert9.db` and `key4.db` differ |
-| `TIGEROS_QEMU_CPU=max cargo xtask nsstls --tcg --mem 1024` | **PASS, 34 checks**. Kernel reports `strong=1 quality_bits=4352 rdrand_words=64`; NSS negotiates TLS 1.2 `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`; HTTP/1.1 response has 417 body bytes/500 total; expired (-8181), not-yet-valid (-8181), wrong-hostname (-12276), untrusted (-8179) and interrupted (-5961) handshakes are rejected on two attempts each; an abrupt post-handshake close is rejected as truncation; shutdown succeeds |
+| `STOATOS_QEMU_CPU=max cargo xtask nsstls --tcg --mem 1024` | **PASS, 34 checks**. Kernel reports `strong=1 quality_bits=4352 rdrand_words=64`; NSS negotiates TLS 1.2 `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`; HTTP/1.1 response has 417 body bytes/500 total; expired (-8181), not-yet-valid (-8181), wrong-hostname (-12276), untrusted (-8179) and interrupted (-5961) handshakes are rejected on two attempts each; an abrupt post-handshake close is rejected as truncation; shutdown succeeds |
 | `cargo xtask nsstls --tcg --mem 1024` (default CPU) | **EXPECTED FAIL-CLOSED, 1 check**. `ready=1 strong=0 quality_bits=256 rdrand_words=0`; no handshake is attempted |
 | `cargo xtask firefox-runtime --tcg --mem 1024` | **PASS, 144/144**. The inode/path fix removes the former seven `fstat` failures |
 | `cargo xtask ctest --tcg --mem 1024` | **PASS, 67/67** over two boots, including `fdtest`, SQLite, persistence and NSPR |
@@ -372,8 +372,8 @@ under `build/text-suite/`, `build/notes-text/`, `build/text-package/` and
 | --- | --- |
 | `cargo xtask text-suite --tcg --mem 512` | **PASS, 25/25**. `tt: SUMMARY checks=25 fail=0`: two faces (JetBrains Mono, Noto Naskh), FreeType 2.7.1/HarfBuzz 1.4.1/ICU 58.2, strict UTF-8, RTL base and L2 visual order, mixed paragraph 4 runs levels 0–2, Arabic digits retain LTR level, caret round-trip, visual mapping, per-cluster fallback, missing-face flagging, combining-mark cluster, ligature cluster, cache hits/eviction, 51/51 malformed inputs, null-argument refusal and four create/shape/destroy cycles |
 | `cargo xtask notes-text --tcg --mem 1024` | **PASS, 14/14**. First row 67 glyphs/67 clusters/1 run/0 missing; Arabic paragraph `base=1 max_level=2 runs=5 glyphs=59 clusters=57 missing=0`; 75 rows with text ink; 1,493 light editor pixels in the client area; fixture initramfs 3,757 KiB; ELF 1,466,328 bytes |
-| `cargo xtask text-package` | **PASS**. `build/text-package/tiger.notes.text-1.0.0.tapp`, 1,941 KiB, 4 files (1,466,328-byte executable, fonts under `share/`). Built and structurally validated; **not installed or launched in a guest** |
-| `cargo xtask app-sizes --release` | **PASS after measurement**. Fat-LTO stripped sizes: `tiger-terminal` 385 KiB (guard 400 KiB after recording the measurement), `tiger-files` 289, `tiger-notes` 285, `tiger-settings` 248, `tiger-browser` 1,941. The guard still enforces the per-app isolation intent; the Terminal was 5 KiB over its old 380 KiB ceiling, not linking another app |
+| `cargo xtask text-package` | **PASS**. `build/text-package/stoat.notes.text-1.0.0.sapp`, 1,941 KiB, 4 files (1,466,328-byte executable, fonts under `share/`). Built and structurally validated; **not installed or launched in a guest** |
+| `cargo xtask app-sizes --release` | **PASS after measurement**. Fat-LTO stripped sizes: `stoat-terminal` 385 KiB (guard 400 KiB after recording the measurement), `stoat-files` 289, `stoat-notes` 285, `stoat-settings` 248, `stoat-browser` 1,941. The guard still enforces the per-app isolation intent; the Terminal was 5 KiB over its old 380 KiB ceiling, not linking another app |
 
 The first Notes run failed one check because the startup Terminal attached after
 the title-bar click and took focus back; the gate now retries the raise and
@@ -426,7 +426,7 @@ Regression snapshot for the same tree:
 | Run | Result |
 | --- | --- |
 | `cargo xtask lint` | **PASS**, all host/kernel/userspace gates |
-| `cargo test --workspace --exclude tiger-kernel` | **PASS, 560 tests** |
+| `cargo test --workspace --exclude stoat-kernel` | **PASS, 560 tests** |
 | `cargo xtask smoke --tcg --mem 512` | **PASS, 94/94**; two boots, preemption, x87/XMM isolation |
 | `cargo xtask smoke --release --tcg --mem 128` | **PASS, 94/94**; the release image still fits the 128 MiB budget after per-CPU stack sizing |
 | `cargo xtask smoke02 --tcg --mem 512` | **PASS, 150/150**; graphical isolates, resource exhaustion and persistence reboot |
@@ -446,13 +446,13 @@ remains a documented blocker; it was not fixed here.
 
 ## 3.1 firmware, PCI and read-only installer gate (15 November 2026)
 
-This run exercised the real built TigerOS image on QEMU 11.1/OVMF with TCG on
+This run exercised the real built StoatOS image on QEMU 11.1/OVMF with TCG on
 Windows 11. It is **guest evidence**, not physical-hardware validation.
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| `cargo test -p tiger-util acpi::` | PASS, 9 tests | RSDP v1/v2 checksums, SDT lengths/checksums, MADT entry bounds, MCFG ranges, HPET fields |
-| `cargo test -p tiger-util disk::` | PASS, 3 tests | valid GPT/ESP, malformed header/entry/count rejection, MBR bounds |
+| `cargo test -p stoat-util acpi::` | PASS, 9 tests | RSDP v1/v2 checksums, SDT lengths/checksums, MADT entry bounds, MCFG ranges, HPET fields |
+| `cargo test -p stoat-util disk::` | PASS, 3 tests | valid GPT/ESP, malformed header/entry/count rejection, MBR bounds |
 | `cargo xtask hardware --tcg --mem 512` | PASS, 4/4 variants | `build/validation/hardware/summary.txt` |
 | `q35-smp1` | PASS, 13 checks | ACPI/Pci discovery, ECAM, 1 MADT CPU, sysfs, installer plan, no fault |
 | `q35-smp4` | PASS, 13 checks | 4 enabled CPUs reported by MADT; only one is online by design |
@@ -533,7 +533,7 @@ history only because the failures were part of the run.
 | `cargo xtask interactions --mem 128` | **113/113** | `build/interactions-128.log` |
 | `cargo xtask smoke --mem 512` (legacy desktop) | **94/94** | `build/smoke-legacy.log` |
 | `cargo xtask test` | PASS, 395 host tests | run in this session |
-| `cargo clippy -p tiger-kernel --target x86_64-unknown-none -- -D warnings` | PASS | run in this session |
+| `cargo clippy -p stoat-kernel --target x86_64-unknown-none -- -D warnings` | PASS | run in this session |
 | `cargo fmt --all -- --check` | PASS | run in this session |
 
 `bench` measures the new primitives inside the guest. Every number is one sample
@@ -563,7 +563,7 @@ scheduler's next-task hint, which took `spawn` + wait from 61.1 ms to 15.4 ms an
 identical runs (single samples, same emulator, minutes apart, so read this as
 "the hint removes two round-robin waits", not as a precise factor).
 
-## TigerOS 1.1 page cache, mappings, fork and Unix sockets (10 November 2026)
+## StoatOS 1.1 page cache, mappings, fork and Unix sockets (10 November 2026)
 
 QEMU 11.1.0 with OVMF, software emulation (TCG, no WHPX), Windows 11. The tree
 is `main` based on `6ed2976`; the 1.1 changes are committed separately after this
@@ -578,7 +578,7 @@ validation. Logs are git-ignored under `build/vm16/`.
 | `unixsockettest` | PASS | `socketpair` both directions, `poll`, named bind/connect/accept, shutdown EOF |
 | ABI consistency | PASS | runner expects ABI 1.9 and feature mask `0x3ffff`; the C header test covers calls 0-102 |
 | Host unit tests | PASS, 395 tests | `cargo xtask test` (`build/vm16/gate-test.log`) |
-| Kernel target check | PASS | `cargo check -p tiger-kernel --target x86_64-unknown-none` (`build/vm16/gate-kernel.log`) |
+| Kernel target check | PASS | `cargo check -p stoat-kernel --target x86_64-unknown-none` (`build/vm16/gate-kernel.log`) |
 | Clippy (`-D warnings`) | PASS | host portable crates, kernel target and userspace target (`build/vm16/gate-clippy-*.log`) |
 | C/C++ build | PASS | `cargo xtask cbuild`, all test ELFs including the three new programs |
 | Formatting | PASS | `cargo fmt --all -- --check` (`build/vm16/gate-fmt.log`) |
@@ -594,7 +594,7 @@ validation. Logs are git-ignored under `build/vm16/`.
 
 Both memory configurations booted the same data disk, ran the complete C harness,
 and passed the post-restart persistence and `abi-info` checks. The 512 MiB log
-contains `TigerOS C test run: PASS`, `checks=58 failures=0`, `memory=512 MiB`;
+contains `StoatOS C test run: PASS`, `checks=58 failures=0`, `memory=512 MiB`;
 the 128 MiB log contains the same result. The release build produced the same
 58-check result. Validation artifacts occupied 5.68 GiB; `build/` was 8.8 GiB,
 `target/` 3.5 GiB and the drive had 27 GiB free after the matrix.
@@ -606,7 +606,7 @@ interaction suite passed), but one clean run is not proof that the underlying
 timing issue is fixed. WHPX/KVM and physical hardware were still unavailable, so
 all runs are TCG.
 
-## TigerOS 1.0 final verification (10 November 2026)
+## StoatOS 1.0 final verification (10 November 2026)
 
 QEMU 11.1.0 with OVMF, software emulation (TCG, no WHPX), Windows 11. Logs:
 `build/vm16/matrix4/` and `build/vm16/interactions-rerun/` (git-ignored). The
@@ -657,7 +657,7 @@ Tree: commit `2d100e6` plus the uncommitted 0.9 work (libc++ build, C++ runtime,
 Not established: any behaviour on physical hardware or with acceleration; C++ exceptions and RTTI (not supported); `mmap` beyond
 anonymous private memory; anything about TLS, which does not exist.
 
-## TigerGlass (9 November 2026)
+## StoatGlass (9 November 2026)
 
 QEMU 11.1 with OVMF, software emulation (TCG, no WHPX), debug build unless noted. Logs: `build/glass-matrix-final/`. The
 matrix ran on commit `3758f3f` plus the uncommitted glass work; the only change afterwards was to the screenshot-tour
@@ -683,7 +683,7 @@ Frosted glass the top-right panel pixel over the bright sky was lighter than the
 material (it carries small text over any wallpaper), the test is unchanged, and the matrix was restarted from the beginning
 on the final tree (the first partial run is not counted).
 
-What the visual evidence is: screenshots in `docs/images/tigerglass-*.png`, which I opened and inspected (blur, tint, corners,
+What the visual evidence is: screenshots in `docs/images/stoatglass-*.png`, which I opened and inspected (blur, tint, corners,
 rim, shadows, icons, ghosting, legibility). What I did not verify: any hardware or WHPX behaviour, the Lite tier beyond one
 screenshot, input latency with glass on, idle CPU use, and every window size and position (the screenshots are the 1280x800
 tour). Known oddity seen in the 128 MiB About page: "78 MiB used of 65 MiB usable", which predates this work (frames used
@@ -744,7 +744,7 @@ Each line is a check in the run; the guest log line it reads is in `scenario04.r
 
 | Workflow | What the guest did and reported |
 | --- | --- |
-| **D Terminal** | ran `c-hello` by name, as `hello`, and as `/bin/c-hello.elf`; `c-args one 'two words'` saw argc=3; `export`, `printenv`, `$UX` and `$?` (status 7; `~` is covered by host tests only); `c-hello > file` then `c-cat file`; `c-gen 9000 \| c-count`; **interactive `c-greet`**: the Terminal showed the prompt, the typed `Ada` was sent as 4 bytes to the program's standard input, the program answered `Hello, Ada! Welcome to TigerOS.`, Ctrl+D ended its input with status 0, and a second run was ended by Ctrl+C with status 137; a `.c` file was explained instead of run; an unknown command named `/bin`; a program that ended while the Terminal was in the background raised a notification and ones that ended in front did not; Tab completed `c-hel` to `c-hello` |
+| **D Terminal** | ran `c-hello` by name, as `hello`, and as `/bin/c-hello.elf`; `c-args one 'two words'` saw argc=3; `export`, `printenv`, `$UX` and `$?` (status 7; `~` is covered by host tests only); `c-hello > file` then `c-cat file`; `c-gen 9000 \| c-count`; **interactive `c-greet`**: the Terminal showed the prompt, the typed `Ada` was sent as 4 bytes to the program's standard input, the program answered `Hello, Ada! Welcome to StoatOS.`, Ctrl+D ended its input with status 0, and a second run was ended by Ctrl+C with status 137; a `.c` file was explained instead of run; an unknown command named `/bin`; a program that ended while the Terminal was in the background raised a notification and ones that ended in front did not; Tab completed `c-hel` to `c-hello` |
 | **A Notes** | typed two lines, undo removed the last *word* (22 to 17 bytes), redo restored it; copy and paste, Save As through Ctrl+Shift+S, the saved bytes matched a host-computed hash; with unsaved text, Alt+F4 and Open each warned and kept the text, Escape cancelled the close, Discard closed; the saved file reopened with the same hash; a right-click menu opened and Escape dismissed it; double click selected a 5-byte word, triple click an 11-byte line, Shift+click a 16-byte two-line span |
 | **B Files** | Ctrl+N made a folder, Ctrl+Shift+N a text file, F2 renamed it, copy and paste into the same folder made `ux-b copy.txt`, Ctrl+D made `ux-b copy 2.txt`, the first Delete only asked and the second deleted; renaming onto an existing name and a name with `/` were refused with messages; Ctrl+D duplicated a folder; pasting a folder into itself was refused; Enter opened a folder, Backspace and Alt+Home went up and home; after a power cycle the second boot listed the same names and opened the same Notes document byte for byte, and `c-cat` read back the file a C program had written |
 | **C Multitasking** | Alt+Tab went to the previously used window, Alt held with two Tab presses to the third, Alt+Shift+Tab moved focus; Super+Left snapped to the exact left half, Super+Right restored, again snapped to the exact right half, Super+Up maximised, Super+Down restored; Super+D hid all windows and again restored them; tapping Super opened the launcher and Escape closed it; dragging a title bar to the left edge snapped, dragging the snapped window away restored its size, dragging to the top edge maximised; the top edge resized the window by the dragged amount; double-clicking the title bar maximised and restored; Alt+F4 closed the focused window and focus moved to a remaining one |
@@ -826,7 +826,7 @@ What the guest checks established (`ctest: PASS` lines come from the guest's own
   from timer preemption and explicit `sched_yield` calls, never from two cores. Memory-ordering problems that need real
   parallelism, and every property on WHPX or hardware, are not tested.
 
-## TigerOS 0.7 verification (C programs, descriptors, pipes, spawn; 8-9 November 2026)
+## StoatOS 0.7 verification (C programs, descriptors, pipes, spawn; 8-9 November 2026)
 
 All runs are QEMU 11.1 with OVMF, software emulation (TCG), debug build, one data disk each; evidence is in
 `build/matrix2/*.log` and the directories named in each log. The matrix below ran on the working tree that became commit
@@ -848,7 +848,7 @@ All runs are QEMU 11.1 with OVMF, software emulation (TCG), debug build, one dat
 | `cargo xtask visual --tcg` | **5/5** |
 | `cargo fmt --all -- --check`; clippy `-D warnings` for the host workspace, the kernel (also with `legacy-desktop`) and the userspace package | clean |
 | `cargo xtask build --release`, `cargo xtask users --release` | built |
-| Host unit tests (`cargo xtask test`) | 370 passed, 0 failed (303 before 0.7: 26 in `tiger-fd`, the ABI and C-header consistency tests, ELF stack size, command-line pipes, exec status text, RamFs in-place I/O and others) |
+| Host unit tests (`cargo xtask test`) | 370 passed, 0 failed (303 before 0.7: 26 in `stoat-fd`, the ABI and C-header consistency tests, ELF stack size, command-line pipes, exec status text, RamFs in-place I/O and others) |
 
 ### What the guest-side C suite established
 
@@ -858,7 +858,7 @@ their output and exit statuses; the host reads the serial log and decides nothin
 | Guest check | What it proves |
 | --- | --- |
 | `abi-info` | `ABI_INFO` reports 1.1 and the eight feature bits |
-| `hello-console`, `hello-output` | a C program started by `SPAWNV` printed `Hello from C on TigerOS!` on the console (serial log, process name `c-hello`) and through a pipe, byte for byte |
+| `hello-console`, `hello-output` | a C program started by `SPAWNV` printed `Hello from C on StoatOS!` on the console (serial log, process name `c-hello`) and through a pipe, byte for byte |
 | `arguments-environment-cwd`, `cwd-inherited` | five arguments (including an empty one and one with a space), two environment variables and the working directory arrived in `main`; defaults when none are given |
 | `exit-status` | 0, 1, 42, 255 come back exactly; 256 and 300 wrap to 0 and 44 (the low 8 bits) |
 | `fileio` | create, write, close, reopen, read, `lseek` in all directions, `fstat`/`stat`, `O_APPEND`, `O_EXCL`, `O_TRUNC`, gap zero-fill, two independent handles and a shared `dup` position, `dup2`, 100,000-byte stdio round trip, `fseek`/`ftell`/`ungetc`, `r+` and `a`, `getline`, `fdopen` on a pipe, `freopen`, user buffers, directories (`opendir`, sorted names, `rewinddir`, `rmdir` of a non-empty one), `chdir`/`getcwd`, `rename`, `truncate`, `unlink` |
@@ -895,7 +895,7 @@ The desktop scenario (`smoke02`, `disk-fault`) additionally drives the real Term
   spawn legitimately succeeds (now it also consumes loose pages down to the reserve), and the QMP key driver being unable to
   type `|`, `<` and `"`.
 
-## TigerOS 0.5 desktop interaction verification (8 November 2026)
+## StoatOS 0.5 desktop interaction verification (8 November 2026)
 
 The new `cargo xtask interactions --tcg` driver boots twice on one writable disk,
 drives real PS/2-compatible mouse and keyboard events, and checks both live state
@@ -932,7 +932,7 @@ the six-application smoke02 suite.
 | `cargo xtask smoke --tcg --fault oom` | **8/8** |
 | `cargo xtask gui-fault --tcg` | **47/47** |
 | `cargo xtask disk-fault --tcg` (two boots) | **141/141** |
-| `cargo test --workspace --exclude tiger-kernel` | **332/332** |
+| `cargo test --workspace --exclude stoat-kernel` | **332/332** |
 | `cargo fmt --all -- --check` / all three Clippy configurations | **PASS** |
 
 Evidence directories: `debug-tcg-512m-interactions-disk128m-run14`,
@@ -961,12 +961,12 @@ No dedicated pointer-to-hover, tooltip-open, drag-preview-frame or clipboard
 transfer latency was instrumented. Cursor image correctness is also not asserted
 by the QEMU driver, so neither is claimed as a measured performance result.
 
-## TigerOS 0.4 verification (threads, TLS, external apps)
+## StoatOS 0.4 verification (threads, TLS, external apps)
 
 Run on 7 November 2026 from the 0.4 working tree that is committed with this file.
 QEMU 11.1/OVMF on Windows 11, one vCPU, TCG only. Source-tree formatting and all
 Clippy configurations pass; `cargo xtask test` reports **306 passed, 0 failed**.
-The host suite includes ten `tiger-elf` tests, including PT_TLS bounds and
+The host suite includes ten `stoat-elf` tests, including PT_TLS bounds and
 alignment cases.
 
 | Command | Result |
@@ -1003,18 +1003,18 @@ Defects found by these runs and fixed in 0.4:
 | --- | --- | --- |
 | second-wave thread demo | PID/TID allocation let a sibling receive the leader's TID after enough spawns | leaders and threads now consume one monotonic TID space; the second wave checks uniqueness |
 | smoke02 cap-test | killing an already terminated child returned success while its status placeholder still owned an address space | KILL checks terminated state first and returns `-2` consistently |
-| host `tiger-elf` test | malformed `filesz > memsz` expected `Truncated` rather than `TooLarge` | test now distinguishes the two validation failures |
+| host `stoat-elf` test | malformed `filesz > memsz` expected `Truncated` rather than `TooLarge` | test now distinguishes the two validation failures |
 | Clippy | two new FS-base MSR reads lacked safety comments | documented the privileged diagnostic reads |
 
 Not run on this 0.4 tree: release mode, 256 MiB, alternate resolutions, WHPX/KVM,
 physical hardware, long-duration soak, or crash/power-loss consistency. The
 128 MiB result is a debug TCG result. Do not infer Rust `std` or dynamic-linking
-support from the external app: it is a `no_std` TigerOS ELF using the v1 ABI.
+support from the external app: it is a `no_std` StoatOS ELF using the v1 ABI.
 
-## TigerOS 0.4 game-platform extension
+## StoatOS 0.4 game-platform extension
 
 Run on 7 November 2026 on the working tree containing the external app runtime,
-`tiger-game`, and the TigerMC component. QEMU 11.1/OVMF, one vCPU, TCG, debug
+`stoat-game`, and the StoatMC component. QEMU 11.1/OVMF, one vCPU, TCG, debug
 builds; no WHPX, release or physical-hardware inference is made.
 
 Gates: `cargo fmt --all -- --check`, the native example/tool formatting checks,
@@ -1032,7 +1032,7 @@ preservation scopes (**76 core files / 5569 all files, 0 failures**).
 | `cargo xtask gui-fault --tcg` | **47/47** |
 | `cargo xtask disk-fault --tcg` (stall, reset, retry; two boots) | **141/141** |
 | `cargo xtask native --path examples/native-gallery --name native-gallery --run --tcg` | **PASS**, screenshot and exit/reap evidence |
-| `cargo xtask tigermc --run --tcg --mem 1024` (two boots) | **13/13** |
+| `cargo xtask stoatmc --run --tcg --mem 1024` (two boots) | **13/13** |
 
 The new `platform-demo` probes recorded:
 
@@ -1043,17 +1043,16 @@ platform-demo mutex-wake-chain PASS waiters=4
 platform-demo PASS threads=8 tls=8 mutex condvar futex-timeout join-reuse fs
 ```
 
-The TigerMC evidence is retained in
-`build/validation/tigermc-tcg-1024m-run4/` (serial logs, results and screenshots),
+The StoatMC evidence is retained in
+`build/validation/stoatmc-tcg-1024m-run4/` (serial logs, results and screenshots),
 with the image SHA-256
 `ff28026a373f34444865d6ab73e34041b83711a60ab225e3f131cb3cf0ac6b17`. The
-current component run recorded `tigermc CORE`, `MEMORY`, `SCENE`, `WINDOW`,
+current component run recorded `stoatmc CORE`, `MEMORY`, `SCENE`, `WINDOW`,
 `INPUT`/`INPUT-FRAME`, `PASS`, exit status 0, address-space reaping, a launcher
-click that restored saved camera state, and a second VM boot with `tigermc RELOAD`.
+click that restored saved camera state, and a second VM boot with `stoatmc RELOAD`.
 The before/after screenshots differ by 121,478 pixels on the first boot and
-170,258 after reboot; the final run sampled 3,908 and 3,521 distinct colours; the captured scene is [this real QEMU screen](images/tigermc-native.png),
-and [the relaunched viewer](images/tigermc-relaunched.png) is the same run after a
-launcher click.
+170,258 after reboot. The archived QEMU run sampled 3,908 and 3,521 distinct colours
+before and after relaunch.
 
 Two independent host exports of seed 1337, chunks `(0,0)..(1,1)`, are byte-identical
 1,573,352-byte files with SHA-256
@@ -1070,17 +1069,17 @@ New evidence paths for the suites are
 `build/validation/debug-tcg-512m-oom-disk128m-run8/`,
 `build/validation/debug-tcg-512m-gui-fault-disk128m-run10/`,
 `build/validation/debug-tcg-512m-disk-fault-disk128m-run7/`,
-`build/native/`, and `build/validation/tigermc-tcg-1024m-run4/`. Raw transcript
-copies are in `build/audit/*-new.log` and `build/audit/tigermc-current.log`.
+`build/native/`, and `build/validation/stoatmc-tcg-1024m-run4/`. Raw transcript
+copies are in `build/audit/*-new.log` and `build/audit/stoatmc-current.log`.
 
 The current tree still does not implement Rust `std`, libc, dynamic linking,
-networking, audio, GPU acceleration, pointer lock, complete TigerMC gameplay or
+networking, audio, GPU acceleration, pointer lock, complete StoatMC gameplay or
 physical-hardware support. The 128 MiB result is a debug TCG result. An earlier
-TigerMC attempt (`tigermc-tcg-1024m-run2`) used a binary that predated the
+StoatMC attempt (`stoatmc-tcg-1024m-run2`) used a binary that predated the
 `INPUT-FRAME` marker and correctly failed the pixel-difference check; it is not
 used as passing evidence.
 
-## TigerOS 0.3 verification (interrupt-driven storage, memory floor, shared surfaces)
+## StoatOS 0.3 verification (interrupt-driven storage, memory floor, shared surfaces)
 
 Run from the tree that carries this file; logs are in `build/claude/f03/` and
 `build/claude/a03/` (ignored by git). Same machine and caveats as above: QEMU 11.1,
@@ -1088,8 +1087,8 @@ OVMF, q35, one vCPU, software-emulated host accelerator fallback, no real hardwa
 Measured before/after figures are in [PERFORMANCE_0.3.md](PERFORMANCE_0.3.md).
 
 Quality gates: `cargo fmt --all -- --check`, `cargo clippy --workspace --exclude
-tiger-userspace --all-targets -D warnings`, the same for `tiger-kernel` (also with
-`--features fault-test-disk`) and `tiger-userspace` on `x86_64-unknown-none`: all
+stoat-userspace --all-targets -D warnings`, the same for `stoat-kernel` (also with
+`--features fault-test-disk`) and `stoat-userspace` on `x86_64-unknown-none`: all
 pass. `cargo xtask test`: **303 host tests passed, 0 failed** (17 test binaries).
 
 | Command | Result |
@@ -1154,10 +1153,10 @@ were not relied on. Measured on that exact tree:
 
 ```text
 cargo fmt --all -- --check                                        passes
-cargo clippy --workspace --exclude tiger-userspace --all-targets -- -D warnings   passes
-cargo clippy -p tiger-kernel --target x86_64-unknown-none -- -D warnings           passes
-cargo clippy -p tiger-userspace --target x86_64-unknown-none -- -D warnings        passes
-cargo clippy -p tiger-kernel --target x86_64-unknown-none \
+cargo clippy --workspace --exclude stoat-userspace --all-targets -- -D warnings   passes
+cargo clippy -p stoat-kernel --target x86_64-unknown-none -- -D warnings           passes
+cargo clippy -p stoat-userspace --target x86_64-unknown-none -- -D warnings        passes
+cargo clippy -p stoat-kernel --target x86_64-unknown-none \
   --features fault-test-gui-attach -- -D warnings                                 passes
 cargo xtask test                                                  298 tests pass, 0 fail
 ```
@@ -1180,7 +1179,7 @@ boots (the persistence scenarios boot twice).
 | `cargo xtask smoke02 --mem 128` | TCG, debug, 128 MiB | 1 | 80 | **2 fail** (see below) |
 
 The matrix above ran on commit `6a85625`. The last commit (`f640b0c`) changed only
-text in Tiger Settings and Tiger About and the About window's default height; after
+text in Stoat Settings and Stoat About and the About window's default height; after
 it `smoke02` (113/113), `smoke` (94/94), the fmt/clippy gates and the 279 host tests
 were run again and pass, but the release, resolution, reboot, 128 MiB and fault rows
 were not repeated on that exact commit.
@@ -1189,7 +1188,7 @@ Excluding the 128 MiB limit run, that is **21 invocations, 29 complete QEMU boot
 1,341 checks with no failure** (8 legacy runs x 94, 5 smoke02 runs x 113, 3 fault
 runs x 8). The 128 MiB run stopped at the Settings window; its two failed checks are
 "window created" and the dependent "scenario completed"; the serial log shows
-`Application could not start: Tiger Settings exited with status 101` (a userspace
+`Application could not start: Stoat Settings exited with status 101` (a userspace
 allocation failure) with the desktop still running.
 
 Reading the results:
@@ -1272,7 +1271,7 @@ Representative serial evidence from the 0.4 final tree:
 ```text
 selftest: timer: ok, but only 5 of ~51 due ticks arrived (host timer coalescing); uptime is corrected from the TSC
 user: pid=22 cap-test: cap-test PASS capabilities, file-write policy and parent/child control
-desktop: notice: Application stopped: Tiger Processes exited with status 134.
+desktop: notice: Application stopped: Stoat Processes exited with status 134.
 user: pid=25 exhaust-test: exhaust-test PASS memory, process table and window surfaces recover after exhaustion
 desktop: appearance changed: accent Sky
 user: pid=21 storage-test: storage-test six MiB integrity PASS bytes=6291456 hash=0xb18c45c6ce6a0685
@@ -1283,7 +1282,7 @@ user: pid=21 storage-test: storage-test six MiB integrity PASS bytes=6291456 has
 * Anything on WHPX/KVM/HVF or physical hardware, USB, GPUs or real PS/2 devices.
 * Crash consistency of the filesystem. The fault tests inject failures only at
   simulated write-request boundaries.
-* Tiger Processes and Tiger Settings controls other than the ones named above are
+* Stoat Processes and Stoat Settings controls other than the ones named above are
   covered by host tests of the control models, not by pointer-driven QEMU checks.
 * Modification-time sorting: the VFS `DirEntry` exposes only name, kind and size.
 * Desktop-shortcut → Files drag: desktop icons still reposition and do not start a
@@ -1319,7 +1318,7 @@ wait now reports how long it waited and the last log lines it saw.
 Validation output is retained with `cargo xtask prune`. It is a dry run by
 default; `--apply` performs the displayed plan. Each configuration keeps its
 newest successful and newest failed (or interrupted) run's data disk; a global
-4 GiB budget (`TIGEROS_RETAIN_GIB`) then compacts the oldest remaining
+4 GiB budget (`STOATOS_RETAIN_GIB`) then compacts the oldest remaining
 `data*.img` and raw `.ppm` files. `results.txt`, serial logs and PNG screenshots
 are never removed. A `.prune-pin` file protects a run from all pruning. Smoke and
 native test runs invoke the same bounded cleanup automatically after writing
@@ -1363,10 +1362,10 @@ in the audit. The matrix ran once on the final tree with no failures; the
 
 
 ## 2.0 Firefox port
-No Firefox/Gecko browser tests were run: no Firefox port existed at that checkpoint, and the independent Tiger Browser had not yet been added. Only host measurements were taken (see [FIREFOX_PORT.md](FIREFOX_PORT.md)). Kernel and userland are unchanged, so the pass-2 matrix above still describes the tree at that revision.
+No Firefox/Gecko browser tests were run: no Firefox port existed at that checkpoint, and the independent Stoat Browser had not yet been added. Only host measurements were taken (see [FIREFOX_PORT.md](FIREFOX_PORT.md)). Kernel and userland are unchanged, so the pass-2 matrix above still describes the tree at that revision.
 
 
-## Browser and app-isolation pass (tree at the commit that added Tiger Browser)
+## Browser and app-isolation pass (tree at the commit that added Stoat Browser)
 All suites passed on one clean run: fmt, clippy, 425 host tests, ctest 512/128/release 512 (61/61), smoke legacy, smoke02 512/128, ux 512/128, interactions, browser at 512 and 1024 MiB (46/46 each, with reboot), gui-fault, disk-fault, page-fault/stack/OOM injection, visual, nettest (7/7). Earlier runs in this pass failed (128 MiB boot stall from a 13 MB payload because every app executable linked every app; the GUI probe used app kind 6 as invalid); the logs are in build/p3 and build/p4. Boot payload: 8054 KiB before the browser, 12917 KiB with it before the fix; each app now links only its own code (notes 1.4 MB to 0.23 MB) and xtask refuses an over-size app executable.
 
 
@@ -1375,7 +1374,7 @@ All suites passed on one clean run: fmt, clippy, 425 host tests, ctest 512/128/r
 
 
 ## 2.1 application platform pass
-On the final tree: fmt, clippy, 438 host tests (incl. 7 tiger-pkg tests with failure injection), ctest 512 (63/63), smoke legacy, smoke02 512/128, ux 512/128, browser 512/1024, apps (43/43 incl. reboot), gui-fault, disk-fault, page-fault/stack/OOM, visual, nettest all passed. First-run failures kept in build/p6: clippy (3 lints, fixed), ctest 128 and release-512 `lowmem` (0 hog processes), and interactions `closing a window during a drag` (the old S3 suspect). On rerun interactions passed 3/3 and ctest 128 passed 2/2; the root cause of those intermittent first-run failures is NOT established. A found-and-fixed platform bug: the Ring 3 `create_dir_all` could never create directories under /home.
+On the final tree: fmt, clippy, 438 host tests (incl. 7 stoat-pkg tests with failure injection), ctest 512 (63/63), smoke legacy, smoke02 512/128, ux 512/128, browser 512/1024, apps (43/43 incl. reboot), gui-fault, disk-fault, page-fault/stack/OOM, visual, nettest all passed. First-run failures kept in build/p6: clippy (3 lints, fixed), ctest 128 and release-512 `lowmem` (0 hog processes), and interactions `closing a window during a drag` (the old S3 suspect). On rerun interactions passed 3/3 and ctest 128 passed 2/2; the root cause of those intermittent first-run failures is NOT established. A found-and-fixed platform bug: the Ring 3 `create_dir_all` could never create directories under /home.
 
 ## 2.3.1 stability recovery
 
@@ -1384,15 +1383,15 @@ Supported lint gates (`cargo xtask lint` runs all of them):
 ```text
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings                                         # host crates and xtask (default members)
-cargo clippy -p tiger-kernel --target x86_64-unknown-none -- -D warnings          # kernel
-cargo clippy -p tiger-kernel --target x86_64-unknown-none --features legacy-desktop -- -D warnings
-cargo clippy -p tiger-userspace --target x86_64-unknown-none -- -D warnings       # userspace
+cargo clippy -p stoat-kernel --target x86_64-unknown-none -- -D warnings          # kernel
+cargo clippy -p stoat-kernel --target x86_64-unknown-none --features legacy-desktop -- -D warnings
+cargo clippy -p stoat-userspace --target x86_64-unknown-none -- -D warnings       # userspace
 ```
 
 `cargo clippy --workspace` is **not supported**: it compiles the freestanding kernel for the host, where the `std`
 feature that xtask enables on `sha2` is unified into the kernel's dependency graph and fails with `duplicate lang item
-panic_impl`. The kernel built for its own target has no `std` (`cargo tree -p tiger-kernel --target x86_64-unknown-none
--e features -i sha2`). The command passed in 0.4 and stopped being valid when the kernel gained the `tiger-pkg`
+panic_impl`. The kernel built for its own target has no `std` (`cargo tree -p stoat-kernel --target x86_64-unknown-none
+-e features -i sha2`). The command passed in 0.4 and stopped being valid when the kernel gained the `stoat-pkg`
 dependency.
 
 128 MiB boot failure: see [BOOT_MEMORY.md](BOOT_MEMORY.md). `cargo xtask bootlimit` reproduces and guards it.
@@ -1413,14 +1412,14 @@ Known intermittent results (not hidden):
   the host stalled the guest timer). Seen before 2.3.1 as well (`ux` run 9). The scenario then fails at boot.
 * `nettest` depends on the host's DNS (one lookup of example.com); one run failed with a timeout and passed on re-run.
 
-Host free space is checked before every QEMU run (`TIGEROS_MIN_FREE_GIB`, default 1.5 GiB) and passing runs delete
+Host free space is checked before every QEMU run (`STOATOS_MIN_FREE_GIB`, default 1.5 GiB) and passing runs delete
 their own raw guest disks.
 
 ## 2.3.2 reliability
 
 Details: [DND.md](DND.md) (cross-window drag), [BOOT_SELFTEST.md](BOOT_SELFTEST.md) (`userspace: verified`),
 [NETWORKING.md](NETWORKING.md) (DNS fixture), [BOOT_MEMORY.md](BOOT_MEMORY.md) (decompression audit).
-New commands: `cargo xtask dnd` (`TIGEROS_DND_ROUNDS`), `bootstress` (`TIGEROS_BOOTS`, `TIGEROS_BOOT_DATA_MIB`),
+New commands: `cargo xtask dnd` (`STOATOS_DND_ROUNDS`), `bootstress` (`STOATOS_BOOTS`, `STOATOS_BOOT_DATA_MIB`),
 `dnstest`. Every harness timeout now keeps the serial log under `build/failures/` (newest 24) and reports the guest clock.
 
 Matrix on the final tree (logs in `build/p13/`, `summary.txt`): fmt, lint, 527 host tests, debug and release builds,
@@ -1438,10 +1437,10 @@ only `lint`, `xtask test`, `bootlimit` (7/7) and `browser --mem 1024` were rerun
 Not verified: the coarse-host-timer stall end to end (not reproducible on demand); a real allocation failure in the
 decompressor; a forged DNS reply from another source; the guest on real hardware.
 
-TigerMC: commit 2840d47 had added `incremental = false` and `debug = false` for dependencies to the dev profile of
-`TigerMC/Cargo.toml`. `TigerMC/docs/build-times.md` measures dev incremental builds, so that change slowed a workflow the
+StoatMC: commit 2840d47 had added `incremental = false` and `debug = false` for dependencies to the dev profile of
+`horizon-source/Cargo.toml`. `horizon-source/docs/build-times.md` measures dev incremental builds, so that change slowed a workflow the
 project tracks, and dependency line tables are what its backtraces rely on. It only affected build settings (not
-output, profiles or saves). It is reverted; world saves are untouched. If `TigerMC/target` grows again, `cargo clean`
+output, profiles or saves). It is reverted; world saves are untouched. If `horizon-source/target` grows again, `cargo clean`
 or a local `CARGO_INCREMENTAL=0` achieves the same without changing the project.
 
 ## Firefox foundation suite (Phase 1, ABI 1.13, 12 November 2026)
@@ -1520,7 +1519,7 @@ POSIX wait-status change. Logs are in `build/*.log` and the retained validation 
 | `cargo xtask smoke --fault pagefault / stack-overflow / oom` | 8 checks each |
 | `cargo xtask bootlimit` | 7 checks, after re-measuring the budget (below) |
 
-Not run this pass: `bootstress` (20 cold boots), `dnstest`, `dnd`, `stress`, `perf`, `tigermc`, `nspr --run`,
+Not run this pass: `bootstress` (20 cold boots), `dnstest`, `dnd`, `stress`, `perf`, `stoatmc`, `nspr --run`,
 `shots`, and the ported-program suites other than ctest. Their last recorded results remain in the earlier
 matrix above; this pass makes no new claim about them.
 
@@ -1626,7 +1625,7 @@ falling back to TCG. No Mozilla source or shell was rebuilt in this phase.
 
 The reported `terminal: exec: about` (missing trailing space) was reproduced only when the test was invoked with
 `CARGO_TARGET_DIR=target-check`. `build_kernel` ran Cargo with that directory but returned
-`target/x86_64-unknown-none/<profile>/tiger-kernel`; the image builder therefore booted a kernel built earlier, while
+`target/x86_64-unknown-none/<profile>/stoat-kernel`; the image builder therefore booted a kernel built earlier, while
 the newly compiled kernel was never placed in the image. Instrumentation at the completion site showed the
 completion candidate and submitted line both contained `"about "`; the fresh image's raw serial log contains
 `terminal: exec: about ` and the scenario passes.
@@ -1709,7 +1708,7 @@ and LLVM sources, persistent images and user changes were untouched. This is
 still below a full Gecko build budget.
 
 The native-target probe used Rust 1.99.1 (`58cf8f9c3`, 2026-10-13), a temporary
-target JSON with `os=tigeros` and `llvm-target=x86_64-unknown-tigeros`, and the
+target JSON with `os=stoatos` and `llvm-target=x86_64-unknown-stoatos`, and the
 existing `rt-rust` acceptance source. `cargo -Zbuild-std` selected Rust's
 generic Unix PAL. The pinned `libc` crate then failed with:
 
@@ -1718,7 +1717,7 @@ error[E0432]: unresolved import `unistd`
   --> libc-0.2.189/src/new/mod.rs:255:17
 ```
 
-An isolated local TigerOS type table copied the real layouts from
+An isolated local StoatOS type table copied the real layouts from
 `userland/libc/include` (stat, dirent, pthread, signal, socket, stdio-related
 types) and moved the failure into `std` proper. The result was 375 diagnostics,
 including Linux-shaped `stat` fields, missing `AF_UNIX`/`SOL_SOCKET`/`O_CLOEXEC`
@@ -1729,18 +1728,18 @@ upstream `libc`/`std` target-support boundary**, not a successful std build.
 The probe target JSON, local `libc` fork and target directory were removed so
 the tree remains at the verified Phase 2F baseline. Logs are retained at
 `build/phase3a-native-std-probe.log` and `build/phase3a/libc-errors*.log`.
-No SpiderMonkey, XPCOM, Gecko or TigerGlass test was run in Phase 3A; the last
+No SpiderMonkey, XPCOM, Gecko or StoatGlass test was run in Phase 3A; the last
 executed results remain the Phase 2F matrix above.
 
 ## Phase 3B native Rust std (14 November 2026)
 
 The native target now builds `core`, `alloc`, `panic_abort` and `std` from the
-pinned Rust 1.99.1 source with `os=tigeros`, and the resulting program runs in
-TigerOS without Linux platform identity.
+pinned Rust 1.99.1 source with `os=stoatos`, and the resulting program runs in
+StoatOS without Linux platform identity.
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| `cargo xtask rust-native --tcg --mem 1024` | **PASS**: two boots, all required guest markers, `target_os=tigeros=true` | `build/rust-native/boot1-serial.log`, `boot2-serial.log`, `result.txt` |
+| `cargo xtask rust-native --tcg --mem 1024` | **PASS**: two boots, all required guest markers, `target_os=stoatos=true` | `build/rust-native/boot1-serial.log`, `boot2-serial.log`, `result.txt` |
 | Native threads/TLS | **GUEST-VERIFIED**: four threads + barrier + mutex == 4000; 4 TLS threads == 10 | boot 1 |
 | Native ABI comparison | **GUEST-VERIFIED**: C `sizeof`/`offsetof` match Rust `size_of`/`offset_of!` for stat, dirent, pthread mutex/cond, sigaction, msghdr, sockaddr_in, timespec, iovec, pthread_t, sigset_t | boot 1 |
 | Native filesystem | **GUEST-VERIFIED**: write/sync/read, metadata, directory create/read/rename/remove, seek | boot 1 |
@@ -1816,9 +1815,9 @@ pass, so the older history remains in the tree.
 | Check | Result | Evidence |
 | --- | --- | --- |
 | `cargo xtask lint` | **PASS** after formatting the touched files | `build/phase2-lint4.log` |
-| `cargo test --workspace --exclude tiger-kernel` | **PASS** | `build/phase2-hosttests.log` |
-| `cargo check -p tiger-kernel` (base and `ioapic-intx-test`) | **PASS** | terminal runs after the final kernel edits |
-| `cargo check -p tiger-client-apps` | **PASS** | terminal run after the final System-panel layout edit |
+| `cargo test --workspace --exclude stoat-kernel` | **PASS** | `build/phase2-hosttests.log` |
+| `cargo check -p stoat-kernel` (base and `ioapic-intx-test`) | **PASS** | terminal runs after the final kernel edits |
+| `cargo check -p stoat-client-apps` | **PASS** | terminal run after the final System-panel layout edit |
 | `cargo xtask hardware --tcg --mem 512` | **PASS, 7/7 variants, 0 failures** | `build/phase2-hardware-full.log`, `build/validation/hardware/*/result.txt` |
 | q35 IOAPIC INTx, 1 vCPU | **PASS, 19 checks** | GSI 23/vector `0x60`; `completion interrupt verified (1 so far)` |
 | q35 IOAPIC INTx, 2 vCPUs exposed | **PASS, 19 checks** | same real completion; only the BSP runs |
@@ -1872,7 +1871,7 @@ a physical block device or issued a storage write command to AHCI/NVMe.
 | `q35-smp1`, `q35-smp4`, `pc-smp2`, `q35-gpt-target` | **PASS, 19/19/19/21 checks** | baseline ACPI/PCI/sysfs and read-only installer paths, including the new `/sys/block` and `/sys/usb` reads |
 | `q35-ioapic-intx`, `q35-ioapic-intx-smp2`, `pc-intx-fallback` | **PASS, 21 checks each** | Phase 2 IOAPIC and PIC fallback paths unchanged; real virtio-blk completion still observed |
 | `cargo xtask lint` | **PASS** | `build/phase3-lint-final.log`; formatting, default host crates, kernel, legacy desktop and userspace all clean |
-| `cargo test --workspace --exclude tiger-kernel` | **PASS, 560 tests** | `build/phase3-hosttests.log` |
+| `cargo test --workspace --exclude stoat-kernel` | **PASS, 560 tests** | `build/phase3-hosttests.log` |
 | `cargo xtask smoke --release --tcg --mem 128` | **PASS, 94/94** | final-source rerun: `build/phase3-smoke-release128-final.log`; legacy desktop and second boot |
 | `cargo xtask smoke --tcg --mem 512` | **PASS, 94/94** | `build/phase3-smoke-debug512.log`; debug desktop and second boot |
 | `cargo xtask smoke02 --tcg --mem 512` | **PASS, 150/150** | `build/phase3-smoke02.log`; full graphical session and persistence reboot |
@@ -1896,7 +1895,7 @@ INFO  xhci: port 5: connected speed=3 pls=7 reset_ok=true
 INFO  xhci: device slot 1 addressed on port 5; HID transfers NOT STARTED
 INFO  block: name=sata0 controller=ahci ... read_only=true flush=false state=ready-polling
 INFO  block: name=nvme0n1 controller=nvme ... read_only=true flush=false state=ready-polling
-INFO  block: name=TIGERDATA controller=virtio-blk ... read_only=false flush=true state=mounted-cowfs
+INFO  block: name=STOATDATA controller=virtio-blk ... read_only=false flush=true state=mounted-cowfs
 ```
 
 The AHCI and NVMe completion paths are polling with bounded wall-clock
@@ -1959,8 +1958,8 @@ INFO  xhci: configuration slot=2 value=1 interface=0 class=3 subclass=1 protocol
 INFO  xhci: HID report descriptor slot=2 interface=0 bytes=52 first=[05, 01, 09, 02, ...]
 INFO  xhci: mouse ready slot=2 port=6 vendor=0627 product=0001 interface=0 class=3 endpoint=0x81 dci=3 max_packet=4 interval=7 report=4
 INFO  xhci: keyboard report modifiers=0x02 usages=[0b, 00, 00, 00, 00, 00]
-INFO  user: tiger-terminal: terminal: exec: help
-INFO  user: tiger-terminal: terminal: exec: open about
+INFO  user: stoat-terminal: terminal: exec: help
+INFO  user: stoat-terminal: terminal: exec: open about
 INFO  xhci: mouse event ButtonDown(Left) x=760 y=460 buttons=down
 INFO  desktop: pointer button event ButtonDown(Left) at (760, 460)
 INFO  wm: focus window 1
@@ -2141,7 +2140,7 @@ regression.
   writers; see the audit).
 - The remaining TIG-SEC-002 cases and the historical SMP corruption.
 - `cargo xtask lint` (fmt check plus clippy `-D warnings` for the kernel and
-  userspace targets) and `cargo test --workspace --exclude tiger-kernel` pass.
+  userspace targets) and `cargo test --workspace --exclude stoat-kernel` pass.
 
 ## Phase 23 native platform expansion (18 November 2026)
 
@@ -2157,7 +2156,7 @@ serial; every failure below is retained rather than overwritten.
 | libpng port | **PASS**, 8 `png-*` checks, `c-rt-png.elf` 144,360 bytes, built from unmodified `build/ext/firefox-52.9.0esr/media/libpng` | `build/firefox-runtime/serial.log`; provenance in `userland/ports/libpng/README.md` |
 | `cargo xtask bootlimit --tcg` | **PASS**, 7/7: product initramfs 2587 KiB boots at 128 MiB, 2816 KiB budget boots, 7600 KiB does not and the same image boots at 512 MiB, damaged member skipped | `build/validation/phase23-bootlimit.log` |
 | `cargo xtask lint` | **PASS**: formatting, host crates, kernel, legacy desktop, userspace; Clippy `-D warnings` clean | `build/validation/phase23-lint.log` |
-| `cargo test --workspace --exclude tiger-kernel` | **PASS**: 26 host test binaries, 0 failures | `build/validation/phase23-host-tests.log` |
+| `cargo test --workspace --exclude stoat-kernel` | **PASS**: 26 host test binaries, 0 failures | `build/validation/phase23-host-tests.log` |
 | `cargo xtask smoke02 --tcg --mem 1024` | **PASS**, 150 checks, 0 failed, two boots (desktop, GUI, persistence and the full regression set) | `build/validation/phase23-smoke02.log`; run `debug-tcg-1024m-desktop02-disk128m-run24` |
 | Previous failed C gates | Retained under `build/ctest-failed-1795031385`, `-1795031589`, `-1795031834`, `-1795032157`, `-1795032334`, `-1795032474`. Two real defects were found, not test weakness: a blocking timer read left its deadline in `net_deadline`, so the next `epoll_wait` believed its timeout had already expired; and a timer expiry did not wake a sleeping readiness wait. The fix advances timers once per scheduler turn and wakes readiness sleepers on an actual new expiration, clearing the read deadline when the read completes. The unmodified `epoll_result == 1` and 5 ms minimum-wait assertions then passed | those directories |
 
@@ -2190,7 +2189,7 @@ failure is retained; no assertion was loosened to make a run pass.
 | `cargo xtask dnstest --tcg` (128 MiB) | **FAIL**: 28/29. Limine prints `PANIC: High memory allocator: Out of memory` loading the initramfs before kernel entry, so the guest prints nothing. Reproduced twice (`phase24-dnstest.log`, `phase24-dnstest-128b.log`); VGA capture `build/validation/dns-screen.png`. The 128 MiB + virtio-net + 16 MiB data disk hole is now smaller than the 5845 KiB payload (Phase 22: 5820 KiB fit). The product boot path at 128 MiB still passes `bootlimit`; this fixture should be run at 512 MiB until the payload margin is recovered. | `phase24-dnstest-128b.log` |
 | `cargo xtask bootlimit --tcg` | **PASS**, 7/7: product initramfs 2599 KiB boots at 128 MiB, the 2816 KiB budget boots, 7600 KiB does not and boots at 512 MiB, damaged member skipped | `build/validation/phase24-bootlimit.log` |
 | `cargo xtask lint` | **PASS**: formatting, host crates, kernel, legacy desktop, userspace; Clippy `-D warnings` clean | `build/validation/phase24-lint.log` |
-| `cargo test --workspace --exclude tiger-kernel` | **PASS**, 0 failures | `build/validation/phase24-host-tests.log` |
+| `cargo test --workspace --exclude stoat-kernel` | **PASS**, 0 failures | `build/validation/phase24-host-tests.log` |
 
 ### First failures and fixes
 
@@ -2227,7 +2226,7 @@ not changed.
 ## Phase 28 native typography (19 November 2026)
 
 Real FreeType 2.7.1 and HarfBuzz 1.4.1 (with UCDN) now shape and rasterize text
-in a native Ring 3 TigerGlass window. The evidence is the **Tiger Type** C app,
+in a native Ring 3 StoatGlass window. The evidence is the **Stoat Type** C app,
 not a host rendering or a bitmap-font mock. Details and limits are in
 [TYPOGRAPHY.md](TYPOGRAPHY.md); the Firefox matrix row is updated in
 [FIREFOX_REQUIREMENTS.md](FIREFOX_REQUIREMENTS.md).
@@ -2251,7 +2250,7 @@ not a host rendering or a bitmap-font mock. Details and limits are in
 ### First failures and fixes
 
 * The first boot panicked in `spawn_path` with `invalid ELF64 executable`:
-  `fontdemo` asked for a 1024 KiB stack and `tiger-elf` caps user stacks at
+  `fontdemo` asked for a 1024 KiB stack and `stoat-elf` caps user stacks at
   512 KiB. The demo now uses the maximum supported 512 KiB, and `elf-inspect`
   reports out-of-range GNU_STACK requests instead of calling them loadable.
 * The first successful boot showed an empty client surface: the startup app's
@@ -2285,7 +2284,7 @@ not a host rendering or a bitmap-font mock. Details and limits are in
   anti-aliased glyphs; the independent 51-row ink check prevents a single
   bright artifact from passing.
 * The generic C-program builder tried to compile `fontdemo.c` and later
-  `tiger_text.c` without the FreeType/HarfBuzz include paths, breaking `ctest`.
+  `stoat_text.c` without the FreeType/HarfBuzz include paths, breaking `ctest`.
   Both are now excluded there and built only by their port functions in
   `cports`; `ctest` passes 67/67.
 
@@ -2296,9 +2295,9 @@ not a host rendering or a bitmap-font mock. Details and limits are in
 * ICU, Gecko/Firefox execution, platform font enumeration or a Gecko graphics
   adapter.
 * Shipping the shaped path in the product image or the release product gate.
-  Product Notes still uses the `fontdue` bitmap path; `tiger-notes-text` is a
+  Product Notes still uses the `fontdue` bitmap path; `stoat-notes-text` is a
   feature-gated 1024 MiB fixture. The release product rebuild is also blocked by
-  a pre-existing `tiger-terminal` size check (385 KiB against 380 KiB), which is
+  a pre-existing `stoat-terminal` size check (385 KiB against 380 KiB), which is
   unrelated to the shaped feature and was not raised.
 * Per-cluster font fallback, bidi reordering and a shared text service for other
   Rust apps.
@@ -2339,7 +2338,7 @@ peer verification, DNS resolution and enumeration, descriptor exhaustion and
 recovery, and thread exhaustion, shutdown and recovery.
 
 The integrated program (`userland/ports/nspr/nsprmoz.c`) reads
-`/usr/share/tiger/nspr-mozilla.conf`, starts a worker that writes its own file,
+`/usr/share/stoat/nspr-mozilla.conf`, starts a worker that writes its own file,
 waits on a condvar with a timeout, connects to the host, exchanges an HTTP
 request and response, joins the worker, writes a report file, seeks and reads it
 back, and exits with `PR_ProcessExit`.
@@ -2347,7 +2346,7 @@ back, and exits with `PR_ProcessExit`.
 ### Shaped Notes package acceptance
 
 `cargo xtask notes-package --tcg --mem 1024` installs the real 1 941 KiB
-`tiger.notes.text-1.0.0.tapp` with the package manager, launches it by name,
+`stoat.notes.text-1.0.0.sapp` with the package manager, launches it by name,
 opens the package's own `share/typography.txt`, lays it out with ICU bidi and
 the package's font faces, edits with undo and redo, saves 413 bytes into the
 package directory, closes, restarts, reopens the saved document byte-for-byte,
@@ -2359,7 +2358,7 @@ screenshots to `build/notes-package/screenshots/`.
 
 1. **`PR_Connect` failed with `PR_INVALID_ARGUMENT_ERROR` (-5987).** NSPR's
    `_MD_unix_get_nonblocking_connect_error` reads `getsockopt(SO_ERROR)` after a
-   connect completes. TigerOS had no `GETSOCKOPT`, and the libc returned
+   connect completes. StoatOS had no `GETSOCKOPT`, and the libc returned
    `ENOPROTOOPT`, which NSPR translated into an invalid argument. ABI 1.19 adds
    call 127 with `SO_ERROR` (report and clear) and feature bit 28.
 2. **The new call still failed with `PR_NOT_IMPLEMENTED_ERROR` (-5992).** The
@@ -2374,10 +2373,10 @@ screenshots to `build/notes-package/screenshots/`.
    had served three requests.** NSPR reports `PR_WOULD_BLOCK_ERROR` immediately
    on a nonblocking descriptor instead of waiting out the timeout, so the check
    now polls for readability first — the real API contract, not a relaxed test.
-5. **`ctest` failed to compile `userland/programs/tiger_text_test.c`**
-   (`tiger_text.h` not found). It is the typography gate's program and needs the
+5. **`ctest` failed to compile `userland/programs/stoat_text_test.c`**
+   (`stoat_text.h` not found). It is the typography gate's program and needs the
    text port's include path; the generic C builder now excludes it, exactly as
-   it already excluded `fontdemo` and `tiger_text`.
+   it already excluded `fontdemo` and `stoat_text`.
 
 ### New native interfaces
 
@@ -2404,7 +2403,7 @@ screenshots to `build/notes-package/screenshots/`.
 | Gate | Result |
 | --- | --- |
 | `cargo xtask lint` | clean |
-| `cargo test --workspace --exclude tiger-kernel` | 609 passed |
+| `cargo test --workspace --exclude stoat-kernel` | 609 passed |
 | `cargo xtask ctest --tcg --mem 1024` | 67/67, two boots |
 | `cargo xtask firefox-foundation --tcg --mem 1024` | 24/24 |
 | `cargo xtask firefox-runtime --tcg --mem 1024` | 144/144 |
@@ -2420,7 +2419,7 @@ screenshots to `build/notes-package/screenshots/`.
 | `cargo xtask nspr --tcg --mem 512` | 64/64 + 18/18 |
 | `cargo xtask notes-package --tcg --mem 1024` | 29/29 |
 
-The `ctest` rerun followed the `tiger_text_test.c` build fix, and the second
+The `ctest` rerun followed the `stoat_text_test.c` build fix, and the second
 rerun followed the C runner's ABI and NSPR-summary expectations. Earlier failing
 logs are retained under `build/ctest-failed-*/`. `interactions`, `ux`,
 `audiotest`, `hardware`, `smp` and `disk-fault` were not rerun.
@@ -2430,14 +2429,14 @@ logs are retained under `build/ctest-failed-*/`. `interactions`, `ux`,
 | Gate | Result | Evidence |
 | --- | --- | --- |
 | `cargo xtask lint` | clean | `build/phase31/lint.log` |
-| `cargo test --workspace --exclude tiger-kernel` | 609 passed, 0 failed | `build/phase31/host-tests.log` |
+| `cargo test --workspace --exclude stoat-kernel` | 609 passed, 0 failed | `build/phase31/host-tests.log` |
 | `cargo xtask ctest --tcg --mem 1024` | 67/67, two boots | `build/phase31/ctest.log` |
 | `cargo xtask nspr --tcg --mem 512` | `pass=64 fail=0` + `pass=18 fail=0`, 3 host requests | `build/phase31/nspr.log` |
 | `cargo xtask nettest --tcg --mem 512` | 8/8 | `build/phase31/nettest.log` |
 | `cargo xtask dnstest --tcg --mem 512` | 29/29 | `build/phase31/dnstest.log` |
 | `cargo xtask listentest --tcg --mem 512` | 14/14: idle listener not readable, `EAGAIN`, blocking accept of a host connection, four pending, fifth dropped on overflow, later accept still works | `build/phase31/listentest.log`, `build/listentest/` |
 | `cargo xtask nss --tcg --mem 512` | 33 checks, `SUMMARY fail=0` | `build/nss/serial.log`, `build/nss/result.txt` |
-| `TIGEROS_QEMU_CPU=max cargo xtask nss --tcg --mem 512` | 33 checks, `fail=0`; entropy report `strong`, 4352 bits, 64 RDRAND words | `build/nss/` (rerun overwrites the default-CPU log) |
+| `STOATOS_QEMU_CPU=max cargo xtask nss --tcg --mem 512` | 33 checks, `fail=0`; entropy report `strong`, 4352 bits, 64 RDRAND words | `build/nss/` (rerun overwrites the default-CPU log) |
 | `cargo xtask firefox-foundation --tcg --mem 1024` | 24/24 | `build/phase31/ff-foundation.log` |
 | `cargo xtask firefox-runtime --tcg --mem 1024` | 144/144 | `build/phase31/ff-runtime.log` |
 | `cargo xtask smoke02 --tcg --mem 1024` | 150/150 | `build/phase31/smoke02.log` |
@@ -2461,7 +2460,7 @@ Reset baseline: GitHub `origin/main` at `d16b3b3`. Gecko checkout pinned at
 | --- | --- | --- |
 | `cargo xtask xpcom-string --tcg --mem 512` | **21/21 guest checks, 0 failures**, `done=true`, totals matched, no kernel exception | `build/xpcom-string/serial.log`, `build/xpcom-string/result.txt` |
 | Source compile | 28 C++ objects: 13 `xpcom/string` units (including `RustStringAPI.cpp`), `nsTArray.cpp`, `nsCRTGlue.cpp`, `mfbt/Assertions.cpp`, six double-conversion formatting units, three mozalloc units, `mozglue/misc/Printf.cpp`, the test and the OOM hook | `build/xpcom-string/logs/` |
-| Rust `nsstring` bridge | `libtiger_nsstring.a`, 4 575 762 bytes (`sha256 3f74ae625fcd4f0aa8c556e9863ebfd3e2862e39516b5a9988a5d0b83216370b`); the linked test resolves `nsstring_fallible_append_utf8_impl` and `nsstring_fallible_append_latin1_impl` from it through `NS_ConvertUTF8toUTF16`/`NS_ConvertASCIItoUTF16`; built with `target_os=tigeros` std and vendored `encoding_rs 0.8.35`/`bitflags 2.9.0` | `build/xpcom-string/logs/nsstring.log`, `build/xpcom-string/serial.log` |
+| Rust `nsstring` bridge | `libstoat_nsstring.a`, 4 575 762 bytes (`sha256 3f74ae625fcd4f0aa8c556e9863ebfd3e2862e39516b5a9988a5d0b83216370b`); the linked test resolves `nsstring_fallible_append_utf8_impl` and `nsstring_fallible_append_latin1_impl` from it through `NS_ConvertUTF8toUTF16`/`NS_ConvertASCIItoUTF16`; built with `target_os=stoatos` std and vendored `encoding_rs 0.8.35`/`bitflags 2.9.0` | `build/xpcom-string/logs/nsstring.log`, `build/xpcom-string/serial.log` |
 | `cargo xtask ctest --tcg --mem 512` | 67/67, two boots, persistence intact after the libc `memalign` addition | `build/phase41-ctest-review.log`, `build/ctest/boot1-serial.log`, `build/ctest/boot2-serial.log` |
 | Link | static x86-64 ELF, 863 208 bytes (`sha256 129a007a8e49680fd3ce4131930e753cde683a3b700efc4e9a92b4aa8c6299d7`), base `0x400000`, page-aligned LOAD segments | `build/xpcom-string/logs/link.log`, `build/xpcom-string/xpcom-string-test.elf` |
 
@@ -2498,10 +2497,10 @@ Baseline: HEAD `aab098f` (the Phase 41 commit). Gecko checkout pinned at
 | `cargo xtask xpcom-core --tcg --mem 512` | **43/43 guest checks, 0 failures**, `done=true`, totals matched, no kernel exception | `build/xpcom-core/serial.log`, `build/xpcom-core/result.txt` |
 | `cargo xtask xpcom-string --tcg --mem 512` | 21/21 after moving the shared compile closure into `xpcom_build.rs` | `build/xpcom-string/serial.log` |
 | `cargo xtask ctest --tcg --mem 512` | 67/67, two boots, persistence intact | `build/phase42-ctest-final.log` |
-| `cargo clippy -p xtask` | exit 0; only the pre-existing `tigerdev.rs` `vec_init_then_push` warning | terminal output |
+| `cargo clippy -p xtask` | exit 0; only the pre-existing `stoatdev.rs` `vec_init_then_push` warning | terminal output |
 | Source compile | 30 C++ objects: 26-unit string closure, `nsISupportsImpl.cpp`, `nsCOMPtr.cpp`, the test and the OOM hook | `build/xpcom-core/logs/` |
-| Header generation | 22 root headers: `ErrorList.h`, 15 `xpcom/threads` interfaces, `nsISupports`, `nsrootidl`, `nsIInputStream`, `nsIOutputStream`, `nsITigerProbe` and `nsRegionFwd.h`, all from Mozilla's emitters | `build/xpcom-core/logs/xpidl.log`, `logs/error-list.log` |
-| Rust `nsstring` bridge | `libtiger_nsstring.a`, 4 575 762 bytes (`sha256 3f74ae625fcd4f0aa8c556e9863ebfd3e2862e39516b5a9988a5d0b83216370b`), deterministically rebuilt | `build/xpcom-core/logs/nsstring.log` |
+| Header generation | 22 root headers: `ErrorList.h`, 15 `xpcom/threads` interfaces, `nsISupports`, `nsrootidl`, `nsIInputStream`, `nsIOutputStream`, `nsIStoatProbe` and `nsRegionFwd.h`, all from Mozilla's emitters | `build/xpcom-core/logs/xpidl.log`, `logs/error-list.log` |
+| Rust `nsstring` bridge | `libstoat_nsstring.a`, 4 575 762 bytes (`sha256 3f74ae625fcd4f0aa8c556e9863ebfd3e2862e39516b5a9988a5d0b83216370b`), deterministically rebuilt | `build/xpcom-core/logs/nsstring.log` |
 | Link | static x86-64 ELF, 781 680 bytes (`sha256 c4e0bf970add152c7220270747ebcb38d72ee50e15439aed0d98ba44e7c7a67b`), base `0x400000`, page-aligned LOAD segments, `--gc-sections` drops the unused `ProxyDeleteVoid` runnable | `build/xpcom-core/logs/link.log` |
 | Guest memory | `XPCOM-CORE-MEM live=6656 arena=65536 arenas=1` at exit | `build/xpcom-core/serial.log` |
 
@@ -2517,7 +2516,7 @@ pointer, and `CallQueryInterface` success/failure; interface methods (`add`,
 cross-thread and 4 000-pair stress checks.
 
 Platform correction: `mfbt/DbgMacro.h` no longer hides `mozilla::DebugValue`
-on TigerOS. The old branch assumed libc++ had no streams, which Phase 23
+on StoatOS. The old branch assumed libc++ had no streams, which Phase 23
 invalidated; `nsCOMPtr.h` does not compile without `DebugValue`. The change is
 recorded in `toolchain/mozilla/0002-spidermonkey-configure-and-ostream.patch`,
 and the gate fails with an actionable message if a checkout still has the stale
@@ -2584,12 +2583,12 @@ vulnerability-free; the residual trust boundaries are listed below.
   condition-variable handshake makes the main release happen first, every
   create/join is checked, failed joins leak rather than race, and stress
   arguments live on the heap until all joins succeed.
-- **Suppressed diagnostics.** TigerOS test and OOM sources now compile with
+- **Suppressed diagnostics.** StoatOS test and OOM sources now compile with
   `-Wall -Wextra -Werror`; Mozilla headers are `-isystem`, and only the
   wrapper's link-time flags are exempted from the unused-argument diagnostic.
 - **Reproducibility.** The malformed trailing `shell/moz.build` hunk in patch
   `0002` was removed, and the four previously unrecorded JS shell/runtime edits
-  are now `0003-tigeros-js-shell-runtime.patch`. All three patches apply to a
+  are now `0003-stoatos-js-shell-runtime.patch`. All three patches apply to a
   pristine pinned tree, and the five audited files match byte-for-byte.
 - **Shutdown and QMP.** QEMU shutdown has a bounded wait, and a failure to
   reap it now fails the gate instead of being ignored. QMP setup failure kills
@@ -2628,14 +2627,14 @@ sparse checkout still has no `dom/`, `layout/` or `gfx/` sources, and the objdir
 is `MOZ_BUILD_APP=js`; YouTube remains unsupported.
 
 
-## Phase 46 TigerBrowser Turbo (24 November 2026)
+## Phase 46 StoatBrowser Turbo (24 November 2026)
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| Host engine and HTTP tests | **93/93**, 0 failed | `cargo test -p tiger-client-apps --lib --offline`; includes gzip/deflate round trip, corruption and decompression-bound tests, cache policy, keep-alive and the synthetic 13,506-node engine benchmark |
-| Kernel builds without warnings | PASS | `cargo check -p tiger-kernel` and `cargo check -p tiger-kernel --features legacy-desktop`; the product kernel omits the `legacy-desktop` browser, and the Ring 3 build keeps `http-compression` by default |
+| Host engine and HTTP tests | **93/93**, 0 failed | `cargo test -p stoat-client-apps --lib --offline`; includes gzip/deflate round trip, corruption and decompression-bound tests, cache policy, keep-alive and the synthetic 13,506-node engine benchmark |
+| Kernel builds without warnings | PASS | `cargo check -p stoat-kernel` and `cargo check -p stoat-kernel --features legacy-desktop`; the product kernel omits the `legacy-desktop` browser, and the Ring 3 build keeps `http-compression` by default |
 | Browser acceptance | **59/59**, 0 failed, two boots | `cargo xtask browser --tcg --mem 1024`; `build/final-acceptance3.log` |
-| Performance fixture and live sites | **24/24** in each of 3 runs | `TIGER_BROWSER_PERF=1 cargo xtask browser --tcg --mem 1024`; `build/turbo-visible.log`, `build/turbo-visible1.log`, `build/turbo-visible2.log` |
+| Performance fixture and live sites | **24/24** in each of 3 runs | `STOAT_BROWSER_PERF=1 cargo xtask browser --tcg --mem 1024`; `build/turbo-visible.log`, `build/turbo-visible1.log`, `build/turbo-visible2.log` |
 | 128 MiB boot limit | **7/7** | `cargo xtask bootlimit --tcg`; `build/final-bootlimit5.log`. The 7600 KiB image fails at 128 MiB and boots at 512 MiB; the 2704 KiB budget and damaged product image boot at 128 MiB |
 | Boot-memory regression | FOUND AND FIXED | The first final build failed a padded 2768 KiB module at 128 MiB (payload 6070 KiB); the 2704 KiB module (payload 6007 KiB) booted. `MODULE_BUDGET_KIB` lowered to 2704; zero headroom remains. Detail in `docs/BOOT_MEMORY.md` |
 | Performance evidence | RETAINED | Wikipedia/GitHub wall medians 4.983 s/5.063 s from three samples; fetch medians 3.871 s/4.854 s; local cold/warm medians 2.151 s/1.437 s; warm cache 7 hits and 0 new requests. The 20.72 s/7.44 s baseline is the supplied Phase 46 figure, not a same-session control |
@@ -2645,11 +2644,11 @@ few for a meaningful p95), JavaScript, images, HTTP/2, Brotli and a persistent
 disk cache. YouTube still fails before HTML, and that failure is not counted as
 a speedup.
 
-## Phase 48 Tiger Browser PNG images (26 November 2026)
+## Phase 48 Stoat Browser PNG images (26 November 2026)
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| Host engine tests | **97/97** | `cargo test -p tiger-client-apps --lib --offline`; new PNG tests cover exact RGBA pixels, palette `tRNS`, all five filters, and truncated/corrupt/oversized rejection |
+| Host engine tests | **97/97** | `cargo test -p stoat-client-apps --lib --offline`; new PNG tests cover exact RGBA pixels, palette `tRNS`, all five filters, and truncated/corrupt/oversized rejection |
 | Browser acceptance | **65/65**, 0 failed, two boots | `cargo xtask browser --tcg --mem 1024`; `build/browser-image6.log`, run 18 |
 | PNG subresource | PASS | Guest requested `/quadrants.png`, logged `image ... 64x48 decoded`, and all four quadrant colours are in the screenshot |
 | `kerncode.art` live probe | RECORDED, NOT ASSERTED TO RENDER | HTTPS refused with `the site's certificate is not valid for this address`; HTTP loaded 2,174 nodes / 711 items / 15 links. JavaScript, web fonts and most modern CSS remain unsupported |
@@ -2663,8 +2662,8 @@ sampling, real hardware.
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| Gfx host suite | **108/108** | `cargo test -p tiger-gfx --lib --offline`; `build/gfx-final.log` |
-| Engine host suite | **104/104** | `cargo test -p tiger-client-apps --lib --offline`; `build/browser-host-final.log`. New assertions cover wrapped flex geometry, absolute/relative/fixed offsets and stacking, transform-affected geometry, and browser-path pixels for gradient/radius/shadow/opacity |
+| Gfx host suite | **108/108** | `cargo test -p stoat-gfx --lib --offline`; `build/gfx-final.log` |
+| Engine host suite | **104/104** | `cargo test -p stoat-client-apps --lib --offline`; `build/browser-host-final.log`. New assertions cover wrapped flex geometry, absolute/relative/fixed offsets and stacking, transform-affected geometry, and browser-path pixels for gradient/radius/shadow/opacity |
 | Guest browser acceptance | **82 checks, 0 failed, exit 0**, two boots | `cargo xtask browser --tcg --mem 1024`; `build/browser-final.log`, run 22 |
 | Advanced fixture | PASS, every feature framebuffer-sampled | Probe geometry: `f1=(40,0,100,30)`, `f3=(40,40,…)`, `abs=(70,100)`, `rel=(55,90)`, `rot=(50,160,64,64)`, `scaled=(180,224,40,20)`, `lin=(40,244,120,30)`, `rad=(40,274)`, `round=(40,334)`, `shadow=(40,378)`, `opacity=(40,448)`, `pink=(60,478)`, `fixed=(932,512)` |
 | Transform paint | PASS | 45-degree rotate paints `#ff00aa` top, `#00ffaa` right, `#ffaa00` bottom, `#00aaff` left; translate+scale paints brown at the moved/enlarged box |
@@ -2687,8 +2686,8 @@ was changed.
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| Gfx host suite | **108/108** | `cargo test -p tiger-gfx --lib --offline` |
-| Engine host suite | **111/111** | `cargo test -p tiger-client-apps --lib --offline`. Five new CSS tests, one layout test and one browser framebuffer test. The framebuffer test compares every pixel of a var-driven gradient/radius/shadow/opacity/text page with its literal equivalent |
+| Gfx host suite | **108/108** | `cargo test -p stoat-gfx --lib --offline` |
+| Engine host suite | **111/111** | `cargo test -p stoat-client-apps --lib --offline`. Five new CSS tests, one layout test and one browser framebuffer test. The framebuffer test compares every pixel of a var-driven gradient/radius/shadow/opacity/text page with its literal equivalent |
 | Custom-property host assertions | PASS | `:root` inheritance through a nested `span`, id/class/type specificity and equal-specificity source order, `var(--missing, var(--good, …))`, typed `rgba()` fallback, a two-property cycle, `initial`, an unresolved declaration leaving the earlier cascade winner, and var-directed gradient/radius/shadow/opacity values |
 | Guest browser acceptance | **88 checks, 0 failed, exit 0**, two boots | `cargo xtask browser --tcg --mem 1024`; `build/browser-vars.log`, run 23 (`build/validation/debug-tcg-1024m-browser-disk128m-run23`) |
 | Custom-property fixture | PASS, 5 checks | `/vars.html` probes: `vroot=(40,0,50,20)`, `vinherit=(40,20,60,20)`, `vgrad=(40,40,120,40)`, `vfallback=(40,80,60,20)`, `vnested=(40,100,70,20)`, `vshadow=(40,120,50,30)`, `vcycle=(40,150,40,20)`, `vinitial=(40,170,40,20)`, `vpink=(60,190,70,30)`. Framebuffer checks cover `:root`/nested inheritance, fallback, gradient endpoints, radius-clipped corner, shadow body/soft edge, cycle/`initial` fallback and z-order |
@@ -2713,8 +2712,8 @@ changed.
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| Gfx host suite | **108/108** | `cargo test -p tiger-gfx --lib --offline` |
-| Engine host suite | **121/121** | `cargo test -p tiger-client-apps --lib --offline`. Ten new tests: keyframe/shorthand parsing, the clock and forwards fill, delay plus backwards fill and easing, infinite alternate iterations, transform interpolation and partial keyframe lists, `var()` inside keyframes and later-definition precedence, `:nth-child()`/`:nth-of-type()`, animated width in layout, translated-layer pixels, and animated opacity/translation in the framebuffer |
+| Gfx host suite | **108/108** | `cargo test -p stoat-gfx --lib --offline` |
+| Engine host suite | **121/121** | `cargo test -p stoat-client-apps --lib --offline`. Ten new tests: keyframe/shorthand parsing, the clock and forwards fill, delay plus backwards fill and easing, infinite alternate iterations, transform interpolation and partial keyframe lists, `var()` inside keyframes and later-definition precedence, `:nth-child()`/`:nth-of-type()`, animated width in layout, translated-layer pixels, and animated opacity/translation in the framebuffer |
 | Animation timeline assertions | PASS | At 0/500/1000 ms opacity is 0/0.5/1; a 500 ms delay holds the start; `backwards` shows the first frame during the delay; `forwards` holds after the end; `alternate` reverses iteration two; `steps(2,end)` maps 0.25→0 and 0.75→0.5; `ease` passes linear at halfway; a keyframe list with only `to` starts from the element's base value |
 | `:nth-child` matching | PASS | `p:nth-child(2n+1)` matches children 1 and 3, `p:nth-child(3)` child 3, `p:nth-of-type(3)` the third paragraph, `p:nth-child(even)` child 4. The `+` in `an+b` is no longer mistaken for a sibling combinator |
 | Transform compositing | PASS | `translateX(80px)` paints the box at x=80..120 and leaves the origin empty. The layer blit now includes the matrix's `e`/`f` translation; before this phase it was dropped, so translate-only transforms did not move pixels |
@@ -2742,8 +2741,8 @@ certificate validation was changed.
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| Gfx host suite | **108/108** | `cargo test -p tiger-gfx --lib --offline`; `build/gfx52.log`, exit 0 |
-| Engine host suite | **127/127** | `cargo test -p tiger-client-apps --lib --offline`; `build/test5.log`, exit 0. Six new tests: `:hover`/`:focus` matching and computed styles, a losing `opacity:0` reveal not hiding a visible cascade winner, two comma-separated animations coexisting, transition shorthand and longhand slots, a measured midpoint value, and gradient glyph pixels in the framebuffer |
+| Gfx host suite | **108/108** | `cargo test -p stoat-gfx --lib --offline`; `build/gfx52.log`, exit 0 |
+| Engine host suite | **127/127** | `cargo test -p stoat-client-apps --lib --offline`; `build/test5.log`, exit 0. Six new tests: `:hover`/`:focus` matching and computed styles, a losing `opacity:0` reveal not hiding a visible cascade winner, two comma-separated animations coexisting, transition shorthand and longhand slots, a measured midpoint value, and gradient glyph pixels in the framebuffer |
 | Guest browser acceptance | **105 checks, 0 failed, exit 0**, two boots | `cargo xtask browser --tcg --mem 1024`; `build/browser52.log`, run 26 (`build/validation/debug-tcg-1024m-browser-disk128m-run26`) |
 | Transition fixture | PASS, 8 new checks | `/motion.html`: initial `tbox=(40,0,60,30)` painted `#e53935`, `fbox=(40,50,80,30)`; hover logs `transition width from=60.0px to=140.0px value=103.5px at=652ms` and `background-color ... value=#796495`; midpoint frame painted `#83608b`; end `tbox=(40,0,140,30)` painted `#1e88e5` with `transitions settled applied=3`; a 600 ms idle window logs no transition or render lines; moving away logs `from=140.0px to=60.0px value=99.5px at=608ms` and returns to 60 px; clicking the `tabindex` element logs focus width `value=104.5px at=306ms`, background `#0d75a9`, and geometry `fbox=(40,50,120,40)` painted `#00aaff` |
 | Animation cascade | PASS | Host test: `.fade-in{opacity:0;transform:translateY(20px);animation:fade-in-up .8s forwards}` plus a later `animation` declaration leaves opacity 1 and no transform, while a lone reveal keeps opacity 0. On the live page this is what makes the H1 visible while `gradient-shift` runs |
@@ -2771,8 +2770,8 @@ certificate validation was changed.
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| Gfx host suite | **108/108** | `cargo test -p tiger-gfx --lib --offline`; `build/gfx53.log`, exit 0 |
-| Engine host suite | **130/130** | `cargo test -p tiger-client-apps --lib --offline`. Three new tests: nested `calc`/`min`/`max`/`clamp` with units and clamping order, math in opacity/flex numbers, and `:active` matching the pressed element and its ancestors |
+| Gfx host suite | **108/108** | `cargo test -p stoat-gfx --lib --offline`; `build/gfx53.log`, exit 0 |
+| Engine host suite | **130/130** | `cargo test -p stoat-client-apps --lib --offline`. Three new tests: nested `calc`/`min`/`max`/`clamp` with units and clamping order, math in opacity/flex numbers, and `:active` matching the pressed element and its ancestors |
 | Math assertions | PASS | `clamp(2.5rem, 6vw, 4rem)` = 48 px at an 800 px viewport; `calc(2 * 1.5rem + 4px)` = 52 px; `calc(100% - 32px)` = `Calc(-32, 100)`; `min(max(20px, 2vw), calc(3rem + 1em))` = 20 px; `calc(10px - 2 * 8px)` = -6 px; `min(20%, 50%)` stays `20%`; `clamp(100px, 10px, 50px)` = 100 px (minimum wins). `calc(10px + 2)`, `calc(10px * 2px)`, `calc(1px / 0)`, `clamp(1px)` and `min(1px, 2)` are rejected; `parse_number_expr` evaluates `calc(1 + 2 * 3)` = 7, `clamp(0, 1.5, 1)` = 1 and rejects `calc(1px)`/`NaN` |
 | Guest browser acceptance | **110 checks, 0 failed, exit 0**, two boots | `cargo xtask browser --tcg --mem 1024`; `build/browser53.log`, run 27 (`build/validation/debug-tcg-1024m-browser-disk128m-run27`) |
 | kerncode H1 geometry | **PASS** | `probe heading0 x=32 y=207 w=800 h=64 font=58.08`; `clamp(2.5rem, 6vw, 4rem)` at the 968 px page width is 6vw = 58.08 px, so the 32 px fallback is gone |
@@ -2802,8 +2801,8 @@ was not changed.
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| Gfx host suite | **109/109** | `cargo test -p tiger-gfx --lib --offline`; `build/host54-gfx.log`, exit 0. The new `fill_mask` test checks clipping and 50% coverage compositing |
-| Engine host suite | **137/137** | `cargo test -p tiger-client-apps --lib --offline`; `build/host54-client.log`, exit 0. Seven new SVG tests cover viewBox scaling/centring, path and arc flattening, inside/outside fill coverage, `currentColor` and a stroked path, inline attribute sizing and malformed input |
+| Gfx host suite | **109/109** | `cargo test -p stoat-gfx --lib --offline`; `build/host54-gfx.log`, exit 0. The new `fill_mask` test checks clipping and 50% coverage compositing |
+| Engine host suite | **137/137** | `cargo test -p stoat-client-apps --lib --offline`; `build/host54-client.log`, exit 0. Seven new SVG tests cover viewBox scaling/centring, path and arc flattening, inside/outside fill coverage, `currentColor` and a stroked path, inline attribute sizing and malformed input |
 | Guest browser acceptance | **115 checks, 0 failed, exit 0**, two boots | `cargo xtask browser --tcg --mem 1024`; `build/browser56.log`, run 29 (`build/validation/debug-tcg-1024m-browser-disk128m-run29`) |
 | `/svg.html` geometry | **PASS** | `check=(40,0,40,40) disc=(40,50,40,40) tri=(40,100,80,40)`. The 24-unit viewBox is scaled into the declared 40x40 and 80x40 boxes; CSS `svg{display:block}` and attribute width/height both reach layout |
 | SVG stroke | **PASS** | Red `#e53935` coverage at the check path's lower vertex `(17,30)` and no red at `(5,5)`; the stroke is 3 units wide, scaled with the viewBox, and anti-aliased |
@@ -2826,7 +2825,7 @@ external SVG documents, SVG text/CSS/gradients/filters/`<use>`/animation, media,
 was not profiled separately; the gate counts items and pixels, not GPU or CPU time. YouTube, ChatGPT, itch.io
 games and BrowserBench/WebGL were not run. CPU/RSS sampling and real hardware were not used.
 
-## Phase 55 Tiger Browser genuine JavaScript execution (27 November 2026)
+## Phase 55 Stoat Browser genuine JavaScript execution (27 November 2026)
 
 QEMU 11.1/OVMF, TCG, Windows 11, 1024 MiB guest, 128 MiB writable data disk, 1280x800 display. The
 18,312,192-byte SpiderMonkey shell is installed only on the test data disk (not the initramfs), checked against
@@ -2835,13 +2834,13 @@ per document over `SPAWNV` pipes. The certificate policy was not changed.
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| Engine host suite | **139/139** | `cargo test -p tiger-client-apps --lib --offline`; `build/host-js-client.log`, exit 0. Includes two JS driver/protocol tests |
-| Gfx host suite | **109/109** | `cargo test -p tiger-gfx --lib --offline`; `build/host-js-gfx.log`, exit 0 |
+| Engine host suite | **139/139** | `cargo test -p stoat-client-apps --lib --offline`; `build/host-js-client.log`, exit 0. Includes two JS driver/protocol tests |
+| Gfx host suite | **109/109** | `cargo test -p stoat-gfx --lib --offline`; `build/host-js-gfx.log`, exit 0 |
 | Guest browser acceptance | **129 checks, 0 failed, exit 0**, two boots | `cargo xtask browser --tcg --mem 1024`; `build/browser-js20.log`, run 47 (`build/validation/debug-tcg-1024m-browser-disk128m-run47`) |
 | Inline and external scripts | **PASS** | `/scripts.html` logs `inline-one` then `external-two`; the browser logs `js engine started ... sha256=verified` and `js protocol ... done=true` |
 | Uncaught exception | **PASS** | `throw new Error("fixture-boom")` produces `browser: js error: fixture-boom`; the external script still executes |
 | DOM mutations and repaint | **PASS** | The existing 300x60 target turns green after `classList.add("changed")`; a created 120x40 `#js-box` is appended, styled magenta and sampled in the framebuffer |
-| Missing helper | **PASS** | With `/home/tiger/.tiger-browser/js` removed through the guest Terminal, `/degraded.html` logs `js unavailable: SpiderMonkey helper is not installed ... Error(-2)`; the page loads and `must-not-run` never appears |
+| Missing helper | **PASS** | With `/home/stoat/.stoat-browser/js` removed through the guest Terminal, `/degraded.html` logs `js unavailable: SpiderMonkey helper is not installed ... Error(-2)`; the page loads and `must-not-run` never appears |
 | `kerncode.art` script | **REPORTED, NOT SUPPORTED** | The external script is fetched and started; the helper exits cleanly after `browser: js error: document.addEventListener is not a function` with `dom_changed=false`. The page keeps its static rendered layout; no scripted reveal is claimed |
 | `kerncode.art` render regression | **PASS** | Settled **425 items / height 10,137**; H1 `(32,207,800,64)` at 58.08 px; 6,885 pixels within 12 of the gradient stops; nav hover transition passes |
 | 128 MiB payload | **5,826 KiB** | `initramfs 2,757 KiB` (limit 2,856), boot ELF 3,069 KiB, image 66 MiB. The shell is not in the payload |

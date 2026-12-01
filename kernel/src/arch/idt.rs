@@ -155,7 +155,7 @@ unsafe extern "C" {
     /// First of 256 consecutive entry stubs, defined in the assembly below.
     fn isr_stubs_start();
     /// Loads a complete trap frame and returns to it with `iretq`.
-    fn tiger_resume_frame(frame: *const TrapFrame) -> !;
+    fn stoat_resume_frame(frame: *const TrapFrame) -> !;
 }
 
 /// Resumes a saved trap frame. Used only to enter the first task on a
@@ -169,7 +169,7 @@ unsafe extern "C" {
 /// no longer used until the frame's task traps back into the kernel.
 pub unsafe fn resume(frame: &TrapFrame) -> ! {
     // SAFETY: the caller upholds the frame contract above.
-    unsafe { tiger_resume_frame(frame) }
+    unsafe { stoat_resume_frame(frame) }
 }
 
 /// Builds the IDT and loads it. The GDT must already be loaded.
@@ -272,9 +272,9 @@ isr_common:
     add rsp, 16
     iretq
 
-    .global tiger_resume_frame
+    .global stoat_resume_frame
     .p2align 4
- tiger_resume_frame:
+ stoat_resume_frame:
     mov rsp, rdi
     pop r15
     pop r14

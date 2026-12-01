@@ -3,12 +3,12 @@
 //!
 //! The output is a plain disk image that boots under UEFI (QEMU+OVMF, or a USB
 //! stick on real hardware): `\EFI\BOOT\BOOTX64.EFI` is Limine, which reads
-//! `\EFI\BOOT\limine.conf` and loads `\boot\tigeros.elf` plus the initramfs.
+//! `\EFI\BOOT\limine.conf` and loads `\boot\stoatos.elf` plus the initramfs.
 
 use std::io::{Cursor, Write};
 use std::path::Path;
 
-use tiger_vfs::tar;
+use stoat_vfs::tar;
 
 use crate::util::{Result, err};
 
@@ -109,8 +109,8 @@ pub fn build_initramfs(dir: &Path, apps: &[(String, Vec<u8>)], extra_files: &[(S
 /// extra file with its source bytes. A packing or decompression defect fails the image build,
 /// not a boot.
 fn verify_round_trip(archive: &[u8], apps: &[(String, Vec<u8>)], extra_files: &[(String, Vec<u8>)]) -> Result<()> {
-    use tiger_vfs::FileSystem;
-    let mut fs = tiger_vfs::ramfs::RamFs::new();
+    use stoat_vfs::FileSystem;
+    let mut fs = stoat_vfs::ramfs::RamFs::new();
     // Mirror the kernel's bounds. Large-payload test images (the separate
     // SpiderMonkey shell image) are allowed a bigger member than the product
     // image, which never carries it.
@@ -167,6 +167,55 @@ pub fn ensure_data_image_mib(path: &Path, size_mib: u32) -> Result<()> {
     }
     Ok(())
 }
+
+pub(crate) struct FileDisk {
+    pub file: std::fs::File,
+}
+
+impl stoat_vfs::snapshot::BlockDevice for FileDisk {
+    fn sector_count(&self) -> u64 {
+        self.file.metadata().map(|m| m.len() / 512).unwrap_or(0)
+    }
+
+    fn read_sector(&mut self, sector: u64, data: &mut [u8; 512]) -> stoat_vfs::Result<()> {
+        use std::io::{Read, Seek, SeekFrom};
+        self.file.seek(SeekFrom::Start(sector * 512)).map_err(|_| stoat_vfs::VfsError::Io)?;
+        self.file.read_exact(data).map_err(|_| stoat_vfs::VfsError::Io)
+    }
+
+    fn write_sector(&mut self, sector: u64, data: &[u8; 512]) -> stoat_vfs::Result<()> {
+        use std::io::{Seek, SeekFrom, Write};
+        self.file.seek(SeekFrom::Start(sector * 512)).map_err(|_| stoat_vfs::VfsError::Io)?;
+        self.file.write_all(data).map_err(|_| stoat_vfs::VfsError::Io)
+    }
+
+    /// The guest image is prepared on the host, where a sector-by-sector loop
+    /// for an 18 MiB helper is tens of thousands of seeks and writes. Writing
+    /// one contiguous run in a single call keeps the same bytes and ordering
+    /// while making browser validation start in seconds.
+    fn read_sectors(&mut self, sector: u64, data: &mut [u8]) -> stoat_vfs::Result<()> {
+        use std::io::{Read, Seek, SeekFrom};
+        if !data.len().is_multiple_of(512) {
+            return Err(stoat_vfs::VfsError::Io);
+        }
+        self.file.seek(SeekFrom::Start(sector * 512)).map_err(|_| stoat_vfs::VfsError::Io)?;
+        self.file.read_exact(data).map_err(|_| stoat_vfs::VfsError::Io)
+    }
+
+    fn write_sectors(&mut self, sector: u64, data: &[u8]) -> stoat_vfs::Result<()> {
+        use std::io::{Seek, SeekFrom, Write};
+        if !data.len().is_multiple_of(512) {
+            return Err(stoat_vfs::VfsError::Io);
+        }
+        self.file.seek(SeekFrom::Start(sector * 512)).map_err(|_| stoat_vfs::VfsError::Io)?;
+        self.file.write_all(data).map_err(|_| stoat_vfs::VfsError::Io)
+    }
+
+    fn flush(&mut self) -> stoat_vfs::Result<()> {
+        self.file.sync_all().map_err(|_| stoat_vfs::VfsError::Io)
+    }
+}
+
 
 fn walk(root: &Path, dir: &Path, builder: &mut tar::Builder) -> Result<()> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<std::io::Result<_>>()?;
@@ -245,7 +294,7 @@ pub fn build_esp(files: &[EspFile<'_>], size_mib: usize) -> Result<Vec<u8>> {
     let mut volume = Cursor::new(vec![0u8; size_mib * 1024 * 1024]);
     fatfs::format_volume(
         &mut volume,
-        fatfs::FormatVolumeOptions::new().fat_type(fatfs::FatType::Fat32).volume_label(*b"TIGEROS ESP").volume_id(0x5449_4745),
+        fatfs::FormatVolumeOptions::new().fat_type(fatfs::FatType::Fat32).volume_label(*b"STOATOS ESP").volume_id(u32::from_be_bytes(*b"STOA")),
     )?;
     {
         let fs = fatfs::FileSystem::new(&mut volume, fatfs::FsOptions::new())?;
@@ -303,7 +352,7 @@ pub fn wrap_gpt(esp: &[u8]) -> Result<Vec<u8>> {
         e[16..32].copy_from_slice(&PARTITION_GUID);
         e[32..40].copy_from_slice(&PARTITION_START_LBA.to_le_bytes());
         e[40..48].copy_from_slice(&(partition_end - 1).to_le_bytes());
-        for (i, unit) in "TigerOS EFI System".encode_utf16().enumerate() {
+        for (i, unit) in "StoatOS EFI System".encode_utf16().enumerate() {
             e[56 + i * 2..58 + i * 2].copy_from_slice(&unit.to_le_bytes());
         }
     }
@@ -351,7 +400,7 @@ mod tests {
     #[test]
     fn data_disk_creation_preserves_existing_user_bytes() {
         let path = std::env::temp_dir().join(format!(
-            "tigeros-data-test-{}-{}.img",
+            "stoatos-data-test-{}-{}.img",
             std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
         ));
@@ -374,15 +423,15 @@ mod tests {
         let dir = crate::util::repo_root().join("assets/initramfs");
         let elf = b"\x7fELFstandalone userspace program".to_vec();
         let archive = build_initramfs(&dir, &[("/bin/test.elf".into(), elf.clone())], &[]).unwrap();
-        let mut fs = tiger_vfs::ramfs::RamFs::with_capacity(4 * 1024 * 1024);
-        tiger_vfs::tar::unpack(&archive, &mut fs).unwrap();
-        use tiger_vfs::FileSystem;
+        let mut fs = stoat_vfs::ramfs::RamFs::with_capacity(4 * 1024 * 1024);
+        stoat_vfs::tar::unpack(&archive, &mut fs).unwrap();
+        use stoat_vfs::FileSystem;
         assert_eq!(fs.read_file("/bin/test.elf").unwrap(), elf);
     }
 
     #[test]
     fn large_programs_are_packed_and_round_trip_through_the_kernel_unpacker() {
-        use tiger_vfs::FileSystem;
+        use stoat_vfs::FileSystem;
         let dir = crate::util::repo_root().join("assets/initramfs");
         // Compressible and above the threshold, so it is stored as `.z`.
         let big: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
@@ -393,7 +442,7 @@ mod tests {
         assert_eq!(packed_len("/bin/small.elf", &small), small.len());
         // The encoder here is flate2; the decoder is the kernel's own (miniz_oxide), so the two
         // implementations are checked against each other.
-        let mut fs = tiger_vfs::ramfs::RamFs::with_capacity(4 * 1024 * 1024);
+        let mut fs = stoat_vfs::ramfs::RamFs::with_capacity(4 * 1024 * 1024);
         let stats =
             tar::unpack_with(&archive, &mut fs, Some(tar::InflateLimits { member_bytes: 16 << 20, total_bytes: 64 << 20 })).unwrap();
         assert!(stats.damaged.is_empty(), "{:?}", stats.damaged);
@@ -417,7 +466,7 @@ mod tests {
     fn small_disk() -> (Vec<u8>, Vec<u8>) {
         let files = [
             EspFile { path: "/EFI/BOOT/BOOTX64.EFI", data: b"efi-binary" },
-            EspFile { path: "/boot/tigeros.elf", data: &[0x7F, b'E', b'L', b'F', 1, 2, 3] },
+            EspFile { path: "/boot/stoatos.elf", data: &[0x7F, b'E', b'L', b'F', 1, 2, 3] },
         ];
         let esp = build_esp(&files, 34).unwrap();
         (wrap_gpt(&esp).unwrap(), esp)
@@ -461,9 +510,9 @@ mod tests {
         let mut text = String::new();
         efi.read_to_string(&mut text).unwrap();
         assert_eq!(text, "efi-binary");
-        assert_eq!(fs.volume_label(), "TIGEROS ESP");
+        assert_eq!(fs.volume_label(), "STOATOS ESP");
         let mut elf = Vec::new();
-        fs.root_dir().open_dir("boot").unwrap().open_file("tigeros.elf").unwrap().read_to_end(&mut elf).unwrap();
+        fs.root_dir().open_dir("boot").unwrap().open_file("stoatos.elf").unwrap().read_to_end(&mut elf).unwrap();
         assert_eq!(elf, [0x7F, b'E', b'L', b'F', 1, 2, 3]);
     }
 

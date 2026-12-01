@@ -3,9 +3,9 @@
 //! deliberately kept live across arbitrary timer interrupts and int80 calls.
 core::arch::global_asm!(
     r#"
-    .global tiger_fpu_begin
-    .type tiger_fpu_begin,@function
-tiger_fpu_begin:
+    .global stoat_fpu_begin
+    .type stoat_fpu_begin,@function
+stoat_fpu_begin:
     fninit
     push rdi
     fld qword ptr [rsp]
@@ -13,9 +13,9 @@ tiger_fpu_begin:
     movq xmm15, rdi
     punpcklqdq xmm15, xmm15
     ret
-    .global tiger_fpu_check
-    .type tiger_fpu_check,@function
-tiger_fpu_check:
+    .global stoat_fpu_check
+    .type stoat_fpu_check,@function
+stoat_fpu_check:
     sub rsp, 16
     fstp qword ptr [rsp]
     cmp qword ptr [rsp], rdi
@@ -37,15 +37,15 @@ tiger_fpu_check:
     "#
 );
 unsafe extern "C" {
-    fn tiger_fpu_begin(bits: u64);
-    fn tiger_fpu_check(bits: u64) -> usize;
+    fn stoat_fpu_begin(bits: u64);
+    fn stoat_fpu_check(bits: u64) -> usize;
 }
 pub fn begin(bits: u64) {
     // SAFETY: scheduler enables x87/SSE and saves/restores their state. This
     // test owns its FP registers; the Rust target uses no FP/SIMD instructions.
-    unsafe { tiger_fpu_begin(bits) };
+    unsafe { stoat_fpu_begin(bits) };
 }
 pub fn check(bits: u64) -> bool {
     // SAFETY: called once after begin; assembly only reads owned FP state.
-    unsafe { tiger_fpu_check(bits) == 1 }
+    unsafe { stoat_fpu_check(bits) == 1 }
 }

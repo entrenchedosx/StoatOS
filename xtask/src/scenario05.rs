@@ -43,7 +43,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
 
     for (command, window, name) in [
         ("open files", "Files", "s03-files"),
-        ("open notes /home/tiger/scratch.txt", "Notes", "s04-notes"),
+        ("open notes /home/stoat/scratch.txt", "Notes", "s04-notes"),
         ("open settings", "Settings", "s05-settings"),
         ("open processes", "Processes", "s06-processes"),
         ("open about", "System Information", "s07-about"),
@@ -56,6 +56,19 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
         d.shot(name)?;
         let _ = latest_window(&d.guest.log(), window);
     }
+
+    let settings = latest_window(&d.guest.log(), "Settings").ok_or("Settings window missing")?;
+    focus(&mut d, settings)?;
+    d.qmp.send_key(&["tab"], 50)?;
+    let mark = d.mark();
+    d.qmp.send_key(&["spc"], 50)?;
+    d.expect("Light appearance applied", mark, "mode light");
+    settle();
+    d.shot("s13-light-appearance")?;
+    let mark = d.mark();
+    d.qmp.send_key(&["spc"], 50)?;
+    d.expect("Dark appearance restored", mark, "mode dark");
+    settle();
     // Everything overlapping now (cascaded windows).
     d.shot("s08-overlapping")?;
 
@@ -114,6 +127,14 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
     let log = d.guest.log();
     let stats: Vec<&str> = log.get(mark..).unwrap_or("").lines().filter(|l| l.contains("desktop: compose:")).collect();
     d.report.check("compose statistics logged during the drags", !stats.is_empty(), stats.join(" | "));
+    for (command, window, name) in [("open browser", "Browser", "s14-browser"), ("open apps", "Apps", "s15-apps")] {
+        focus(&mut d, terminal)?;
+        let mark = d.mark();
+        d.type_line(command)?;
+        d.expect(&format!("{window} opens"), mark, "gui: attached");
+        settle();
+        d.shot(name)?;
+    }
     d.qmp.quit();
     Ok(())
 }

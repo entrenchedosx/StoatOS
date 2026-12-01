@@ -1,15 +1,15 @@
-# Mozilla on TigerOS: NSPR milestone and SpiderMonkey status
+# Mozilla on StoatOS: NSPR milestone and SpiderMonkey status
 
 **Started as the 11 November 2026 checkpoint; later phase updates at the end supersede it.** This is an
 implementation record, not a browser claim.
 
-**Outcome: NSPR 4.35 is GUEST-VERIFIED on TigerOS. The genuine SpiderMonkey shell is compiled, linked and
-GUEST-VERIFIED (26/26), and since Phase 55 the Ring 3 Tiger Browser runs it as an on-disk helper for genuine
-inline/external scripts and a bounded DOM. Gecko and the Firefox frontend are NOT STARTED. The custom Tiger
+**Outcome: NSPR 4.35 is GUEST-VERIFIED on StoatOS. The genuine SpiderMonkey shell is compiled, linked and
+GUEST-VERIFIED (26/26), and since Phase 55 the Ring 3 Stoat Browser runs it as an on-disk helper for genuine
+inline/external scripts and a bounded DOM. Gecko and the Firefox frontend are NOT STARTED. The custom Stoat
 Browser is not Firefox.**
 
 > **Related claims — keep these separate.** This page owns the Mozilla/Firefox implementation record.
-> [BROWSER.md](BROWSER.md) is the independent Tiger Browser engine; [BROWSER_PORT.md](BROWSER_PORT.md) is the
+> [BROWSER.md](BROWSER.md) is the independent Stoat Browser engine; [BROWSER_PORT.md](BROWSER_PORT.md) is the
 > **BLOCKED** Chromium port. NSPR details: [NSPR.md](NSPR.md). NSS freebl cryptography and the missing NSS TLS:
 > [NSS.md](NSS.md). Native Rust std: [RUST_NATIVE.md](RUST_NATIVE.md). The canonical claim index is
 > [docs/README.md](README.md#browser-and-mozilla-which-document-answers-what).
@@ -19,20 +19,20 @@ all host build products live under git-ignored `build/ext/`; they are not part o
 
 ## 1. Guest-verified Mozilla NSPR
 
-NSPR is the first genuine Mozilla runtime executing natively in TigerOS.
+NSPR is the first genuine Mozilla runtime executing natively in StoatOS.
 
 | Item | Result |
 | --- | --- |
 | Official source | NSPR 4.35, `https://archive.mozilla.org/pub/nspr/releases/v4.35/src/nspr-4.35.tar.gz` |
 | Source SHA-256 | `7ea3297ea5969b5d25a5dd8d47f2443cda88e9ee746301f6e1e1426f8a6abc8f` |
 | Compilation | 70 NSPR objects linked into `build/c/ports/nspr/libnspr4.a` (529,564 bytes) |
-| Platform layer | `userland/ports/nspr/_tiger.h`, `_tiger.cfg`, `nsprtest.c` |
+| Platform layer | `userland/ports/nspr/_stoat.h`, `_stoat.cfg`, `nsprtest.c` |
 | Guest test | `nspr: SUMMARY pass=28 fail=0`, process exit status 0 |
 | C gate | 63 checks, 0 failures, at both 128 MiB and 512 MiB; includes `ctest: PASS nspr` |
 | Evidence | `build/nspr/serial.log`, `build/ctest-512.log`, `build/ctest-128.log` |
 
 The 28 tests exercise actual NSPR code for threads and joining, mutexes and condition variables, TLS,
-monotonic/real time, timers, PRFileDesc file I/O, sockets/TCP, polling, error translation and PR_Malloc. TigerOS
+monotonic/real time, timers, PRFileDesc file I/O, sockets/TCP, polling, error translation and PR_Malloc. StoatOS
 libc gained the interfaces NSPR actually needed: `uname`, `getrlimit`, `select`, `readv`/`writev`, netdb,
 `dlfcn` stubs, socket options and errno constants. No Mozilla function was reimplemented as a fake `PR_*` API,
 and no syscall returns fake success.
@@ -43,7 +43,7 @@ architecture or link applications into every executable.
 ## 2. SpiderMonkey source pin (11 November 2026 checkpoint; later updates supersede)
 
 Firefox 52.9.0esr was chosen because its standalone SpiderMonkey is C++ and does **not** require a Rust target.
-Modern Firefox/SpiderMonkey requires Rust, which TigerOS does not yet provide.
+Modern Firefox/SpiderMonkey requires Rust, which StoatOS does not yet provide.
 
 | Item | Result |
 | --- | --- |
@@ -75,7 +75,7 @@ autoconf 2.13/m4 to generate `js/src/old-configure` from `js/src/old-configure.i
 * Consequently autoconf 2.13 was not installed and **`js/src/configure` was never executed**. There is no
   `js/src/old-configure`, no `config.data`, no JS object files and no `js` shell.
 
-This is a host-tool bootstrap failure, not evidence that SpiderMonkey compiles for TigerOS. No `__linux__` macro
+This is a host-tool bootstrap failure, not evidence that SpiderMonkey compiles for StoatOS. No `__linux__` macro
 was defined to bypass a platform check, and no Mozilla test was reported as passed without execution.
 
 ## 4. Capability matrix (11 November 2026 checkpoint; later updates supersede)
@@ -102,14 +102,14 @@ was defined to bypass a platform check, and no Mozilla test was reported as pass
    `js/src/old-configure` from a verified source package); then run the first standalone configure.
 2. Validate the upstream tree with a host-only interpreter build before cross-compiling. This produces the host
    tools and proves the source itself is buildable.
-3. Create a TigerOS compiler wrapper/sysroot using clang `--target=x86_64-unknown-none-elf`, TigerOS libc and
-   libc++ headers, `crt0.o`, `libc.a`, `libcxx.a` and `userland/linker.ld`. Add a genuine TigerOS mapping to
+3. Create a StoatOS compiler wrapper/sysroot using clang `--target=x86_64-unknown-none-elf`, StoatOS libc and
+   libc++ headers, `crt0.o`, `libc.a`, `libcxx.a` and `userland/linker.ld`. Add a genuine StoatOS mapping to
    Mozilla's target detection; do not define `__linux__`.
 4. Fill the actual libm and C++ runtime gaps reported by the SpiderMonkey compile. Build interpreter-only
    SpiderMonkey first, package the `js` shell as a guest application, and run the required acceptance program in
    QEMU.
 5. Only after a genuinely guest-executed JS shell: add the requested objects/arrays/closures/exceptions/GC/
-   promises/async/modules tests, then start Gecko and a TigerGlass widget backend.
+   promises/async/modules tests, then start Gecko and a StoatGlass widget backend.
 
 ## 6. Honest classification (11 November 2026 checkpoint; later updates supersede)
 
@@ -140,7 +140,7 @@ intact, and the full `xpcom/` tree is present. The first authentic XPCOM
 milestone is now real rather than source-only: `cargo xtask xpcom-string
 --tcg --mem 512` compiles `xpcom/string` (including its Rust bridge C++ unit),
 `nsTArray.cpp`, `nsCRTGlue.cpp`, the mfbt/mozalloc/mozglue units the layer
-references and the Rust `nsstring` crate for `x86_64-unknown-tigeros`, links
+references and the Rust `nsstring` crate for `x86_64-unknown-stoatos`, links
 them into a static test ELF, and runs 21 checks in the guest with no failures.
 The conversion checks enter the Rust bridge through `NS_ConvertUTF8toUTF16` and
 `NS_ConvertASCIItoUTF16`, so the crate is executed, not merely linked.
@@ -169,7 +169,7 @@ totals matched, no kernel fault**. The new upstream units are
 `nsISupportsUtils.h`, `nsCOMPtr.h` and `nsID.h`, linked with the Phase 41
 `xpcom/string` closure and Rust `nsstring` bridge. Mozilla's `print_header`
 generates the XPIDL headers, including every `xpcom/threads` interface that
-`nsThreadUtils.h` includes and the test-only `nsITigerProbe` interfaces.
+`nsThreadUtils.h` includes and the test-only `nsIStoatProbe` interfaces.
 
 The guest verifies the zero-based XPCOM refcount contract, balanced
 `AddRef`/`Release`, destruction exactly on the last release, `nsCOMPtr`
@@ -182,12 +182,12 @@ and `NS_DECL_THREADSAFE_ISUPPORTS` across a real NSPR worker: the worker's last
 `Release` destroys the object on the worker, and four workers perform 4 000
 AddRef/Release pairs without leaking or corrupting the atomic count.
 
-One platform defect was fixed rather than worked around. The TigerOS patch in
+One platform defect was fixed rather than worked around. The StoatOS patch in
 `mfbt/DbgMacro.h` still hid every stream-based `mozilla::DebugValue` because
 libc++ once lacked iostreams; Phase 23 has since provided them, and
 `nsCOMPtr.h` needs `DebugValue` to compile. The branch is removed in
 `toolchain/mozilla/0002-spidermonkey-configure-and-ostream.patch`. `MOZ_DBG`
-remains expression-only on TigerOS, so no new runtime dependency is linked.
+remains expression-only on StoatOS, so no new runtime dependency is linked.
 
 This is still not XPCOM. There is no `nsThread`, event-target or timer
 implementation, component manager, registry, cycle collector, `nsDebugImpl`,
@@ -214,7 +214,7 @@ dedicated large-payload image, not the 128 MiB product boot.
 
 `cargo xtask xpcom-core --tcg --mem 512` now executes **47/47 guest checks, 0
 failures**. The four new checks exercise Mozilla's own synchronization code, not
-a TigerOS approximation:
+a StoatOS approximation:
 
 | Check | Upstream behaviour exercised |
 | --- | --- |
@@ -238,7 +238,7 @@ queue, event target, timer implementation, component manager or
 `NS_InitMinimalXPCOM`, and no Gecko DOM, HTML parser, layout or graphics. The
 next authentic step remains the threading/event layer over this synchronization
 foundation, followed by the component manager. A Gecko page still cannot be
-loaded or rendered by TigerOS.
+loaded or rendered by StoatOS.
 
 ### Why Gecko rendering is not possible from this checkout
 
@@ -251,13 +251,13 @@ contain only `moz.build` files. The existing objdir
 working SpiderMonkey shell, not a Gecko build. A full Gecko build needs those
 missing source trees plus widget, networking, font, media and platform
 adapters, and far more than the currently free disk. Nothing in this phase
-changed that: the custom Tiger Browser remains the only browser, with no
+changed that: the custom Stoat Browser remains the only browser, with no
 JavaScript or media stack, so YouTube cannot work. See
 [BROWSER.md](BROWSER.md) for its exact limits.
 
 ### Live YouTube failure, 24 November 2026
 
-A temporary run of the real browser harness navigated the shipped Tiger Browser
+A temporary run of the real browser harness navigated the shipped Stoat Browser
 to `https://www.youtube.com/` through QEMU user networking. The harness was
 restored afterwards; the evidence is retained under `build/validation/`.
 
@@ -266,7 +266,7 @@ restored afterwards; the evidence is retained under `build/validation/`.
 | DNS | `net: DNS www.youtube.com -> 142.251.150.4` at 55.354 s |
 | TCP/TLS | The browser advanced past the connect/handshake path and wrote the HTTP request; no TLS or certificate error was reported. |
 | HTTP response | No response bytes arrived. At 85.280 s the browser reported `browser: failed https://www.youtube.com/: The server took too long to answer` (its 30 s response limit). |
-| Error page | The browser then logged `title="This page could not be loaded" nodes=15 items=7`; this is Tiger Browser's own error page, not YouTube. |
+| Error page | The browser then logged `title="This page could not be loaded" nodes=15 items=7`; this is Stoat Browser's own error page, not YouTube. |
 | Host control | `curl --resolve www.youtube.com:443:142.251.150.4 https://www.youtube.com/` returned `HTTP/1.1 200 OK`, so the host could reach the same address. |
 
 No YouTube HTML was parsed, no script was executed and no image or media
@@ -282,7 +282,7 @@ YouTube function.
 ## Phases 54-57 update (27-28 November 2026): the SpiderMonkey embedding boundary
 
 The genuine SpiderMonkey shell is the only executable JavaScript engine in
-TigerOS. Phase 54 measured why it cannot enter the initramfs; Phase 55 made it
+StoatOS. Phase 54 measured why it cannot enter the initramfs; Phase 55 made it
 the Ring 3 browser's on-disk script helper. The size boundary is concrete rather
 than an estimate. The Phase 54 measurements are retained below; Phase 56's
 measured payload is **5,831 KiB** with a **2,762 KiB** initramfs, leaving
@@ -324,8 +324,8 @@ that preserves the 128 MiB boot contract.
 
 Phase 55 implemented steps 1 and 2 and the first slice of step 3. The browser
 verifies the pinned 18,312,192-byte shell at
-`/home/tiger/.tiger-browser/js`, generates a driver at
-`/home/tiger/.tiger-js-run.js`, spawns it with `SPAWNV` pipes and applies a
+`/home/stoat/.stoat-browser/js`, generates a driver at
+`/home/stoat/.stoat-js-run.js`, spawns it with `SPAWNV` pipes and applies a
 line-protocol DOM/console batch to the live document; class/attribute/text and
 created-element mutations trigger real layout and repaint, and a missing helper
 produces a clear diagnostic. A bounded shim covers `console`, exception text,

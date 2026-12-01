@@ -1,4 +1,4 @@
-# TigerOS Project Fortress I — Phase 33 Security Report
+# StoatOS Project Fortress I — Phase 33 Security Report
 
 | Field | Value |
 | --- | --- |
@@ -74,7 +74,7 @@ Phase 33 does **not** claim complete system security. The largest remaining gaps
 | IPC | pipes, AF_UNIX, `SCM_RIGHTS`, shared memory, eventfd/epoll | Descriptor ownership/lifetime; sandbox socket and shared-object namespaces | No general handle-rights broker or syscall policy |
 | GUI | windows, shared surfaces, input, clipboard | Kernel-owned handles; ownership and surface-lifecycle checks; restricted processes cannot use the clipboard | No broker clipboard grant; compositor/client SMP validation is limited |
 | Network | virtio-net, TCP/UDP, DNS, listeners | Bounded packet parsing; DNS checks; queue limits; restricted processes cannot create `AF_INET` sockets | No verified TLS; inherited network descriptors retain sender-granted authority; no per-address policy |
-| Executables/packages | ELF loader, interpreter, `.tapp` installation | Loader validation; W^X; transactional install | No stack canaries; no package signatures |
+| Executables/packages | ELF loader, interpreter, `.sapp` installation | Loader validation; W^X; transactional install | No stack canaries; no package signatures |
 | Boot | Limine, kernel image, initramfs | Kernel section permissions; NX/W^X; 128 MiB product boot guard | No Secure Boot, signed initramfs, measured boot or rollback protection |
 
 ## 5. Findings
@@ -172,7 +172,7 @@ These controls predate Phase 33 and were re-exercised rather than reimplemented:
 | Stack canaries | MISSING | C builds use `-fno-stack-protector`; no `__stack_chk_guard`/`__stack_chk_fail` |
 | RELRO | MISSING | C links use `-z norelro` |
 | Per-process syscall allowlist | MISSING | Sandbox restricts authority, not the syscall table |
-| Package signatures / trusted update keys | MISSING | `.tapp` installation is transactional but unsigned |
+| Package signatures / trusted update keys | MISSING | `.sapp` installation is transactional but unsigned |
 | Secure Boot / measured boot / signed initramfs | MISSING | Limine chain is unsigned and unmeasured |
 | Verified TLS/HTTPS | BLOCKED | Phase 32 NSS certificate/TLS work is unfinished |
 
@@ -186,8 +186,8 @@ These were run after the transport and clipboard policy changes, with the final 
 | --- | --- |
 | `cargo xtask lint` | **PASS** — formatting, host crates, kernel, legacy desktop, userspace |
 | `cargo xtask test` | **PASS** — host and documentation tests |
-| `TIGEROS_QEMU_CPU=max cargo xtask ctest --tcg --mem 1024` | **67/67 PASS**, two boots |
-| `TIGEROS_QEMU_CPU=max cargo xtask firefox-foundation --tcg --mem 1024` | **25/25 PASS**; `SMEP=on SMAP=on CR4=0x300020`; sandbox probe **30 checks, denials=all** |
+| `STOATOS_QEMU_CPU=max cargo xtask ctest --tcg --mem 1024` | **67/67 PASS**, two boots |
+| `STOATOS_QEMU_CPU=max cargo xtask firefox-foundation --tcg --mem 1024` | **25/25 PASS**; `SMEP=on SMAP=on CR4=0x300020`; sandbox probe **30 checks, denials=all** |
 
 ### 8.2 Phase baseline matrix
 

@@ -1,4 +1,4 @@
-//! Tiger Installer: the trusted, graphical TigerOS installation application.
+//! Stoat Installer: the trusted, graphical StoatOS installation application.
 //!
 //! It is kernel-hosted because installing an operating system requires block
 //! writes that ordinary Ring 3 programs must never receive. The destructive
@@ -17,10 +17,10 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use tiger_gfx::canvas::Canvas;
-use tiger_gfx::font::Align;
-use tiger_gfx::geom::{Point, Rect, Size};
-use tiger_input::{Button, Key, PointerKind};
+use stoat_gfx::canvas::Canvas;
+use stoat_gfx::font::Align;
+use stoat_gfx::geom::{Point, Rect, Size};
+use stoat_input::{Button, Key, PointerKind};
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
 use crate::installer::{self, TargetInfo};
@@ -30,8 +30,8 @@ use crate::ui::widgets::{self, ButtonKind, Interaction};
 /// One progress step. Large enough to finish quickly, small enough that the
 /// desktop remains responsive and damage stays bounded.
 const CHUNK: usize = 128 * 1024;
-const PROOF_PATH: &str = "/home/tiger/installer-proof.txt";
-const PROOF_TEXT: &[u8] = b"installed by the TigerOS graphical installer\n";
+const PROOF_PATH: &str = "/home/stoat/installer-proof.txt";
+const PROOF_TEXT: &[u8] = b"installed by the StoatOS graphical installer\n";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -72,8 +72,8 @@ enum Edition {
 impl Edition {
     fn name(self) -> &'static str {
         match self {
-            Edition::Desktop => "TigerOS Desktop",
-            Edition::Security => "TigerOS Security",
+            Edition::Desktop => "StoatOS Desktop",
+            Edition::Security => "StoatOS Security",
         }
     }
 }
@@ -443,9 +443,9 @@ impl OsInstaller {
         if enabled {
             widgets::button(canvas, rect, label, ButtonKind::Primary, Interaction::new(hover, false), ctx.theme);
         } else {
-            canvas.fill_rounded_rect(rect, 8, palette::SURFACE_RAISED);
-            canvas.stroke_rounded_rect(rect, 8, 1, palette::BORDER);
-            canvas.draw_text_in(Fonts::BODY, rect, Align::Center, label, palette::TEXT_FAINT);
+            canvas.fill_rounded_rect(rect, 8, palette::surface_raised());
+            canvas.stroke_rounded_rect(rect, 8, 1, palette::border());
+            canvas.draw_text_in(Fonts::BODY, rect, Align::Center, label, palette::text_faint());
         }
     }
 }
@@ -456,7 +456,7 @@ impl App for OsInstaller {
     }
 
     fn title(&self) -> String {
-        String::from("Install TigerOS")
+        String::from("Install StoatOS")
     }
 
     fn tick_interval_ms(&self) -> Option<u64> {
@@ -535,44 +535,45 @@ impl App for OsInstaller {
     fn paint(&mut self, canvas: &mut Canvas, ctx: &PaintCtx) {
         let size = canvas.size();
         self.size = size;
-        canvas.clear(palette::SURFACE);
-        canvas.fill_rect(Rect::new(0, 0, size.w, 58), palette::SURFACE_RAISED);
-        canvas.hline(0, 58, size.w, palette::BORDER);
-        canvas.draw_text(Fonts::HEADING, Point::new(20, 14), "TigerOS Installer", palette::TEXT);
+        canvas.clear(palette::surface());
+        canvas.fill_rect(Rect::new(0, 0, size.w, 58), palette::surface_raised());
+        canvas.hline(0, 58, size.w, palette::border());
+        crate::ui::icons::draw_logo(canvas, Rect::new(20, 10, 30, 30), ctx.theme);
+        canvas.draw_text(Fonts::HEADING, Point::new(60, 14), "StoatInstaller", palette::text());
         let page = self.page;
         let mut y = 82;
         match page {
             Page::Welcome => {
-                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Install TigerOS", palette::TEXT);
+                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Install StoatOS", palette::text());
                 y += 34;
                 for text in [
-                    "This copies TigerOS onto an empty disk so the computer can start from it.",
+                    "This copies StoatOS onto an empty disk so the computer can start from it.",
                     "",
                     "The installer only writes to a blank SATA disk. It never changes the",
                     "disk you started from or any disk that already has partitions.",
                     "",
                     "You will see which disk is erased before anything is written.",
                 ] {
-                    canvas.draw_text(Fonts::BODY, Point::new(24, y), text, palette::TEXT_DIM);
+                    canvas.draw_text(Fonts::BODY, Point::new(24, y), text, palette::text_dim());
                     y += 22;
                 }
             }
             Page::Locale => {
-                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Language and keyboard", palette::TEXT);
+                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Language and keyboard", palette::text());
                 y += 36;
-                canvas.draw_text(Fonts::SMALL, Point::new(24, y), "Language", palette::TEXT_DIM);
-                canvas.draw_text(Fonts::BODY, Point::new(180, y - 3), "English (United States)", palette::TEXT);
+                canvas.draw_text(Fonts::SMALL, Point::new(24, y), "Language", palette::text_dim());
+                canvas.draw_text(Fonts::BODY, Point::new(180, y - 3), "English (United States)", palette::text());
                 y += 30;
-                canvas.draw_text(Fonts::SMALL, Point::new(24, y), "Keyboard", palette::TEXT_DIM);
-                canvas.draw_text(Fonts::BODY, Point::new(180, y - 3), "US keyboard", palette::TEXT);
+                canvas.draw_text(Fonts::SMALL, Point::new(24, y), "Keyboard", palette::text_dim());
+                canvas.draw_text(Fonts::BODY, Point::new(180, y - 3), "US keyboard", palette::text());
                 y += 42;
                 for text in ["English and the US keyboard are the only choices for now."] {
-                    canvas.draw_text(Fonts::SMALL, Point::new(24, y), text, palette::TEXT_FAINT);
+                    canvas.draw_text(Fonts::SMALL, Point::new(24, y), text, palette::text_faint());
                     y += 20;
                 }
             }
             Page::Hardware => {
-                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Your computer", palette::TEXT);
+                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Your computer", palette::text());
                 y += 36;
                 let firmware = crate::boot::info().firmware.name();
                 let bootloader = crate::boot::info().bootloader_name();
@@ -582,8 +583,8 @@ impl App for OsInstaller {
                     ("Boot mode", "UEFI, 64-bit"),
                     ("Installation target", &self.target_line() as &str),
                 ] {
-                    canvas.draw_text(Fonts::SMALL, Point::new(24, y), label, palette::TEXT_DIM);
-                    canvas.draw_text(Fonts::BODY, Point::new(190, y - 3), value, palette::TEXT);
+                    canvas.draw_text(Fonts::SMALL, Point::new(24, y), label, palette::text_dim());
+                    canvas.draw_text(Fonts::BODY, Point::new(190, y - 3), value, palette::text());
                     y += 30;
                 }
                 y += 10;
@@ -591,28 +592,28 @@ impl App for OsInstaller {
                     Fonts::SMALL,
                     Point::new(24, y),
                     "You need a blank SATA disk and a data disk you can write to.",
-                    palette::TEXT_FAINT,
+                    palette::text_faint(),
                 );
             }
             Page::Edition => {
-                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Choose an edition", palette::TEXT);
+                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Choose an edition", palette::text());
                 y += 32;
                 let options = [
-                    (Edition::Desktop, "The standard TigerOS desktop and its applications."),
+                    (Edition::Desktop, "The standard StoatOS desktop and its applications."),
                     (Edition::Security, "The same system, with signed security tools (ENT, YARA) installed on first boot."),
                 ];
                 for (index, (edition, description)) in options.iter().enumerate() {
                     let rect = self.edition_rect(index, size);
                     let selected = self.edition == *edition;
-                    canvas.fill_rounded_rect(rect, 10, if selected { ctx.theme.accent_lo } else { palette::SURFACE_RAISED });
+                    canvas.fill_rounded_rect(rect, 10, if selected { ctx.theme.accent_lo } else { palette::surface_raised() });
                     canvas.stroke_rounded_rect(
                         rect,
                         10,
                         if selected { 2 } else { 1 },
-                        if selected { ctx.theme.accent } else { palette::BORDER },
+                        if selected { ctx.theme.accent } else { palette::border() },
                     );
-                    canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(rect.x + 16, rect.y + 8), edition.name(), palette::TEXT);
-                    canvas.draw_text(Fonts::SMALL, Point::new(rect.x + 16, rect.y + 28), description, palette::TEXT_DIM);
+                    canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(rect.x + 16, rect.y + 8), edition.name(), palette::text());
+                    canvas.draw_text(Fonts::SMALL, Point::new(rect.x + 16, rect.y + 28), description, palette::text_dim());
                     if selected {
                         canvas.draw_text(Fonts::SMALL, Point::new(rect.right() - 54, rect.y + 18), "Selected", ctx.theme.accent);
                     }
@@ -622,66 +623,66 @@ impl App for OsInstaller {
                     Fonts::SMALL,
                     Point::new(24, y),
                     "Both editions are the same system. Security adds analysis tools.",
-                    palette::TEXT_FAINT,
+                    palette::text_faint(),
                 );
             }
             Page::Target => {
-                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Choose a disk", palette::TEXT);
+                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Choose a disk", palette::text());
                 y += 36;
-                canvas.fill_rounded_rect(Rect::new(20, y, size.w - 40, 106), 10, palette::SURFACE_RAISED);
-                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(34, y + 14), &self.target_line(), palette::TEXT);
+                canvas.fill_rounded_rect(Rect::new(20, y, size.w - 40, 106), 10, palette::surface_raised());
+                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(34, y + 14), &self.target_line(), palette::text());
                 let detail = match &self.target {
                     Some(target) => {
                         format!(
                             "{} · {} · {}",
                             if target.blank { "Blank" } else { "Not blank" },
                             if target.writable { "Writable" } else { "Read-only" },
-                            tiger_util::human::bytes(target.sectors.saturating_mul(512))
+                            stoat_util::human::bytes(target.sectors.saturating_mul(512))
                         )
                     }
                     None => self.target_error.clone().unwrap_or_else(|| String::from("No target found")),
                 };
-                canvas.draw_text(Fonts::SMALL, Point::new(34, y + 42), &detail, palette::TEXT_DIM);
+                canvas.draw_text(Fonts::SMALL, Point::new(34, y + 42), &detail, palette::text_dim());
                 canvas.draw_text(
                     Fonts::SMALL,
                     Point::new(34, y + 64),
                     "Only blank disks can be used. A disk with partitions is refused.",
-                    palette::TEXT_FAINT,
+                    palette::text_faint(),
                 );
                 y += 124;
-                canvas.draw_text(Fonts::SMALL, Point::new(24, y), "Edition", palette::TEXT_DIM);
-                canvas.draw_text(Fonts::BODY, Point::new(210, y - 3), self.edition.name(), palette::TEXT);
+                canvas.draw_text(Fonts::SMALL, Point::new(24, y), "Edition", palette::text_dim());
+                canvas.draw_text(Fonts::BODY, Point::new(210, y - 3), self.edition.name(), palette::text());
                 y += 30;
                 match self.active_source() {
                     Some(source) => {
-                        canvas.draw_text(Fonts::SMALL, Point::new(24, y), "Installable system image", palette::TEXT_DIM);
+                        canvas.draw_text(Fonts::SMALL, Point::new(24, y), "Installable system image", palette::text_dim());
                         canvas.draw_text(
                             Fonts::BODY,
                             Point::new(210, y - 3),
                             &format!("{} MiB", source.len() / (1024 * 1024)),
-                            palette::TEXT,
+                            palette::text(),
                         );
                     }
                     None => {
                         canvas.draw_text(
                             Fonts::BODY,
                             Point::new(24, y),
-                            "This boot medium has no installation image. Boot the TigerOS installer image.",
-                            palette::DANGER,
+                            "This boot medium has no installation image. Boot the StoatOS installer image.",
+                            palette::danger(),
                         );
                     }
                 }
             }
             Page::Confirm => {
-                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Erase this disk?", palette::TEXT);
+                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Erase this disk?", palette::text());
                 y += 38;
-                canvas.draw_text(Fonts::BODY, Point::new(24, y), "TigerOS will be installed on:", palette::TEXT_DIM);
+                canvas.draw_text(Fonts::BODY, Point::new(24, y), "StoatOS will be installed on:", palette::text_dim());
                 y += 28;
                 canvas.draw_text(
                     Fonts::BODY,
                     Point::new(24, y),
                     &format!("{} - {}", self.edition.name(), self.target_line()),
-                    palette::TEXT,
+                    palette::text(),
                 );
                 y += 30;
                 y += 6;
@@ -689,11 +690,11 @@ impl App for OsInstaller {
                     "All files on this disk will be deleted. This can't be undone.",
                     "The disk you started from and your data disk are not touched.",
                 ] {
-                    canvas.draw_text(Fonts::SMALL, Point::new(24, y), text, palette::TEXT_DIM);
+                    canvas.draw_text(Fonts::SMALL, Point::new(24, y), text, palette::text_dim());
                     y += 20;
                 }
                 let check = self.confirm_rect(size);
-                canvas.stroke_rounded_rect(check, 3, 1, palette::BORDER_STRONG);
+                canvas.stroke_rounded_rect(check, 3, 1, palette::border_strong());
                 if self.armed {
                     canvas.fill_rounded_rect(check.inset(4), 2, ctx.theme.accent);
                 }
@@ -701,13 +702,13 @@ impl App for OsInstaller {
                     Fonts::SMALL,
                     Point::new(check.right() + 10, check.y),
                     "I understand this disk will be erased (Space)",
-                    if self.armed { palette::TEXT } else { palette::TEXT_DIM },
+                    if self.armed { palette::text() } else { palette::text_dim() },
                 );
                 y += 34;
-                canvas.draw_text(Fonts::SMALL, Point::new(24, y), "Everything written is read back and checked.", palette::TEXT_FAINT);
+                canvas.draw_text(Fonts::SMALL, Point::new(24, y), "Everything written is read back and checked.", palette::text_faint());
             }
             Page::Installing => {
-                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Installing TigerOS", palette::TEXT);
+                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Installing StoatOS", palette::text());
                 y += 40;
                 let (written, verified, total, phase) = self.job.as_ref().map_or((0, 0, 1, ""), |job| {
                     (
@@ -719,41 +720,41 @@ impl App for OsInstaller {
                 });
                 let done = written + verified;
                 let percent = (done.saturating_mul(100) / total.saturating_mul(2)).min(100);
-                canvas.draw_text(Fonts::SMALL, Point::new(24, y), &format!("{phase} the system image"), palette::TEXT_DIM);
+                canvas.draw_text(Fonts::SMALL, Point::new(24, y), &format!("{phase} the system image"), palette::text_dim());
                 y += 24;
                 let bar = Rect::new(24, y, size.w - 48, 16);
-                canvas.fill_rounded_rect(bar, 8, palette::SURFACE_RAISED);
+                canvas.fill_rounded_rect(bar, 8, palette::surface_raised());
                 let fill = (bar.w as i64 * percent as i64 / 100) as i32;
                 if fill > 0 {
                     canvas.fill_rounded_rect(Rect::new(bar.x, bar.y, fill, bar.h), 8, ctx.theme.accent);
                 }
                 y += 34;
-                canvas.draw_text(Fonts::BODY, Point::new(24, y), &format!("{percent}%  ({} of {} bytes)", done, total), palette::TEXT);
+                canvas.draw_text(Fonts::BODY, Point::new(24, y), &format!("{percent}%  ({} of {} bytes)", done, total), palette::text());
                 y += 32;
                 canvas.draw_text(
                     Fonts::SMALL,
                     Point::new(24, y),
                     "Do not remove the installation medium or power off.",
-                    palette::TEXT_FAINT,
+                    palette::text_faint(),
                 );
             }
             Page::Done => {
-                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "TigerOS is installed", palette::SUCCESS);
+                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "StoatOS is installed", palette::success());
                 y += 36;
                 for text in [
                     "The disk was checked after writing and matches the installer.",
                     "",
                     "Remove the installation medium, then restart the computer.",
                 ] {
-                    canvas.draw_text(Fonts::BODY, Point::new(24, y), text, palette::TEXT_DIM);
+                    canvas.draw_text(Fonts::BODY, Point::new(24, y), text, palette::text_dim());
                     y += 22;
                 }
             }
             Page::Failed => {
-                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Installation stopped", palette::DANGER);
+                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Installation stopped", palette::danger());
                 y += 36;
                 for text in wrap(&self.error, size.w - 48).into_iter().take(5) {
-                    canvas.draw_text(Fonts::BODY, Point::new(24, y), &text, palette::TEXT);
+                    canvas.draw_text(Fonts::BODY, Point::new(24, y), &text, palette::text());
                     y += 22;
                 }
                 y += 8;
@@ -761,7 +762,7 @@ impl App for OsInstaller {
                     Fonts::SMALL,
                     Point::new(24, y),
                     "Nothing else was written. You can inspect the target and try again.",
-                    palette::TEXT_FAINT,
+                    palette::text_faint(),
                 );
             }
         }

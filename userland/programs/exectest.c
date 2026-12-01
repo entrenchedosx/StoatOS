@@ -17,7 +17,7 @@
  *  10. several children can be launched and reaped by PID;
  *  11. repeated exec and repeated failed exec give every frame back.
  */
-// tiger-stack: 128
+// stoat-stack: 128
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -30,7 +30,7 @@
 #include <sys/stat.h>
 #include <sys/timerfd.h>
 #include <sys/wait.h>
-#include <tiger/syscall.h>
+#include <stoat/syscall.h>
 #include <unistd.h>
 #include "check.h"
 
@@ -512,13 +512,13 @@ static void test_malformed_images(void)
  * the process is still alive afterwards, with its memory intact. */
 static void test_raw_requests(void)
 {
-    struct tiger_spawn_spec spec;
+    struct stoat_spawn_spec spec;
     const char *path = PROBE;
     char block[3] = {'a', 'b', 'c'};
     int pair[2] = {0, 0};
     static volatile int canary = 0x5a5a;
 
-    CHECK_RAW(tiger_syscall(TIGER_SYS_EXECVE, 0x10, sizeof spec, 0, 0), -14);
+    CHECK_RAW(stoat_syscall(STOAT_SYS_EXECVE, 0x10, sizeof spec, 0, 0), -14);
 
     memset(&spec, 0, sizeof spec);
     spec.path = (uint64_t)path;
@@ -526,30 +526,30 @@ static void test_raw_requests(void)
     spec.argv = (uint64_t)block;
     spec.argv_len = 3;
     spec.argc = 1;
-    CHECK_RAW(tiger_syscall(TIGER_SYS_EXECVE, (long)&spec, sizeof spec - 1, 0, 0), -22);
-    CHECK_RAW(tiger_syscall(TIGER_SYS_EXECVE, (long)&spec, sizeof spec, 0, 0), -22); /* unterminated block */
+    CHECK_RAW(stoat_syscall(STOAT_SYS_EXECVE, (long)&spec, sizeof spec - 1, 0, 0), -22);
+    CHECK_RAW(stoat_syscall(STOAT_SYS_EXECVE, (long)&spec, sizeof spec, 0, 0), -22); /* unterminated block */
 
     spec.argv = 0xdead0000;
     spec.argv_len = 8;
-    CHECK_RAW(tiger_syscall(TIGER_SYS_EXECVE, (long)&spec, sizeof spec, 0, 0), -14);
+    CHECK_RAW(stoat_syscall(STOAT_SYS_EXECVE, (long)&spec, sizeof spec, 0, 0), -14);
     spec.argv = (uint64_t)block;
     spec.argv_len = 0;
     spec.argc = 257;
-    CHECK_RAW(tiger_syscall(TIGER_SYS_EXECVE, (long)&spec, sizeof spec, 0, 0), -7);
+    CHECK_RAW(stoat_syscall(STOAT_SYS_EXECVE, (long)&spec, sizeof spec, 0, 0), -7);
     spec.argv_len = 32769;
     spec.argc = 1;
-    CHECK_RAW(tiger_syscall(TIGER_SYS_EXECVE, (long)&spec, sizeof spec, 0, 0), -7);
+    CHECK_RAW(stoat_syscall(STOAT_SYS_EXECVE, (long)&spec, sizeof spec, 0, 0), -7);
 
     memset(&spec, 0, sizeof spec);
     spec.path = 0xdead0000;
     spec.path_len = 8;
-    CHECK_RAW(tiger_syscall(TIGER_SYS_EXECVE, (long)&spec, sizeof spec, 0, 0), -14);
+    CHECK_RAW(stoat_syscall(STOAT_SYS_EXECVE, (long)&spec, sizeof spec, 0, 0), -14);
 
     spec.path = (uint64_t)path;
     spec.path_len = strlen(path);
     spec.map = (uint64_t)pair;
     spec.map_count = 1;
-    CHECK_RAW(tiger_syscall(TIGER_SYS_EXECVE, (long)&spec, sizeof spec, 0, 0), -22);
+    CHECK_RAW(stoat_syscall(STOAT_SYS_EXECVE, (long)&spec, sizeof spec, 0, 0), -22);
 
     errno = 0;
     char *arguments[] = {"directory", NULL};

@@ -1,6 +1,6 @@
 [package]
-name = "tiger-kernel"
-description = "TigerOS kernel and Tiger Desktop"
+name = "stoat-kernel"
+description = "StoatOS kernel and Stoat Desktop"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ publish.workspace = true
 build = "build.rs"
 
 [[bin]]
-name = "tiger-kernel"
+name = "stoat-kernel"
 path = "src/main.rs"
 test = false
 bench = false
@@ -42,7 +42,7 @@ ioapic-intx-test = []
 # Installer live medium only: allow guarded AHCI writes for the trusted
 # graphical OS installer. The installed and product kernels do not enable it.
 installer-target = []
-# Security edition only: first-boot signed-package provisioning and the Tiger
+# Security edition only: first-boot signed-package provisioning and the Stoat
 # Security Tools window. The Desktop product does not compile them, which keeps
 # the normal image inside the verified 128 MiB boot budget; the Security install
 # image is built from this same kernel source with the feature enabled.
@@ -74,14 +74,14 @@ glass-cache-check-off = []
 shaped-notes = []
 
 [dependencies]
-tiger-protocol = { path = "../crates/tiger-protocol" }
-tiger-elf = { path = "../crates/tiger-elf" }
-tiger-fd = { path = "../crates/tiger-fd" }
-tiger-gfx = { path = "../crates/tiger-gfx" }
-tiger-input = { path = "../crates/tiger-input" }
-tiger-vfs = { path = "../crates/tiger-vfs" }
-tiger-pkg = { path = "../crates/tiger-pkg" }
-tiger-util = { path = "../crates/tiger-util" }
+stoat-protocol = { path = "../crates/stoat-protocol" }
+stoat-elf = { path = "../crates/stoat-elf" }
+stoat-fd = { path = "../crates/stoat-fd" }
+stoat-gfx = { path = "../crates/stoat-gfx" }
+stoat-input = { path = "../crates/stoat-input" }
+stoat-vfs = { path = "../crates/stoat-vfs" }
+stoat-pkg = { path = "../crates/stoat-pkg" }
+stoat-util = { path = "../crates/stoat-util" }
 # Verifies the on-disk SpiderMonkey helper against a pinned digest before it is spawned.
 sha2 = { version = "0.10", default-features = false, features = ["force-soft"] }
 x86_64 = { version = "0.15.5", default-features = false, features = ["instructions"] }

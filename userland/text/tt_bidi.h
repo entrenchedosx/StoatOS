@@ -4,7 +4,7 @@
  *
  * ICU is asked for the paragraph embedding level and for one resolved level per
  * code point. Reordering runs is ICU's `ubidi_reorderVisual`, which applies rule
- * L2 to the levels. TigerOS therefore inherits a tested Unicode bidirectional
+ * L2 to the levels. StoatOS therefore inherits a tested Unicode bidirectional
  * implementation; this file only adapts UTF-32 input and reports failures.
  */
 #ifndef TT_BIDI_H

@@ -1,13 +1,13 @@
-# TigerOS general-purpose OS capability matrix
+# StoatOS general-purpose OS capability matrix
 
-TigerOS 3.1.0 is an independent x86-64 operating system, not a Firefox appliance.
+StoatOS 3.1.0 is an independent x86-64 operating system, not a Firefox appliance.
 This document is the durable capability and evidence record. It distinguishes
 what has actually run from what is only designed, and it keeps the QEMU-based
 evidence separate from physical-hardware claims.
 
 Status vocabulary:
 
-* **GUEST-VERIFIED** — exercised by a real TigerOS guest on QEMU/OVMF; the
+* **GUEST-VERIFIED** — exercised by a real StoatOS guest on QEMU/OVMF; the
   command and log are named below.
 * **PHYSICAL-HARDWARE-VERIFIED** — exercised on a real machine. *No entry has
   this status yet.*
@@ -25,11 +25,11 @@ Nothing in this document is a compatibility guarantee for a particular PC.
 ## How to reproduce the current evidence
 
 ```text
-cargo test -p tiger-util acpi::
-cargo test -p tiger-util disk::
+cargo test -p stoat-util acpi::
+cargo test -p stoat-util disk::
 cargo xtask hardware --tcg --mem 512
 cargo xtask smp --tcg --mem 512
-cargo check -p tiger-kernel
+cargo check -p stoat-kernel
 cargo check -p xtask
 ```
 
@@ -138,10 +138,10 @@ Remaining SMP limits are real and are not hidden by the passing workload:
   Device interrupts remain BSP-owned. There is no IOMMU.
 
 The `nosmp` command-line option was guest-tested on the same 4-vCPU image: it
-released all three APs into a `cli; hlt` loop on TigerOS AP stacks, reported
+released all three APs into a `cli; hlt` loop on StoatOS AP stacks, reported
 `3 secondary processor(s) parked in halt`, and still reached
 `kernel: boot complete`. This is the safe single-CPU physical diagnostic mode;
-it is not the same as Limine leaving APs parked, because TigerOS reclaims
+it is not the same as Limine leaving APs parked, because StoatOS reclaims
 bootloader memory and must give every AP its own live stack first.
 
 ## Phase 2 evidence (15 November 2026)
@@ -207,11 +207,11 @@ evidence, **not physical-hardware validation**.
   bounded and rejected; a short IN copy cannot expose stale DMA.
 * **Keyboard:** the boot-keyboard decoder handles modifiers, Caps/Num Lock,
   key releases, multiple keys, rollover and duplicate reports, and emits the
-  existing `tiger_input` key events. QMP routes real USB key events to the
+  existing `stoat_input` key events. QMP routes real USB key events to the
   keyboard bound to `video0`. Typing `help` executes in the native Terminal;
   typing `open about` launches the Ring 3 About application; Shift is observed
   in the report modifiers.
-* **Mouse:** real relative reports move the TigerGlass pointer, change focus,
+* **Mouse:** real relative reports move the StoatGlass pointer, change focus,
   deliver ButtonDown/ButtonUp and Scroll. The test logs `Move x=740 y=460`,
   `ButtonDown(Left)`/`ButtonUp(Left)` at `(760,460)`, `Scroll(1)`, and a WM
   focus change. No PS/2 path is present in the `usb-input-test` image.
@@ -238,7 +238,7 @@ evidence, **not physical-hardware validation**.
 | BIOS/legacy boot | NOT IMPLEMENTED | no BIOS stage in the image | — |
 | Firmware memory map validation | GUEST-VERIFIED | existing boot validation; hardware boots pass | physical firmware variants unverified |
 | RSDP discovery and validation | GUEST-VERIFIED | `kernel/src/acpi.rs`; `acpi: ACPI rev 2 XSDT...` in all variants | only the bootloader-provided RSDP is tried |
-| RSDT/XSDT and SDT checksums | GUEST-VERIFIED, HOST-TESTED | `crates/tiger-util/src/acpi.rs`; malformed/truncated tests | no AML interpreter |
+| RSDT/XSDT and SDT checksums | GUEST-VERIFIED, HOST-TESTED | `crates/stoat-util/src/acpi.rs`; malformed/truncated tests | no AML interpreter |
 | FADT/FACP parsing and S5 | PARTIAL | existing S5 power-off plus expanded FADT parse | no general power management, sleep states or GPE handling |
 | MADT processor/APIC topology | GUEST-VERIFIED | `kernel/src/acpi.rs`; 4 enabled CPUs observed, 3 secondaries started, and Ring 3 threads ran on all 4 on `q35-smp4-user` | physical firmware unverified |
 | MADT interrupt-source overrides | PARTIAL | parsed and exposed in `/sys/acpi`; IOAPIC routes accept explicit polarity/trigger flags | no ACPI `_PRT` interpreter and no generic per-device override lookup yet |
@@ -290,9 +290,9 @@ evidence, **not physical-hardware validation**.
 | AHCI/NVMe partition discovery | GUEST-VERIFIED | both fixtures carry a valid protective MBR + GPT/ESP; `/sys/install` and logs report `partition_table=gpt esp_partitions=1` through `installer::inspect_read_only` | read-only; no foreign filesystem is mounted or written |
 | AHCI/NVMe interrupt completion | NOT IMPLEMENTED | drivers use bounded polling; the virtio-blk path remains the verified interrupt storage path | no MSI/MSI-X queue binding for these controllers |
 | USB mass storage | NOT IMPLEMENTED | — | no USB storage class or block driver |
-| MBR parsing | GUEST-VERIFIED, HOST-TESTED | `crates/tiger-util/src/disk.rs`; bounded host tests | read-only |
+| MBR parsing | GUEST-VERIFIED, HOST-TESTED | `crates/stoat-util/src/disk.rs`; bounded host tests | read-only |
 | GPT parsing and validation | GUEST-VERIFIED, HOST-TESTED | `q35-gpt-target` sees one GPT/ESP; header/entry CRC tests | primary table only; backup fallback not implemented |
-| Installation target discovery | PARTIAL | `/sys/install` reports the attached TIGERDATA device, capacity, table and partitions | currently the boot's persistent-home device; no arbitrary target picker |
+| Installation target discovery | PARTIAL | `/sys/install` reports the attached STOATDATA device, capacity, table and partitions | currently the boot's persistent-home device; no arbitrary target picker |
 | Non-destructive installation plan | GUEST-VERIFIED | `kernel/src/installer.rs`; log `partition_table=gpt partitions=1 esp_partitions=1 destructive=disabled read_only=true` | plan text only; no boot-entry or filesystem-layout planner |
 | Destructive partitioning/formatting | BLOCKED | deliberately no write path or confirmation UI | must remain disabled until the full safety design and disposable-disk tests exist |
 | GPT backup-table recovery | NOT IMPLEMENTED | primary parser only | — |
@@ -307,25 +307,25 @@ disposable image generated by `xtask`; it is never a physical disk.
 
 | Capability | Status | Source / evidence | Limits |
 | --- | --- | --- | --- |
-| PS/2 keyboard and mouse | GUEST-VERIFIED | existing smoke/interaction suites | preserved; USB input coexists through the same `tiger_input` queue |
+| PS/2 keyboard and mouse | GUEST-VERIFIED | existing smoke/interaction suites | preserved; USB input coexists through the same `stoat_input` queue |
 | xHCI controller foundation | GUEST-VERIFIED | `kernel/src/drivers/xhci.rs`; reset, command/event rings, ERST/DCBAAP, port reset, Enable Slot and Address Device; `q35-xhci` passes 25/25 | polled completion; no xHCI interrupt/MSI path |
-| USB HID keyboard/mouse | GUEST-VERIFIED | `q35-usb-hid` and `q35-usb-hid-fs` pass 36/36: real control transfers, descriptors, configuration, interrupt-IN rings, boot reports, TigerGlass/Terminal delivery, disconnect/reconnect | boot protocol only; no report-ID/report-protocol parsing beyond the boot layout, no hubs, no isochronous or composite interfaces |
+| USB HID keyboard/mouse | GUEST-VERIFIED | `q35-usb-hid` and `q35-usb-hid-fs` pass 36/36: real control transfers, descriptors, configuration, interrupt-IN rings, boot reports, StoatGlass/Terminal delivery, disconnect/reconnect | boot protocol only; no report-ID/report-protocol parsing beyond the boot layout, no hubs, no isochronous or composite interfaces |
 | virtio-net | GUEST-VERIFIED | existing nettest and desktop use | legacy virtio only |
 | Extensible real-NIC interface | PARTIAL | device metadata and existing virtio driver separation | no e1000/realtek/Intel driver |
 | Wi-Fi | NOT IMPLEMENTED | — | no firmware or driver |
 | Audio | NOT IMPLEMENTED | — | — |
-| Graphics | PARTIAL | VGA framebuffer and TigerGlass software compositor | no GPU acceleration or native display-mode setting |
+| Graphics | PARTIAL | VGA framebuffer and StoatGlass software compositor | no GPU acceleration or native display-mode setting |
 | Generic DMA/resource ownership API | PARTIAL | `kernel/src/drivers/dma.rs`: contiguous, page-aligned allocation, explicit 32-bit legacy bound, ownership/lifetime and leak-on-failed-reset; virtio-blk, AHCI, NVMe and xHCI use it for their queue/command arenas | no IOMMU isolation, no arbitrary device constraints, no generic mapping/synchronization API |
 
 ## Desktop and system information
 
 | Capability | Status | Source / evidence | Limits |
 | --- | --- | --- | --- |
-| TigerGlass desktop startup | GUEST-VERIFIED | every hardware variant reaches `kernel: boot complete`; smoke, UX and productivity runs show the desktop | physical graphics modes unverified |
+| StoatGlass desktop startup | GUEST-VERIFIED | every hardware variant reaches `kernel: boot complete`; smoke, UX and productivity runs show the desktop | physical graphics modes unverified |
 | Processes/System tab | GUEST-VERIFIED (visual at Phase 4) | shows kernel version/revision, uptime, boot firmware, interrupts, network, total/available RAM, PCI count, storage, detected/online CPUs, `scheduler active`, processor model and per-CPU scheduling ticks from live `/sys/cpu`; the Phase 3 storage row calls `block_summary()`, the Phase 4 USB row calls `usb_summary()`, and the Phase 5 `CPUs`/`CPU ticks` rows read `smp::summary()`/`tick_summary()`; Phase 5 UI text compiles but was not re-captured visually | no invented utilisation percentage; longer rows require scrolling at the 800 px test size |
 | `/sys/acpi`, `/sys/pci`, `/sys/install`, `/sys/interrupts`, `/sys/net`, `/sys/block`, `/sys/usb`, `/sys/storage` | GUEST-VERIFIED | `fs::init` reads each in guest and logs `readable`; `/sys/block` lists controller, unit, capacity and read-only state; `/sys/usb` reports the controller BDF, ports, slots, vendor/product, interface/class, endpoint, driver and per-device status; `/sys/storage` includes controller probe/DMA policy | `/sys/usb` is regenerated from the live controller; no generic sysfs attribute API |
 | Terminal hardware commands | GUEST-VERIFIED in code path | `acpi`, `lspci`, `install-plan` added to `kernel/src/apps/terminal/commands.rs` | command-level UI not driven in this run |
-| Settings persistence, notifications, clipboard | PARTIAL/EXISTING | pre-existing TigerGlass features | unchanged by this phase |
+| Settings persistence, notifications, clipboard | PARTIAL/EXISTING | pre-existing StoatGlass features | unchanged by this phase |
 | Application crash containment | PARTIAL | existing fault containment and desktop reaping | kernel/desktop faults remain fatal |
 
 ## Security, reliability and multi-user fundamentals
@@ -333,7 +333,7 @@ disposable image generated by `xtask`; it is never a physical disk.
 | Capability | Status | Source / evidence | Limits |
 | --- | --- | --- | --- |
 | Ring 3 isolation | GUEST-VERIFIED | existing fault probes and desktop boot | single address-space model for kernel services |
-| Per-user identities and file ownership | NOT IMPLEMENTED | — | `tiger` user is not a kernel-enforced account |
+| Per-user identities and file ownership | NOT IMPLEMENTED | — | `stoat` user is not a kernel-enforced account |
 | Permission checks and privileged services | NOT IMPLEMENTED | existing process capabilities are not a user model | no setuid, ACLs or sandbox policy |
 | Secure updates/recovery | NOT IMPLEMENTED | — | no signed update or rollback partition |
 | Resource-exhaustion handling | PARTIAL | existing low-memory/fault tests; failed virtio-blk probe releases claims and DMA; reset timeout leaks the arena rather than allowing DMA into freed memory | no generic device timeout policy across drivers |
@@ -343,8 +343,8 @@ disposable image generated by `xtask`; it is never a physical disk.
 ## Physical-hardware validation
 
 **Status: BLOCKED.** No physical PC was available for this phase. A bootable
-image exists (`build/tigeros-release.img`, 66 MiB, built from the final tree),
-but TigerOS has only been run under QEMU/OVMF. The following are therefore
+image exists (`build/stoatos-release.img`, 66 MiB, built from the final tree),
+but StoatOS has only been run under QEMU/OVMF. The following are therefore
 unverified: real UEFI implementations, physical memory maps, real ECAM/legacy
 routing, IOAPIC delivery, SATA/NVMe/USB, graphics modes, and suspend/resume.
 Guest IOAPIC delivery on QEMU is **not** physical evidence.

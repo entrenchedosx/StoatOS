@@ -1,4 +1,4 @@
-/* Named shared-memory isolation across sandbox roots, run inside TigerOS.
+/* Named shared-memory isolation across sandbox roots, run inside StoatOS.
  *
  * The supervisor is an ordinary trusted process. It creates its own named
  * object and then starts two kernel-restricted content processes with different
@@ -24,7 +24,7 @@
  * descriptor passing or a kernel bug that forges an ShmId), or that a broker
  * cannot deliberately hand over a descriptor. Those are separate boundaries.
  */
-// tiger-stack: 128
+// stoat-stack: 128
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -34,7 +34,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
-#include <tiger/tiger.h>
+#include <stoat/stoat.h>
 #include <unistd.h>
 #include "check.h"
 
@@ -276,8 +276,8 @@ static void run_sandbox(const char *root, const char *mode)
     CHECK(pipe(out) == 0);
     char *arguments[] = {(char *)PROGRAM, (char *)mode, NULL};
     char *environment[] = {NULL};
-    struct tiger_fd_map map = {.child = 1, .parent = out[1]};
-    pid_t pid = tiger_spawn_sandbox(PROGRAM, arguments, environment, NULL, &map, 1, root);
+    struct stoat_fd_map map = {.child = 1, .parent = out[1]};
+    pid_t pid = stoat_spawn_sandbox(PROGRAM, arguments, environment, NULL, &map, 1, root);
     CHECK(pid > 0);
     close(out[1]);
     /* Only the child's verdict is forwarded: the test runner keeps at most a

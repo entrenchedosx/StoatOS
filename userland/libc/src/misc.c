@@ -123,9 +123,9 @@ int symlink(const char *target, const char *path)
     return -1;
 }
 
-/* TigerOS has a single implicit user and no passwd database. */
+/* StoatOS has a single implicit user and no passwd database. */
 static struct passwd root_passwd = {
-    (char *)"root", (char *)"", 0, 0, (char *)"TigerOS", (char *)"/home", (char *)"/bin/sh",
+    (char *)"root", (char *)"", 0, 0, (char *)"StoatOS", (char *)"/home", (char *)"/bin/sh",
 };
 
 struct passwd *getpwnam(const char *name)
@@ -146,7 +146,7 @@ struct passwd *getpwuid(uid_t uid)
     return NULL;
 }
 
-/* TigerOS has a single implicit user and no group database. */
+/* StoatOS has a single implicit user and no group database. */
 struct group *getgrnam(const char *name)
 {
     (void)name;
@@ -249,7 +249,7 @@ int getopt(int argc, char *const argv[], const char *options)
 }
 
 /* Rust std's Linux PAL supplies a Linux-number syscall shim. Keep the generic
- * TigerOS-number implementation weak so the stronger shim can override it. */
+ * StoatOS-number implementation weak so the stronger shim can override it. */
 __attribute__((weak)) long syscall(long number, ...)
 {
     va_list arguments;
@@ -261,7 +261,7 @@ __attribute__((weak)) long syscall(long number, ...)
     long e = va_arg(arguments, long);
     long f = va_arg(arguments, long);
     va_end(arguments);
-    long result = tiger_syscall6(number, a, b, c, d, e, f);
+    long result = stoat_syscall6(number, a, b, c, d, e, f);
     if (result < 0) {
         errno = (int)-result;
         return -1;

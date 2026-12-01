@@ -7,15 +7,15 @@
 
 use alloc::vec::Vec;
 
-use tiger_gfx::canvas::Canvas;
-use tiger_gfx::color::Color;
-use tiger_gfx::font::Align;
-use tiger_gfx::geom::{Point, Rect};
-use tiger_input::{Button, Key, KeyEvent, PointerEvent, PointerKind};
+use stoat_gfx::canvas::Canvas;
+use stoat_gfx::color::Color;
+use stoat_gfx::font::Align;
+use stoat_gfx::geom::{Point, Rect};
+use stoat_input::{Button, Key, KeyEvent, PointerEvent, PointerKind};
 
-use tiger_gfx::geom::Rect as GeomRect;
-use tiger_gfx::liquid::Hotspot;
-use tiger_gfx::spring::{ONE, lerp, to_alpha};
+use stoat_gfx::geom::Rect as GeomRect;
+use stoat_gfx::liquid::Hotspot;
+use stoat_gfx::spring::{ONE, lerp, to_alpha};
 
 use crate::ui::glass::{self, Material, Touch};
 use crate::ui::theme::{Fonts, Theme, palette};
@@ -257,10 +257,10 @@ impl ContextMenu {
                     c.fill_rounded_rect(rect, 8, theme.accent.with_alpha(70));
                     c.stroke_rounded_rect(rect, 8, 1, Color::WHITE.with_alpha(34));
                 }
-                let color = if item.enabled { palette::TEXT } else { palette::TEXT_FAINT };
+                let color = if item.enabled { palette::text() } else { palette::text_faint() };
                 c.draw_text_in(Fonts::BODY, rect.inset_xy(12, 0), Align::Left, item.label, color);
                 if !item.shortcut.is_empty() {
-                    c.draw_text_in(Fonts::SMALL, rect.inset_xy(12, 0), Align::Right, item.shortcut, palette::TEXT_FAINT);
+                    c.draw_text_in(Fonts::SMALL, rect.inset_xy(12, 0), Align::Right, item.shortcut, palette::text_faint());
                 }
             }
         }
@@ -274,7 +274,7 @@ impl ContextMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tiger_input::{Buttons, Modifiers};
+    use stoat_input::{Buttons, Modifiers};
 
     fn items() -> Vec<MenuItem> {
         Vec::from([

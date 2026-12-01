@@ -1,7 +1,7 @@
 #ifndef _UNISTD_H
 #define _UNISTD_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 __BEGIN_DECLS
 
 #include <stddef.h>
@@ -46,7 +46,7 @@ int truncate(const char *path, off_t length);
 int ftruncate(int fd, off_t length);
 int ftruncate64(int fd, off_t length);
 int fsync(int fd);
-/* TigerOS has no symbolic links: readlink reports EINVAL. fchmod/fchown
+/* StoatOS has no symbolic links: readlink reports EINVAL. fchmod/fchown
  * report ENOSYS until the kernel exposes descriptor-based ownership. */
 ssize_t readlink(const char *path, char *buffer, size_t size);
 int fchmod(int fd, mode_t mode);
@@ -54,7 +54,7 @@ int fchown(int fd, uid_t owner, gid_t group);
 int chown(const char *path, uid_t owner, gid_t group);
 int lchown(const char *path, uid_t owner, gid_t group);
 int symlink(const char *target, const char *path);
-/* Raw TigerOS syscall, up to six arguments. Returns -1 and sets errno on a
+/* Raw StoatOS syscall, up to six arguments. Returns -1 and sets errno on a
  * negative kernel result, like the conventional Unix entry point. */
 long syscall(long number, ...);
 ssize_t pread(int fd, void *buffer, size_t count, off_t offset);

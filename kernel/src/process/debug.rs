@@ -30,7 +30,7 @@ use alloc::vec::Vec;
 use super::{Scheduler, State, posix, user_output};
 use crate::arch::idt::TrapFrame;
 use crate::memory::user::AddressSpace;
-use tiger_protocol::abi::debug::{self, event as stop_event};
+use stoat_protocol::abi::debug::{self, event as stop_event};
 
 /// Per-child trace state, held only on the process leader.
 pub(super) struct Trace {
@@ -123,9 +123,9 @@ fn stop_record(trace: &Trace, task: &super::Task) -> [u8; debug::STOP_BYTES] {
                     // is the signal number. Returning the raw exit code here
                     // made WIFEXITED in a debugger classify exit 7 as signal 7.
                     let status = if signal != 0 {
-                        tiger_protocol::abi::wait_status_signal(signal as i32)
+                        stoat_protocol::abi::wait_status_signal(signal as i32)
                     } else {
-                        tiger_protocol::abi::wait_status_exit(status as i32)
+                        stoat_protocol::abi::wait_status_exit(status as i32)
                     };
                     (i64::from(status), signal)
                 }
@@ -328,10 +328,10 @@ impl Scheduler {
             Ok(()) => {}
             // A duplicate registration means this tracer still owns a wait for
             // another stop; report it instead of corrupting the queue state.
-            Err(tiger_util::waitqueue::WaitError::AlreadyWaiting) => return Err(-16),
+            Err(stoat_util::waitqueue::WaitError::AlreadyWaiting) => return Err(-16),
             // The trace wait table is sized to the process table, so a full
             // queue is a resource failure and not a reason to abort the kernel.
-            Err(tiger_util::waitqueue::WaitError::Full) => return Err(-11),
+            Err(stoat_util::waitqueue::WaitError::Full) => return Err(-11),
         }
         self.tasks[caller].state = State::Waiting(TRACE_EVENT_BASE + pid);
         flow.restart = true;
@@ -341,7 +341,7 @@ impl Scheduler {
     /// `TRACE_CONTINUE(pid, signal, 0, 0)` or `TRACE_STEP(pid, 0, 0, 0)`.
     /// A non-zero signal terminates the target with that signal; signal 0
     /// resumes it. A fault stop resumed with signal 0 re-executes the faulting
-    /// instruction, because TigerOS has no debugger signal-injection protocol.
+    /// instruction, because StoatOS has no debugger signal-injection protocol.
     pub(super) fn trace_resume(&mut self, tracer_pid: u64, pid: u64, step: bool, signal: u64) -> Result<i64, i64> {
         let target = self.trace_target(tracer_pid, pid)?;
         if matches!(self.tasks[target].state, State::Terminated(_)) {

@@ -18,8 +18,8 @@
 //! With **reduce motion** on, nothing animates: every spring snaps to its
 //! target, and the window appears, disappears and moves in one step.
 
-use tiger_gfx::geom::Rect;
-use tiger_gfx::spring::{ONE, Spring, SpringCfg, fx, lerp};
+use stoat_gfx::geom::Rect;
+use stoat_gfx::spring::{ONE, Spring, SpringCfg, fx, lerp};
 
 /// Spring constants for each kind of motion.
 pub mod cfg {

@@ -11,7 +11,7 @@
  *   empty  - expect argc == 0, the empty argument list.
  *   execl  - just report the image and arguments.
  */
-// tiger-stack: 96
+// stoat-stack: 96
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>

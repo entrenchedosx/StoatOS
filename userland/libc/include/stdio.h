@@ -1,7 +1,7 @@
 #ifndef _STDIO_H
 #define _STDIO_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 __BEGIN_DECLS
 
 #include <stdarg.h>
@@ -21,7 +21,7 @@ __BEGIN_DECLS
 #define _IOLBF 1
 #define _IONBF 2
 
-typedef struct _tiger_file FILE;
+typedef struct _stoat_file FILE;
 typedef long fpos_t;
 
 extern FILE *stdin;

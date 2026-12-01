@@ -1,17 +1,17 @@
-# TigerOS architecture
+# StoatOS architecture
 
 **Purpose:** explain how the kernel, processes, memory, storage, graphics and tooling fit together.
 **Assumes:** basic x86-64 and Rust familiarity plus the README quick start; capability status is owned by
 [STATUS.md](STATUS.md), not this design document.
 
-TigerOS is an x86-64 monolithic Rust kernel. The original graphical desktop runs
+StoatOS is an x86-64 monolithic Rust kernel. The original graphical desktop runs
 as a preemptible kernel task alongside standalone Ring 3 ELF64 processes. A dedicated virtio-blk disk backs persistent /home. See
 [STATUS.md](STATUS.md) and [VALIDATION.md](VALIDATION.md) for evidence and limits.
 
 ## Boot and CPU entry
 
 UEFI/OVMF loads pinned Limine v12.9.6, the higher-half kernel ELF and initramfs.
-TigerOS implements Limine base revision 6 bindings. _start switches to a guarded
+StoatOS implements Limine base revision 6 bindings. _start switches to a guarded
 512 KiB boot stack; owned boot information validates the handoff.
 
 The GDT contains kernel and user code/data descriptors plus a TSS. RSP0 points
@@ -91,7 +91,7 @@ table frames and user pages. Its upper 256 PML4 entries share long-lived
 supervisor tables. Heap growth stays inside this shared hierarchy.
 
 memory/user.rs rejects W+X, zero-fills new frames and tracks ownership. The
-host-tested tiger-elf parser validates the entire static x86-64 ET_EXEC before
+host-tested stoat-elf parser validates the entire static x86-64 ET_EXEC before
 allocation: bounds, program headers, alignment, readable non-overlapping
 segments, BSS, permissions and executable entry. Dynamic loading and runtime
 relocations are unsupported, but a validated `PT_TLS` template is copied into
@@ -156,7 +156,7 @@ futexes, page allocation/free, yield and graphical text IPC. Paths are UTF-8 poi
 pairs; no Rust object layout crosses the boundary. stdout goes to serial/log;
 Terminal send or the process window routes stdin.
 
-tiger-rt supplies entry/panic support, wrappers, an owned Pages allocation,
+stoat-rt supplies entry/panic support, wrappers, an owned Pages allocation,
 threads, futexes, TLS-aware startup, `Mutex`/`Condvar`, time and filesystem
 helpers. userspace/linker.ld separates low-address RX/R/RW segments and emits
 PT_TLS from `.tdata`/`.tbss`. xtask uses a private userspace target directory and
@@ -171,9 +171,9 @@ allocations return their pages directly; small-object arenas retain at most one
 fully empty arena. The futex mutex keeps its contended state when a woken waiter
 acquires the lock so unlock passes the wake to remaining sleepers; condvar
 relocking uses the same acquisition path. `platform-demo` contains native probes
-for these changes. The optional `tiger-game` crate builds game-facing services on
+for these changes. The optional `stoat-game` crate builds game-facing services on
 this ABI: shared-buffer windows with full/damage presentation, decoded input edges,
-fixed-step frame timing, and bounded asset/save I/O. `examples/tigermc-native` sits
+fixed-step frame timing, and bounded asset/save I/O. `examples/stoatmc-native` sits
 on that layer. None of these interfaces is `std`, libc or POSIX compatibility, and
 pointer lock/raw relative input remain absent.
 
@@ -261,7 +261,7 @@ reader has consumed past that position, so descriptors travel with their bytes
 and never become visible early. Teardown is the delicate part: closing an
 endpoint returns the descriptions still queued in it, and the scheduler releases
 each one, which may close further sockets, so the drain runs to a fixed point.
-`RECVMSG` binds each description with `tiger_fd::bind`, which takes its own
+`RECVMSG` binds each description with `stoat_fd::bind`, which takes its own
 reference, and then drops the queue's reference; omitting that second step made
 every received descriptor immortal (fixed in the 1.2 hardening pass). Reference
 counts cannot free a cycle, so `Scheduler::collect_inflight_cycles` runs at the end
@@ -283,7 +283,7 @@ process that created it, which is why it is refused to any other process.
 ## Filesystem and block I/O
 
 The VFS retains RamFs, initramfs ustar and generated /sys. A separate PCI
-transitional virtio-blk device identified by GET_ID TIGERDATA backs /home.
+transitional virtio-blk device identified by GET_ID STOATDATA backs /home.
 The driver never writes the boot disk. It uses bounded 4 KiB requests (eight in
 flight) on one virtqueue, owned contiguous DMA memory (`drivers/dma.rs`, with an
 explicit legacy 32-bit bound and leak-on-failed-reset) and an MSI-X
@@ -292,7 +292,7 @@ rebuilds the queue and retries once; a device that will not reset is marked dead
 its DMA memory stays allocated until a reset acknowledges ownership has ended. See
 STORAGE.md, section "Block I/O path".
 
-Tiger Snapshot FS v1 is an explicit initial format reusing tested tar/RAM code:
+Stoat Snapshot FS v1 is an explicit initial format reusing tested tar/RAM code:
 two checksummed, generation-numbered ustar banks. Each mutation writes and
 flushes an inactive payload, then writes and flushes its header. Failure rolls
 back RAM and poisons further writes until remount. Blank disks are seeded from
@@ -314,12 +314,12 @@ shadows and build-time fonts. Damage rectangles are composited back-to-front
 and only damaged framebuffer regions are presented.
 
 The original apps share desktop task0 and return promptly from callbacks.
-Tiger Processes displays copied per-process GUI_TEXT records, routes stdin,
+Stoat Processes displays copied per-process GUI_TEXT records, routes stdin,
 and manages programs it launches. The status logic executes in a genuine ELF;
 the compositor owns rendering. Shared pixel surfaces are implemented and used by
 the six isolated apps; a separate general-purpose window server is still future
 work. Notes gains bounded undo/redo; Files gains editable paths/history and ELF
-launch. Settings use /home/tiger/tiger-desktop.conf.
+launch. Settings use /home/stoat/stoat-desktop.conf.
 See [DESKTOP.md](DESKTOP.md).
 
 ## Tooling and evidence

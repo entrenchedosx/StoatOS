@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 346 96" role="img" aria-label="StoatOS">
+  <rect x="1" y="1" width="94" height="94" rx="21" fill="#17352b" />
+  <polygon id="body" fill="#f3eee0" points="18,77 26,64 41,61 48,56 45,50 31,47 29,40 34,31 47,27 56,27 60,18 67,18 72,24 84,32 73,40 58,41 61,48 61,58 53,69 40,75 29,77 23,83" />
+  <polygon id="tail" fill="#9ab7a3" points="12,77 18,77 23,83 15,87 9,85" />
+  <polygon id="eye" fill="#17352b" points="68,27 73,29 69,33 65,30" />
+  <text x="112" y="67" fill="#f3eee0" font-family="Inter, sans-serif" font-weight="600" font-size="58">StoatOS</text>
+</svg>

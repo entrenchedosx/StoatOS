@@ -1,4 +1,4 @@
-# TigerOS documentation
+# StoatOS documentation
 
 Current release: **3.1.0**. Current userspace ABI: **1.21**.
 
@@ -38,14 +38,14 @@ runtime:
 | Work on the kernel | [ARCHITECTURE.md](ARCHITECTURE.md), [SECURITY_AUDIT.md](SECURITY_AUDIT.md), [STORAGE.md](STORAGE.md), [NETWORKING.md](NETWORKING.md) |
 | Work on the desktop | [DESKTOP.md](DESKTOP.md), [GUI.md](GUI.md), [GUI_SECURITY.md](GUI_SECURITY.md), [LIQUID_GLASS.md](LIQUID_GLASS.md), [DND.md](DND.md), [AUDIO.md](AUDIO.md) |
 | Work on text and fonts | [TYPOGRAPHY.md](TYPOGRAPHY.md), [GUI.md](GUI.md) |
-| Use the on-device toolchain | [TIGERDEV.md](TIGERDEV.md), [TIGERFORGE.md](TIGERFORGE.md), [C_PROGRAMS.md](C_PROGRAMS.md) |
+| Use the on-device toolchain | [STOATDEV.md](STOATDEV.md), [STOATFORGE.md](STOATFORGE.md), [C_PROGRAMS.md](C_PROGRAMS.md) |
 | Review security | [SECURITY_AUDIT.md](SECURITY_AUDIT.md), [ADVERSARIAL_SECURITY.md](ADVERSARIAL_SECURITY.md), [ARCHITECTURE_HARDENING.md](ARCHITECTURE_HARDENING.md) |
 | Work on the browser | [BROWSER.md](BROWSER.md), [BROWSER_COMPATIBILITY.md](BROWSER_COMPATIBILITY.md), [BROWSER_PERFORMANCE.md](BROWSER_PERFORMANCE.md), [BROWSER_PORT.md](BROWSER_PORT.md) |
 | Work on Firefox/NSS/NSPR | [FIREFOX_PORT.md](FIREFOX_PORT.md), [FIREFOX_REQUIREMENTS.md](FIREFOX_REQUIREMENTS.md), [NSPR.md](NSPR.md), [NSS.md](NSS.md) |
-| Work on TigerWin | [TIGERWIN.md](TIGERWIN.md), [TIGERWIN_COMPATIBILITY.md](TIGERWIN_COMPATIBILITY.md), [WINDOWS_COMPATIBILITY.md](WINDOWS_COMPATIBILITY.md) |
-| Work on TigerMC | [TIGERMC_SOURCE.md](TIGERMC_SOURCE.md), [TIGERMC_COMPATIBILITY.md](TIGERMC_COMPATIBILITY.md), [TIGERMC_PERFORMANCE.md](TIGERMC_PERFORMANCE.md) |
+| Work on StoatWin | [STOATWIN.md](STOATWIN.md), [STOATWIN_COMPATIBILITY.md](STOATWIN_COMPATIBILITY.md), [WINDOWS_COMPATIBILITY.md](WINDOWS_COMPATIBILITY.md) |
+| Work on StoatMC | [STOATMC_SOURCE.md](STOATMC_SOURCE.md), [STOATMC_COMPATIBILITY.md](STOATMC_COMPATIBILITY.md), [STOATMC_PERFORMANCE.md](STOATMC_PERFORMANCE.md) |
 | Install or distribute a package | [PACKAGES.md](PACKAGES.md), [PACKAGE_TRUST.md](PACKAGE_TRUST.md), [SECURITY_SUITE.md](SECURITY_SUITE.md) |
-| Read a performance number | [PERFORMANCE_BASELINE.md](PERFORMANCE_BASELINE.md), [TIGERRENDER.md](TIGERRENDER.md), [TIGERMC_PERFORMANCE.md](TIGERMC_PERFORMANCE.md) |
+| Read a performance number | [PERFORMANCE_BASELINE.md](PERFORMANCE_BASELINE.md), [STOATRENDER.md](STOATRENDER.md), [STOATMC_PERFORMANCE.md](STOATMC_PERFORMANCE.md) |
 | See future work | [ROADMAP.md](ROADMAP.md) |
 
 ## Status vocabulary
@@ -84,8 +84,8 @@ security documents.
 `target/`, boot images and `build/validation/` runs are disposable.
 `build/data.img` is the guest's persistent home disk and is not. `cargo xtask
 prune` shows what it would remove; `cargo xtask prune --apply` deletes only
-recognised disposable files. TigerMC source and resources have their own
-preservation record in [TIGERMC_SOURCE.md](TIGERMC_SOURCE.md).
+recognised disposable files. StoatMC source and resources have their own
+preservation record in [STOATMC_SOURCE.md](STOATMC_SOURCE.md).
 
 ## History
 

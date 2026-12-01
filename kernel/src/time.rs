@@ -2,7 +2,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use tiger_util::datetime::DateTime;
+use stoat_util::datetime::DateTime;
 
 use crate::arch::interrupts::register_irq;
 use crate::arch::{self, pit};
@@ -15,7 +15,7 @@ static TSC_PER_US: AtomicU64 = AtomicU64::new(0);
 /// TSC reading when the tick counter started, the origin of the cycle clock.
 static TSC_ORIGIN: AtomicU64 = AtomicU64::new(0);
 /// Set once the tick counter has been seen lagging and the TSC became the
-/// clock (see `tiger_util::clock`); it is never cleared.
+/// clock (see `stoat_util::clock`); it is never cleared.
 static TSC_IS_CLOCK: AtomicBool = AtomicBool::new(false);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 /// Last high-resolution result. Clamping protects clients if firmware's TSC
@@ -182,7 +182,7 @@ pub fn lost_tick_micros() -> u64 {
 /// becomes the clock, so sleeps, timeouts and double-click intervals stay in
 /// real time under an emulator that coalesces timer interrupts.
 pub fn uptime_us() -> u64 {
-    let (uptime, latched) = tiger_util::clock::choose(tick_micros(), tsc_micros(), TSC_IS_CLOCK.load(Ordering::Relaxed));
+    let (uptime, latched) = stoat_util::clock::choose(tick_micros(), tsc_micros(), TSC_IS_CLOCK.load(Ordering::Relaxed));
     if latched {
         TSC_IS_CLOCK.store(true, Ordering::Relaxed);
     }

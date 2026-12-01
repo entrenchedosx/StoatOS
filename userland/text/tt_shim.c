@@ -1,7 +1,7 @@
 /*
  * The two UChar helpers ubidi needs from ICU's string module.
  *
- * ICU's ustring.cpp carries the whole UnicodeString implementation; TigerOS
+ * ICU's ustring.cpp carries the whole UnicodeString implementation; StoatOS
  * only needs a length and a bounded terminator here, so these two entry points
  * are written against the public ICU contract instead of pulling in a C++ string
  * library for two loops. They use ICU's versioned names because ubidi.c is

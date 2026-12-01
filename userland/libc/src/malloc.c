@@ -16,7 +16,7 @@
 #include "lock.h"
 #include <stdlib.h>
 #include <string.h>
-#include <tiger/tiger.h>
+#include <stoat/stoat.h>
 
 #define PAGE 4096UL
 #define MIN_CHUNK 32UL
@@ -175,10 +175,10 @@ static int grow(size_t need)
     if (bytes / PAGE > MAX_PAGES_PER_CALL || arena_count == MAX_ARENAS) {
         return 0;
     }
-    long base = tiger_syscall(TIGER_SYS_ALLOC_10, (long)(bytes / PAGE), 0, 0, 0);
+    long base = stoat_syscall(STOAT_SYS_ALLOC_10, (long)(bytes / PAGE), 0, 0, 0);
     if (base < 0 && bytes > wanted) {
         bytes = wanted; /* the larger step was refused; try just enough */
-        base = tiger_syscall(TIGER_SYS_ALLOC_10, (long)(bytes / PAGE), 0, 0, 0);
+        base = stoat_syscall(STOAT_SYS_ALLOC_10, (long)(bytes / PAGE), 0, 0, 0);
     }
     if (base < 0) {
         return 0;
@@ -205,7 +205,7 @@ static void *map_alloc(size_t need)
         errno = ENOMEM;
         return NULL;
     }
-    long base = tiger_syscall(TIGER_SYS_ALLOC_10, (long)(total / PAGE), 0, 0, 0);
+    long base = stoat_syscall(STOAT_SYS_ALLOC_10, (long)(total / PAGE), 0, 0, 0);
     if (base < 0) {
         errno = ENOMEM;
         return NULL;
@@ -260,7 +260,7 @@ static void release_arena(chunk *c)
     for (size_t i = 0; i < arena_count; i++) {
         if ((char *)c == arenas[i].base && chunk_size(c) == arenas[i].bytes - HEADER) {
             bin_remove(c);
-            tiger_syscall(TIGER_SYS_FREE_15, (long)arenas[i].base, (long)(arenas[i].bytes / PAGE), 0, 0);
+            stoat_syscall(STOAT_SYS_FREE_15, (long)arenas[i].base, (long)(arenas[i].bytes / PAGE), 0, 0);
             arena_total -= arenas[i].bytes;
             arenas[i] = arenas[--arena_count];
             return;
@@ -277,7 +277,7 @@ static void do_free(void *p)
     live_bytes -= chunk_size(c);
     if (c->head & IS_MAPPED) {
         char *base = (char *)c - ((c->head & IS_OFFSET) ? PAGE - HEADER : 0);
-        tiger_syscall(TIGER_SYS_FREE_15, (long)base, (long)c->prev_size, 0, 0);
+        stoat_syscall(STOAT_SYS_FREE_15, (long)base, (long)c->prev_size, 0, 0);
         return;
     }
     size_t size = chunk_size(c);
@@ -383,7 +383,7 @@ static void *map_alloc_aligned(size_t size)
         errno = ENOMEM;
         return NULL;
     }
-    long base = tiger_syscall(TIGER_SYS_ALLOC_10, (long)(total / PAGE), 0, 0, 0);
+    long base = stoat_syscall(STOAT_SYS_ALLOC_10, (long)(total / PAGE), 0, 0, 0);
     if (base < 0) {
         errno = ENOMEM;
         return NULL;
@@ -493,7 +493,7 @@ __attribute__((weak)) void *memalign(size_t alignment, size_t size)
     return p;
 }
 
-void tiger_heap_stats(struct tiger_heap_stats *result)
+void stoat_heap_stats(struct stoat_heap_stats *result)
 {
     __lock(&heap_lock);
     result->arena_bytes = arena_total;

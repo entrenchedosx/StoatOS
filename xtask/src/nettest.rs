@@ -1,4 +1,4 @@
-//! `cargo xtask nettest`: boot TigerOS with virtio-net on QEMU user networking,
+//! `cargo xtask nettest`: boot StoatOS with virtio-net on QEMU user networking,
 //! run the guest's native `nettest`, and verify its ICMP, DNS and HTTP results.
 //!
 //! The HTTP document is served by this process on the host loopback. QEMU's
@@ -44,7 +44,7 @@ fn serve_http(stop: Arc<AtomicBool>, hits: Arc<AtomicUsize>) -> Result<u16> {
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                     let mut request = [0u8; 2048];
                     let _ = stream.read(&mut request);
-                    let body = b"TigerOS network test\n";
+                    let body = b"StoatOS network test\n";
                     let header = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                         body.len()
@@ -70,7 +70,7 @@ pub fn run(opts: &Options) -> Result<()> {
     // This image boots exactly the guest-side nettest; packing every C and C++
     // test executable would exceed the 128 MiB initramfs budget.
     let programs = crate::cbuild::build_named(&toolchain, &libc, &["nettest"])?;
-    let image = crate::build_image_with_apps(opts.release, &[], None, &programs, &["c-nettest".to_string()], Some("tigeros-nettest.img"))?;
+    let image = crate::build_image_with_apps(opts.release, &[], None, &programs, &["c-nettest".to_string()], Some("stoatos-nettest.img"))?;
     let evidence = evidence_dir();
     std::fs::create_dir_all(&evidence)?;
     let data = evidence.join("data.img");
@@ -137,11 +137,11 @@ pub fn run(opts: &Options) -> Result<()> {
     );
     // The public-name lookup depends on the host's resolver, which this test does not control, so a
     // timeout there is reported as unavailable, not as a guest failure (any other DNS error still
-    // fails). TIGEROS_REQUIRE_EXTERNAL_DNS=1 makes the timeout fail too. The guest resolver's own
+    // fails). STOATOS_REQUIRE_EXTERNAL_DNS=1 makes the timeout fail too. The guest resolver's own
     // behaviour is tested deterministically by `cargo xtask dnstest`.
     let dns_ok = log.contains("nettest: PASS dns");
     let dns_unavailable = log.contains("nettest: EXTERNAL-UNAVAILABLE dns");
-    let require_external = std::env::var("TIGEROS_REQUIRE_EXTERNAL_DNS").is_ok_and(|v| v == "1");
+    let require_external = std::env::var("STOATOS_REQUIRE_EXTERNAL_DNS").is_ok_and(|v| v == "1");
     check(
         "guest DNS through the host resolver (external, optional)",
         dns_ok || (dns_unavailable && !require_external),
@@ -167,7 +167,7 @@ pub fn run(opts: &Options) -> Result<()> {
     }
     let failures = checks.iter().filter(|(_, ok, _)| !ok).count();
     let verdict = format!(
-        "TigerOS network test: {}\nchecks={} failures={}\nrequest_hits={}\nserial={}\n",
+        "StoatOS network test: {}\nchecks={} failures={}\nrequest_hits={}\nserial={}\n",
         if failures == 0 { "PASS" } else { "FAIL" },
         checks.len(),
         failures,

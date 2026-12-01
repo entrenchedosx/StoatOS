@@ -1,7 +1,7 @@
-# Liquid glass (Project TigerGlass)
+# Liquid glass (Project StoatGlass)
 
 > **Current material and motion document.** The earlier frosted-glass implementation record is
-> [TIGERGLASS.md](TIGERGLASS.md); it is archived history and is superseded by this page.
+> [the archived frosted-glass design record](TIGERGLASS.md).
 
 This page describes the desktop's material and motion system: what it does, how it is computed, what it costs
 (measured), and what is **not** done. Status words: **IMPLEMENTED AND VISUALLY VERIFIED** (I looked at real guest
@@ -9,13 +9,13 @@ captures), **IMPLEMENTED, NOT VISUALLY VERIFIED**, **PARTIAL**, **NOT IMPLEMENTE
 
 It is an original CPU renderer. It reproduces the observable behaviour of a lensing glass material (the backdrop is
 really sampled, the rim bends it, light runs along the edges, surfaces float on springs). It is not Apple's Liquid Glass,
-does not use any Apple asset or code, and does not claim to match it pixel for pixel. There is **no GPU path**: TigerOS
+does not use any Apple asset or code, and does not claim to match it pixel for pixel. There is **no GPU path**: StoatOS
 has a linear framebuffer from the bootloader and nothing else, and everything here is integer arithmetic on the CPU
 (the kernel target has no floating point).
 
 ![desktop](images/liquid-desktop.png)
 
-**Project TigerGlass Next** adds adaptive contrast, a thickness contour inside the refracting rim and a Fresnel edge
+**Project StoatGlass Next** adds adaptive contrast, a thickness contour inside the refracting rim and a Fresnel edge
 term, consolidates the reusable materials into `glass.clear`, `glass.regular`, `glass.smoked` and `glass.frosted`, and
 adds a compositor-level App Library comparison scene with a slowly drifting background tile. The scene is real glass
 over real pixels, not a screenshot:
@@ -42,7 +42,7 @@ qualities listed in the brief, not a pixel-identical reproduction of Apple's ren
 
 ## How a glass surface is drawn
 
-A surface is drawn in three steps around its own content (`kernel/src/ui/glass.rs`, `crates/tiger-gfx/src/liquid.rs`):
+A surface is drawn in three steps around its own content (`kernel/src/ui/glass.rs`, `crates/stoat-gfx/src/liquid.rs`):
 
 1. **`liquid`: backdrop, lens, tint.**
    * *Sampling.* The backdrop behind the surface is averaged into a coarse grid (4 px cells at Full, 8 px otherwise;
@@ -121,7 +121,7 @@ grid, dispersion), **Balanced** (8 px grid), **Lite** (no blur; the rim still re
 (reduced transparency: solid high-contrast surfaces, no sampling, plain outlines). Nothing is silently dropped to plain
 transparency: Lite keeps the lens.
 
-### TigerGlass Next comparison scene
+### StoatGlass Next comparison scene
 
 `Ctrl+Alt+G` replaces the wallpaper and desktop icons with a full-screen App Library scene; `Ctrl+Alt+L` switches its
 backdrop between dark and light. It is not an overlay or a screenshot: the scene is composited below the window layer,
@@ -153,7 +153,7 @@ purpose is to prove the same material adapts to luminance and colour rather than
 
 ## Motion
 
-`crates/tiger-gfx/src/spring.rs` and `kernel/src/wm/motion.rs`. Everything is a damped spring in Q16.16 fixed point,
+`crates/stoat-gfx/src/spring.rs` and `kernel/src/wm/motion.rs`. Everything is a damped spring in Q16.16 fixed point,
 integrated in 2 ms substeps from the *real* time since the last frame (a stalled frame is clamped to 250 ms). So a slow
 frame samples the same curve further along; it never stretches or shortens it. A spring that is retargeted keeps its
 position *and* velocity, which is what makes interruption safe: closing a window that is still opening, reversing a
@@ -210,7 +210,7 @@ tests cover each).
 
 ## Measurements
 
-### TigerGlass Next (current tree, 22 November 2026)
+### StoatGlass Next (current tree, 22 November 2026)
 
 These are the guest's own TSC timings from a **single TCG run** at 1024 MiB, 1280x800, Full Glass, with 488 MiB
 committed to the guest. The host was busy (the same session had already failed image builds for memory pressure), and
@@ -301,7 +301,7 @@ All of it is from the real guest, boot to desktop, driven with real input by `ca
 [liquid-bursts.txt](evidence/liquid-bursts.txt) and the window manager's own frame counts in
 [liquid-motion.txt](evidence/liquid-motion.txt).
 
-The TigerGlass Next scene is captured by `cargo xtask glasslab --tcg` (five runtime checks: scene visible, dark →
+The StoatGlass Next scene is captured by `cargo xtask glasslab --tcg` (five runtime checks: scene visible, dark →
 light → dark via real `Ctrl+Alt+L`, scene driven from the keyboard, no panic). It boots the real guest, presses the
 real hotkeys, opens real applications over the scene, and dumps the framebuffer. Evidence lives in
 `build/validation/glasslab/`.
@@ -377,9 +377,9 @@ The current tree's checks are:
 
 | Check | Result |
 | --- | --- |
-| `cargo test -p tiger-gfx` | 105 passed; includes thickness contour, second-surface refraction, moving backdrop, contrast, offscreen identity, seam and partial-repaint tests |
-| `cargo test -p tiger-ui` | 61 passed; includes the six-row material table and the four public profiles |
-| `cargo check -p tiger-kernel`, `cargo check -p xtask` | passed |
+| `cargo test -p stoat-gfx` | 105 passed; includes thickness contour, second-surface refraction, moving backdrop, contrast, offscreen identity, seam and partial-repaint tests |
+| `cargo test -p stoat-ui` | 61 passed; includes the six-row material table and the four public profiles |
+| `cargo check -p stoat-kernel`, `cargo check -p xtask` | passed |
 | `cargo xtask glasscheck --tcg` | 304 and 296 cached-versus-reference complete-framebuffer comparisons in two runs, **0 mismatches in both**; eight-window cache lifecycle, shortcut moving under glass, crash/close reclaim |
 | `cargo xtask glasslab --tcg` | 5/5 scene checks: visible, dark → light → dark from real keys, keyboard-driven, no panic |
 | `cargo xtask liquid --tcg` | 33/33 input/motion checks; Opaque round trip; 76 compose reports |

@@ -1,6 +1,6 @@
 /* The slow paths of the futex locks in lock.h. */
 #include "lock.h"
-#include <tiger/tiger.h>
+#include <stoat/stoat.h>
 
 /* A woken waiter takes the lock as "held, someone may still sleep" (2), so the
  * unlock that follows passes the wake-up on to the next sleeper. Taking it as 1
@@ -17,7 +17,7 @@ void __lock_contended(__lock_t *lock)
 
 static uint64_t now_ms(void)
 {
-    return tiger_monotonic_us() / 1000;
+    return stoat_monotonic_us() / 1000;
 }
 
 int __lock_timed(__lock_t *lock, long timeout_ms)

@@ -1,5 +1,5 @@
 //! Kernel build script: wires in the linker script and exports build metadata
-//! (shown in Tiger About and `uname`-style output) as compile-time environment
+//! (shown in Stoat About and `uname`-style output) as compile-time environment
 //! variables. Nothing time-dependent is embedded so builds stay reproducible.
 
 use std::path::PathBuf;
@@ -25,11 +25,11 @@ fn main() {
     }
 
     let (git, dirty) = git_state(&manifest_dir);
-    println!("cargo:rustc-env=TIGEROS_GIT_COMMIT={git}");
-    println!("cargo:rustc-env=TIGEROS_GIT_DIRTY={}", if dirty { "dirty" } else { "clean" });
-    println!("cargo:rustc-env=TIGEROS_RUSTC={}", rustc_version());
-    println!("cargo:rustc-env=TIGEROS_PROFILE={}", env::var("PROFILE").unwrap_or_else(|_| "unknown".into()));
-    println!("cargo:rustc-env=TIGEROS_TARGET={target}");
+    println!("cargo:rustc-env=STOATOS_GIT_COMMIT={git}");
+    println!("cargo:rustc-env=STOATOS_GIT_DIRTY={}", if dirty { "dirty" } else { "clean" });
+    println!("cargo:rustc-env=STOATOS_RUSTC={}", rustc_version());
+    println!("cargo:rustc-env=STOATOS_PROFILE={}", env::var("PROFILE").unwrap_or_else(|_| "unknown".into()));
+    println!("cargo:rustc-env=STOATOS_TARGET={target}");
 
     if let Some(root) = manifest_dir.parent() {
         let head = root.join(".git").join("HEAD");

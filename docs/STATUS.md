@@ -1,4 +1,4 @@
-# TigerOS status
+# StoatOS status
 
 **Purpose:** the canonical capability and verification matrix. **Assumes:** the
 README quick start and the vocabulary in the
@@ -35,8 +35,8 @@ hostile-input gate, and a regression for an SVG browser hang found by fuzzing.
 
 | Control | Status | Result / qualification |
 | --- | --- | --- |
-| Browser content process | WORKING, GUEST-VERIFIED | Page JavaScript runs in `/home/tiger/.tiger-browser` through `SANDBOX_SPAWN` (read-only `/sys` and random-device allowlist); `ff-sandbox`/`ff-stress` 25/25 and the Ring 3 browser gate cover the real launch path |
-| Content-process network, DNS, clipboard, window, spawn/exec | ENFORCED AND GUEST-TESTED | Kernel policy checks each syscall; `ff-sandbox` proves denial and the browser scenario proves `snarf('/bin/tiger-browser.elf')` is refused |
+| Browser content process | WORKING, GUEST-VERIFIED | Page JavaScript runs in `/home/stoat/.stoat-browser` through `SANDBOX_SPAWN` (read-only `/sys` and random-device allowlist); `ff-sandbox`/`ff-stress` 25/25 and the Ring 3 browser gate cover the real launch path |
+| Content-process network, DNS, clipboard, window, spawn/exec | ENFORCED AND GUEST-TESTED | Kernel policy checks each syscall; `ff-sandbox` proves denial and the browser scenario proves `snarf('/bin/stoat-browser.elf')` is refused |
 | Content-process frame/thread/tree quotas | ENFORCED AND GUEST-TESTED | 4–64 MiB frame budget, 8 threads, 4-process tree; fork inherits the policy and budget |
 | SpiderMonkey protocol bounds | HOST-VERIFIED | 512 KiB line / 2 MiB buffer / 1.5 MiB driver / 4,000 nodes / 16 canvas arguments; 20,000-line hostile parser test |
 | SVG path hostile-input hang | FIXED, HOST-REGRESSION | `M0 0 Z.` loop fixed with a parser-progress guard; 256 KiB path-data and 100,000-point caps; permanent unit test and corpus file |
@@ -72,7 +72,7 @@ fixture. It does not claim production TLS, a public trust store or Gecko.
 | Verified TLS/HTTPS | PARTIAL, GUEST-VERIFIED (controlled fixture) | NSS 3.28.6 softoken + SQLite cert DB + libssl handshake with a local test CA; TLS 1.2 only, strong-entropy boot required. No public trust store, TLS 1.3 or Gecko |
 
 Final hardening gates: `cargo xtask lint` and `cargo xtask test` pass;
-`ctest --tcg --mem 1024` is **67/67** with `TIGEROS_QEMU_CPU=max`;
+`ctest --tcg --mem 1024` is **67/67** with `STOATOS_QEMU_CPU=max`;
 `firefox-foundation` is **25/25**, and its hostile sandbox probe reports **30
 checks, denials=all**. The broader matrix (`security` 6/6 variants, `smoke02`
 150/150, `apps` 53/53, `interactions` 114/114, `ux` 135/135, `gui-fault` 47/47,
@@ -90,9 +90,9 @@ boots and Notes persistence.
 | --- | --- | --- |
 | TCP listener readiness and accept queue | WORKING, GUEST-VERIFIED | An idle listener no longer reports `POLLIN`; a listener owns four sockets on its port and queues four completed connections. `cargo xtask listentest --tcg --mem 512` (14/14) drives real host-to-guest connections through QEMU's forwarded port: idle poll 0, nonblocking `EAGAIN`, blocking accept, four pending, the fifth dropped on overflow, and a further accept after overflow |
 | Authentic Mozilla NSS freebl | WORKING, GUEST-VERIFIED | NSS 3.28.6 from the SHA-256-pinned Firefox 52.9.0esr source: 21 freebl + 3 nssutil objects, 380/127 KiB, linked with NSPR 4.35. `cargo xtask nss --tcg --mem 512`: 33 checks, `fail=0` (SHA-256/384/512 FIPS vectors, HMAC RFC 4231, AES SP 800-38A, RSA PKCS#1 verify plus tampered/wrong-digest/truncated rejection, DRBG output) |
-| Platform RNG and wall clock | WORKING, GUEST-VERIFIED | NSS's `RNG_SystemRNG` reads the kernel CSPRNG via `getrandom`; `RANDOM_INFO` reports **weak, 256 bits, no RDRAND** on QEMU's default CPU and **strong, 4352 bits, 64 RDRAND words** with `TIGEROS_QEMU_CPU=max`. RTC wall clock is plausible (2026-11-20 UTC). TLS must not be enabled on a weak boot without an explicit policy |
+| Platform RNG and wall clock | WORKING, GUEST-VERIFIED | NSS's `RNG_SystemRNG` reads the kernel CSPRNG via `getrandom`; `RANDOM_INFO` reports **weak, 256 bits, no RDRAND** on QEMU's default CPU and **strong, 4352 bits, 64 RDRAND words** with `STOATOS_QEMU_CPU=max`. RTC wall clock is plausible (2026-11-20 UTC). TLS must not be enabled on a weak boot without an explicit policy |
 | NSS softoken, certificate DB and X.509 (Phase 32) | WORKING, GUEST-VERIFIED | `pkcs11` 24/24, `nssinit` 11/11, `nssdb` 9/9 and `certverify` 34/34. Mozilla softoken/PKCS#11, SQLite `cert9.db`/`key4.db`, trust flags, CA→intermediate→leaf validation, SAN hostname, expired/not-yet-valid/untrusted/tampered/missing-chain rejection and persisted-DB reopen |
-| NSS TLS and HTTPS (Phase 32) | PARTIAL, GUEST-VERIFIED (controlled fixture) | `TIGEROS_QEMU_CPU=max cargo xtask nsstls --tcg --mem 1024` passes 34 checks: verified TLS 1.2 (`TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`), real HTTP/1.1 GET and Content-Length-framed response, repeated rejection of expired/not-yet-valid/wrong-name/untrusted/interrupted handshakes, rejection of an abrupt post-handshake truncation, clean shutdown. RFC/Gecko/public-web claims remain out of scope |
+| NSS TLS and HTTPS (Phase 32) | PARTIAL, GUEST-VERIFIED (controlled fixture) | `STOATOS_QEMU_CPU=max cargo xtask nsstls --tcg --mem 1024` passes 34 checks: verified TLS 1.2 (`TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`), real HTTP/1.1 GET and Content-Length-framed response, repeated rejection of expired/not-yet-valid/wrong-name/untrusted/interrupted handshakes, rejection of an abrupt post-handshake truncation, clean shutdown. RFC/Gecko/public-web claims remain out of scope |
 | Product image | UNCHANGED | 128 MiB bootlimit 7/7; product initramfs 2 605 KiB, payload 5 867 KiB. NSS is a separate validation image and is not in the product boot |
 
 ## Audio (3.x)
@@ -108,14 +108,14 @@ boots and Notes persistence.
 
 | Capability | Status | Evidence / limits |
 | --- | --- | --- |
-| Shared userspace text library | WORKING, GUEST-VERIFIED | `libtigertext.a` (286 KiB, 11 objects) behind `userland/text/tiger_text.h`: engines, multi-face fallback, shaping, drawing, caret/hit/visual mapping and a bounded cache. `crates/tiger-text` is the safe Rust wrapper. No IPC service, no kernel font parser |
+| Shared userspace text library | WORKING, GUEST-VERIFIED | `libstoattext.a` (286 KiB, 11 objects) behind `userland/text/stoat_text.h`: engines, multi-face fallback, shaping, drawing, caret/hit/visual mapping and a bounded cache. `crates/stoat-text` is the safe Rust wrapper. No IPC service, no kernel font parser |
 | Unicode bidi (UAX #9) | WORKING, GUEST-VERIFIED | ICU 58.2 `ubidi`/`ubidiln` + `ubidiwrt` compiled from the Firefox 52.9esr tree; `text-suite`: RTL base, L2 visual order, mixed paragraph (4 runs, levels 0–2), digits, LTR tail |
 | Per-cluster font fallback | WORKING, GUEST-VERIFIED | Two faces; `fallback-arabic`, `fallback-mixed-script`, `font-absence`; shaped Notes reports `faces=2 fallback=1 missing=0` |
 | Layout correctness | WORKING, GUEST-VERIFIED | `caret-roundtrip`, `caret-ends`, `visual-map`, `grapheme-cluster`, `ligature-cluster` over shaped clusters; Notes places glyphs in visual cells |
 | Native engine suite | PASS | `cargo xtask text-suite --tcg --mem 512`: **25/25**, including 51/51 malformed font inputs and null-argument/lifecycle checks |
 | Shaped Notes | PASS | `cargo xtask notes-text --tcg --mem 1024`: **14/14**; 67 glyphs in the first row, bidi row `base=1 max_level=2 runs=5 glyphs=59 clusters=57 missing=0`, ink on 75 rows; initramfs 3,757 KiB, ELF 1,466,328 bytes |
-| Installable package | VALIDATED, NOT GUEST-INSTALLED | `cargo xtask text-package`: `tiger.notes.text-1.0.0.tapp`, 1,941 KiB, 4 files (ELF + fonts under `share/`) |
-| Release size guard | PASS, MEASURED | `app-sizes --release`: `tiger-terminal` 385 KiB (release guard now 400 KiB); next largest app 289 KiB. The measurement is recorded, not hidden by a blanket increase |
+| Installable package | VALIDATED, NOT GUEST-INSTALLED | `cargo xtask text-package`: `stoat.notes.text-1.0.0.sapp`, 1,941 KiB, 4 files (ELF + fonts under `share/`) |
+| Release size guard | PASS, MEASURED | `app-sizes --release`: `stoat-terminal` 385 KiB (release guard now 400 KiB); next largest app 289 KiB. The measurement is recorded, not hidden by a blanket increase |
 | Second desktop-app integration | NOT IMPLEMENTED | Only the C demo and shaped Notes use the archive; Help and the product apps remain on their existing bitmap paths |
 | Product image | NOT SHIPPED | The 128 MiB boot and 2,800 KiB module budget are unchanged; shaped Notes remains a separate fixture/package |
 
@@ -125,13 +125,13 @@ boots and Notes persistence.
 | --- | --- | --- |
 | Real FreeType 2.7.1 | WORKING, GUEST-VERIFIED | Built from the Firefox 52.9esr tree (TrueType, CFF/OpenType, SFNT, autofit, smooth/raster1; no Type 1, BDF, PCF or WOFF/gzip). `fontdemo` loads Inter and Noto Naskh faces, maps code points, rasterizes 13–72 px grayscale glyphs and reads unscaled/hinted metrics. 14 archive objects |
 | Real HarfBuzz 1.4.1 | WORKING, GUEST-VERIFIED | Built with `HAVE_OT`, `HAVE_FALLBACK`, `HAVE_UCDN`, `HAVE_FREETYPE`; UCDN files SHA-256 verified; `HB_NO_MT`. `hb_ft` bridge plus `hb_ot_font_set_funcs`. 35 archive objects incl. UCDN |
-| Native Unicode text in a TigerGlass window | WORKING, GUEST-VERIFIED | **Tiger Type** C app presents a 960×600 ARGB client surface through GUI syscall 18; QEMU framebuffer inspected. Latin, connected Arabic, harakat, right-aligned run and a 72 px lam-alef `rlig` pair are visible |
+| Native Unicode text in a StoatGlass window | WORKING, GUEST-VERIFIED | **Stoat Type** C app presents a 960×600 ARGB client surface through GUI syscall 18; QEMU framebuffer inspected. Latin, connected Arabic, harakat, right-aligned run and a 72 px lam-alef `rlig` pair are visible |
 | Complex-script shaping | WORKING, GUEST-VERIFIED | Noto Naskh `init`/`medi`/`fina`; `لا` produces two `.rlig` glyphs (checked against `-rlig`); `مُ` has a zero-advance damma with a non-zero GPOS offset; Inter `AV` kerns; `q` + U+0301 positions a mark; `!?` + `dlig` becomes U+203D |
 | Glyph cache | WORKING, GUEST-VERIFIED | 512-entry / 2 MiB LRU; final run 892 hits, 259 misses, 0 evictions, 36,162 bytes. Allocation failure is a miss; bitmaps are freed before faces |
-| Font discovery | PARTIAL | Scans `/usr/share/fonts/tiger` (8 faces, 16 MiB each), filename family/style, per-line coverage selection and a missing-glyph check. No fontconfig, aliases, weight matching or per-cluster fallback |
+| Font discovery | PARTIAL | Scans `/usr/share/fonts/stoat` (8 faces, 16 MiB each), filename family/style, per-line coverage selection and a missing-glyph check. No fontconfig, aliases, weight matching or per-cluster fallback |
 | Malformed-font handling | WORKING, GUEST-VERIFIED | Truncated/64-byte faces fail; 48 deterministic table/outline mutations load/rasterize/free without a crash. Userspace only; kernel font attack surface unchanged |
 | Full text layout | NOT IMPLEMENTED | No bidi paragraph reordering, line breaking, grapheme clusters, justification or mixed-direction runs. HarfBuzz shapes an RTL run; it is not a bidi engine |
-| Integration into Notes / other Rust apps | WORKING, GUEST-VERIFIED (feature-gated) | `tiger-notes-text` is the same Notes app with `shaped-notes`: `crates/tiger-text` wraps a C FreeType/HarfBuzz bridge, loads JetBrains Mono through the VFS, shapes each row at 13 px and composites into the Notes canvas. `cargo xtask notes-text --tcg --mem 1024` passes **11/11** (67 shaped glyphs, 27 rasterised, ink on 51 rows, Notes raised above the Terminal before capture). The 1,351,640-byte binary is a separate 1024 MiB fixture, not the product image; other Rust apps and product Notes still use the `fontdue` bitmap path |
+| Integration into Notes / other Rust apps | WORKING, GUEST-VERIFIED (feature-gated) | `stoat-notes-text` is the same Notes app with `shaped-notes`: `crates/stoat-text` wraps a C FreeType/HarfBuzz bridge, loads JetBrains Mono through the VFS, shapes each row at 13 px and composites into the Notes canvas. `cargo xtask notes-text --tcg --mem 1024` passes **11/11** (67 shaped glyphs, 27 rasterised, ink on 51 rows, Notes raised above the Terminal before capture). The 1,351,640-byte binary is a separate 1024 MiB fixture, not the product image; other Rust apps and product Notes still use the `fontdue` bitmap path |
 
 The graphical gates are `cargo xtask typography --tcg --mem 1024` (**26/26**: 18
 guest invariants plus eight harness checks) and `cargo xtask notes-text --tcg --mem
@@ -155,9 +155,9 @@ See [RUNTIME_PHASE2.md](RUNTIME_PHASE2.md): dynamic linking (in-process loader),
 | ABI 1.17 `MREMAP` (call 123, feature bit 26) | WORKING, GUEST-VERIFIED | Private mappings only: in-place grow/shrink, `MREMAP_MAYMOVE` moves that preserve frames and COW bits, `MREMAP_FIXED` only into free space, rollback on failure; shared mappings refused. libc `mremap`; `mremaptest` in `ctest`. No `MREMAP_DONTUNMAP`, no shared remap |
 | ABI 1.18 `timerfd` (calls 124-126, feature bit 27) | WORKING, GUEST-VERIFIED | Monotonic one-shot/periodic timers as real open-file descriptions, `TFD_NONBLOCK`/`TFD_CLOEXEC`, relative or absolute (`TFD_TIMER_ABSTIME`) deadlines, accumulating `u64` expiration reads, blocking read, `POLLIN`/`epoll`. `timerfdtest` proves a re-armed timer wakes a sleeping `epoll_wait` (62 ms wait, result 1) rather than its 500 ms timeout. `CLOCK_REALTIME` and `TFD_TIMER_CANCEL_ON_SET` refused |
 | Readiness wake for timers | WORKING, GUEST-VERIFIED | The scheduler advances timers each turn and wakes `poll`/`epoll_wait`/blocking timer readers when at least one expires; the wait rescans without treating the wake as its own timeout. Verified by `timerfdtest` and `iowait` |
-| Genuine libpng 1.6.26+apng from the Firefox 52.9.0esr tree | WORKING, GUEST-VERIFIED | Compiled unmodified from `build/ext/firefox-52.9.0esr/media/libpng` against TigerOS zlib; `c-rt-png.elf` writes, re-reads and validates a PNG, pixel-exact, and refuses truncated/corrupt data. 8 `png-*` checks in `cargo xtask firefox-runtime` (144/144). Provenance and limits in `userland/ports/libpng/README.md` |
+| Genuine libpng 1.6.26+apng from the Firefox 52.9.0esr tree | WORKING, GUEST-VERIFIED | Compiled unmodified from `build/ext/firefox-52.9.0esr/media/libpng` against StoatOS zlib; `c-rt-png.elf` writes, re-reads and validates a PNG, pixel-exact, and refuses truncated/corrupt data. 8 `png-*` checks in `cargo xtask firefox-runtime` (144/144). Provenance and limits in `userland/ports/libpng/README.md` |
 | Native C regression gate | PASS | `cargo xtask ctest --tcg --mem 1024`: **66/66** checks, two boots, including the new `dynamic-elf` gate (21 `dlphase` checks). The 3717 KiB C-test initramfs is a declared large fixture at 1024 MiB; the 128 MiB product budget is re-verified by `bootlimit` after being re-measured to 2800 KiB |
-| Executable PIE, `PT_INTERP` and shebang scripts | WORKING, GUEST-VERIFIED | `ET_DYN` static PIE with a kernel-chosen bias and kernel-applied validated `RELATIVE` relocations; a real `/lib/ld-tigeros.so` interpreter loads `DT_NEEDED`, binds the executable first and enters `AT_ENTRY`; library constructors/destructors run; `#!` scripts execute through the native `c-tsh`. `dlphase` exercises all of it through `execve`, plus child crash/SIGKILL reaping, `WNOHANG`, double-reap `ECHILD` and failed-exec rollback. Limits: no `dlopen` in a prelinked process, no `PT_TLS` libraries, no IFUNC/symbol versioning; image-base randomization only (not full ASLR) |
+| Executable PIE, `PT_INTERP` and shebang scripts | WORKING, GUEST-VERIFIED | `ET_DYN` static PIE with a kernel-chosen bias and kernel-applied validated `RELATIVE` relocations; a real `/lib/ld-stoatos.so` interpreter loads `DT_NEEDED`, binds the executable first and enters `AT_ENTRY`; library constructors/destructors run; `#!` scripts execute through the native `c-tsh`. `dlphase` exercises all of it through `execve`, plus child crash/SIGKILL reaping, `WNOHANG`, double-reap `ECHILD` and failed-exec rollback. Limits: no `dlopen` in a prelinked process, no `PT_TLS` libraries, no IFUNC/symbol versioning; image-base randomization only (not full ASLR) |
 | Desktop and scheduler regression | PASS | `cargo xtask smoke02 --tcg --mem 1024`: 150 checks, 0 failed across two boots, including GUI benchmark, IPC, persistence and resource exhaustion |
 
 The earlier `mremap`-missing note in the phase-1 text and the `timerfd`-missing note in the Firefox matrix are superseded by these rows. Threading, `pthread_detach`, dynamic linking, SQLite, NSPR and SpiderMonkey were already present and are not re-claimed here.
@@ -176,7 +176,7 @@ full matrix and [VALIDATION.md](VALIDATION.md) for the evidence.
 | CPU topology and AP startup | GUEST-VERIFIED | MADT reports 1/2/4 CPUs; on `q35-smp4-user` all 3 secondaries start and four Ring 3 threads run on all four CPUs (`distinct_cpus=4`). The same test passes on 2 vCPUs, and the 1-vCPU baseline still boots | physical firmware unverified |
 | Read-only installer planning | GUEST-VERIFIED | `/sys/install`, `/sys/acpi`, `/sys/pci`; GPT/ESP fixture; `destructive_install=disabled`; no write path |
 | Desktop system information | GUEST-VERIFIED (visual) | System tab shows kernel/revision, uptime, firmware, interrupts, network, RAM, PCI, storage and CPUs; System Information reads `/sys/block` through `block_summary()` and displays the live count/read-only/total bytes (`02-08-about.png` in the smoke02 run81 evidence); scrolling reaches longer rows | CPU usage unavailable and shown as not measured; AHCI/NVMe units are not present in the ordinary desktop fixture |
-| USB HID keyboard and mouse | GUEST-VERIFIED | `q35-usb-hid` and `q35-usb-hid-fs` pass 36/36: genuine xHCI EP0 control transfers, device/configuration/HID descriptor reads, boot keyboard and mouse reports, Terminal typing, TigerGlass focus/click/wheel and disconnect/reconnect; the test image disables PS/2 | boot protocol only; no hubs, report-ID parsing or xHCI interrupt path |
+| USB HID keyboard and mouse | GUEST-VERIFIED | `q35-usb-hid` and `q35-usb-hid-fs` pass 36/36: genuine xHCI EP0 control transfers, device/configuration/HID descriptor reads, boot keyboard and mouse reports, Terminal typing, StoatGlass focus/click/wheel and disconnect/reconnect; the test image disables PS/2 | boot protocol only; no hubs, report-ID parsing or xHCI interrupt path |
 | USB system information | GUEST-VERIFIED | System Information calls `usb_summary()` and shows `xHCI ready, 2 HID device(s): keyboard ready, mouse ready`; `/sys/usb` reports controller BDF, ports, slots, vendor/product, interface/class, endpoint, driver and status; retained screenshot `build/validation/hardware/q35-usb-hid/desktop-usb.png` was inspected | the row is one summary line; per-device detail is in `/sys/usb` |
 | AHCI/NVMe reliability | PARTIAL | read-only drivers still pass 27/27 each with repeated reads, invalid/unaligned rejection and GPT/ESP discovery; failed commands return errors rather than fabricated data | no controller timeout-injection fixture; interrupt completion, writes and flush remain absent |
 | PCI resource ownership | GUEST-VERIFIED | exclusive device/BAR `Claim`, conflict rejection, ownership report and probe rollback; virtio-blk claims its function and I/O BAR | no hotplug and no generic driver-match registry |
@@ -198,7 +198,7 @@ The validation image builder now honors `CARGO_TARGET_DIR`, so a smoke run canno
 | CPU exception diagnostics | WORKING | page-fault and double-fault tests check text and on-screen report |
 | Fatal-error screen + serial report + backtrace | WORKING | screenshot-verified in all three `--fault` runs; framebuffer must be 32 bpp XRGB, else serial only |
 | Panic and allocation-failure handlers | WORKING | `--fault oom` exhausts memory: the allocator logs the request, `alloc` panics, the fatal screen is drawn without allocating |
-| Kernel panic-site audit | GUEST-VERIFIED (probes), HOST-VERIFIED (inventory) | `tools/panic_inventory.py` inventories 331 production sites across the kernel and linked in-tree crates: 0 reachable panic macros, 208 justified fatal invariants, 116 boot self-tests, 7 legacy-browser exclusions. The adversarial re-audit fixed three avoidable abort paths: NVMe `CAP.DSTRD` and xHCI capability-offset MMIO windows now go through checked `drivers::bounds` helpers, and `TRACE_WAIT` returns `EAGAIN`/`EBUSY` instead of `expect`ing. `drivers::bounds::selftest` runs at boot and logs `driver MMIO bounds: PASS`; every hardware variant asserts it, and `tiger-util` host tests exercise hostile stride/out-of-BAR/overlap values. `syscall-test` exercises malformed mmap/mremap/mprotect/munmap/madvise/sigaltstack/shm/socket/GUI/ABI inputs through `int 0x80`; the `panic-safety probes PASS` marker is asserted by the scenario and SMP hardware gates. Final `cargo xtask security --tcg --mem 1024` run: host tests pass, 70/70 C checks, 7/7 hardware variants including q35-smp8-user, and 0 incomplete TLB barriers. No blanket panic replacement and no silent-error conversion. Residual: allocator exhaustion is still fatal, no malicious-device fixture or IOMMU, and stock QEMU cannot inject hostile `DSTRD`/capability offsets, so those values are covered by the shared boot/host checks rather than a hostile emulated device. |
+| Kernel panic-site audit | GUEST-VERIFIED (probes), HOST-VERIFIED (inventory) | `tools/panic_inventory.py` inventories 331 production sites across the kernel and linked in-tree crates: 0 reachable panic macros, 208 justified fatal invariants, 116 boot self-tests, 7 legacy-browser exclusions. The adversarial re-audit fixed three avoidable abort paths: NVMe `CAP.DSTRD` and xHCI capability-offset MMIO windows now go through checked `drivers::bounds` helpers, and `TRACE_WAIT` returns `EAGAIN`/`EBUSY` instead of `expect`ing. `drivers::bounds::selftest` runs at boot and logs `driver MMIO bounds: PASS`; every hardware variant asserts it, and `stoat-util` host tests exercise hostile stride/out-of-BAR/overlap values. `syscall-test` exercises malformed mmap/mremap/mprotect/munmap/madvise/sigaltstack/shm/socket/GUI/ABI inputs through `int 0x80`; the `panic-safety probes PASS` marker is asserted by the scenario and SMP hardware gates. Final `cargo xtask security --tcg --mem 1024` run: host tests pass, 70/70 C checks, 7/7 hardware variants including q35-smp8-user, and 0 incomplete TLB barriers. No blanket panic replacement and no silent-error conversion. Residual: allocator exhaustion is still fatal, no malicious-device fixture or IOMMU, and stock QEMU cannot inject hostile `DSTRD`/capability offsets, so those values are covered by the shared boot/host checks rather than a hostile emulated device. |
 | Serial logging, in-memory log ring (`dmesg`) | WORKING | |
 | Timer: PIT 1 kHz tick, uptime | WORKING | QEMU/TCG on Windows delivered only ~10 % of the ticks while the VM idled (measured: 6,724 after 69 s). The PIT stays the clock while it keeps up; if it lags by more than 10 % + 100 ms the TSC (calibrated against PIT channel 2) becomes the clock. Host-tested selection logic; effect seen in the serial log; accuracy of the calibration on real hardware is untested |
 | RTC wall clock (UTC) | WORKING | read once at boot, advanced by uptime; shown in the taskbar |
@@ -206,7 +206,7 @@ The validation image builder now honors `CARGO_TARGET_DIR`, so a smoke run canno
 | IOAPIC identification | WORKING | `arch::apic::init_ioapics` maps and reads each MADT IOAPIC ID/address/GSI base/redirection count; local APIC ID is used as the destination | one IOAPIC exercised on QEMU |
 | IOAPIC routing, LAPIC timer | PARTIAL | IOAPIC INTx routing works on q35 and is guest-verified end to end; test-only swizzle/GSI selection is forced in the `ioapic-intx-test` image; pc restores the PIC fallback | LAPIC timer is **NOT IMPLEMENTED**; no ACPI `_PRT`, no shared IRQ chains, no production device route beyond virtio-blk |
 | MSI-X | PARTIAL | used by virtio-blk only: the table entry is programmed by hand (vector `0x50` to the boot CPU's local APIC, acknowledged there). Verified on QEMU q35 by a boot self-test and by 42,000+ interrupts under load; no MSI, no other device, no real hardware |
-| Synchronisation primitives | PARTIAL | IRQ-disabling spin lock, Once, fixed child-exit wait queue, a sleeping mutex (`KMutex`) and user futex wait/wake (at most 64 waiters per process); `tiger-rt` adds futex-backed Mutex and Condvar. No priority handling or POSIX semaphores |
+| Synchronisation primitives | PARTIAL | IRQ-disabling spin lock, Once, fixed child-exit wait queue, a sleeping mutex (`KMutex`) and user futex wait/wake (at most 64 waiters per process); `stoat-rt` adds futex-backed Mutex and Condvar. No priority handling or POSIX semaphores |
 | Preemptive multitasking | WORKING | four-tick round-robin scheduling of desktop, processes and sibling threads, with a one-shot hint to the task a `fork` created or an exit just woke; timer counts, TLS values and comparable service checked. A `fork` + `wait` pair costs two ticks plus switch latency (measured under TCG: 18-20 ms, see [VALIDATION.md](VALIDATION.md)); hardware latency is unmeasured |
 | Kernel threads | PARTIAL | the desktop plus two more: an idle thread (halts the CPU) and the filesystem worker. A thread marks itself asleep with interrupts off and yields through a kernel-only vector, so a wake-up from an interrupt cannot be lost; timed sleeps are woken on the tick. No general thread-creation API for drivers, 256 KiB worker stack without a guard page. User system calls still run to completion on one shared stack; only file system calls are handed to the worker |
 | SMP | GUEST-VERIFIED (acceptance workloads), PARTIAL (general policy) | Limine-MP AP startup; per-CPU current/idle tasks, TSS/IST stacks and FPU setup; shared SMP run queue with owner/pinning; BSP timer broadcast reschedule IPIs; four real Ring 3 threads ran on all 4 CPUs; `smp-mem-test` completed 600 four-page allocate/write/verify/release rounds with `errors=0` on 4 and 2 CPUs; `cargo xtask smp` passes 7/7, including an eight-vCPU boot with all seven APs acknowledging a TLB broadcast. Single-vCPU fallback passes. Only the exact trusted `/bin/smp-*.elf` acceptance images (and children of an already-unpinned acceptance process) run unpinned; ordinary command-line and window-owning apps, their forks and kernel workers stay on CPU 0 while the broader SMP corruption investigation remains open. Frames freed once APs are online wait in a 16,384-entry quarantine until a timer-driven sequence-stamped shootdown is acknowledged by every online CPU; reclamation now drains against the sequence of the barrier it completed, not a newer concurrent publisher's epoch, and the publisher critical section is non-preemptible so a suspended desktop task cannot leak its per-CPU barrier state to another task. Limits: global syscall lock, COW/file-backed/shared-memory live revocation remains incomplete, BSP-owned device IRQs, no per-CPU LAPIC timer and no IOMMU. See `ARCHITECTURE_HARDENING.md` and `SECURITY_AUDIT.md` |
@@ -243,7 +243,7 @@ The validation image builder now honors `CARGO_TARGET_DIR`, so a smoke run canno
 | Exit, kill, PID and metadata | PARTIAL | 512 task slots (desktop, two kernel threads, 128 process leaders, up to 64 threads per process), monotonic PID/TID; thread join releases its stack and TLS; process status retained until collected; no credentials/job control. `many-processes` starts 125+ sleepers and reaps them |
 | `fork` and copy-on-write (ABI 1.8) | WORKING | single-threaded leader gets a COW copy of private page tables and VMA records, inherited descriptors/open-file offsets, cwd, static TLS, signal dispositions and mask; pending signals and capabilities/window identity are cleared. Child returns 0, parent gets the PID, shared mappings stay shared, child status is reaped. `forktest`; no `vfork`, `clone` or multithreaded fork. With `execve` (ABI 1.10) the standard `fork`+`exec`+`waitpid` sequence works end to end (`exectest`, `orphantest`, and the native `execrun` launcher used by the Terminal). `smp-mem-test` adds eight cross-CPU rounds: parent and child on different CPUs write the same inherited page and neither observes the other's bytes (26/26; `COW PASS rounds=8 cross_cpu=8`). A disposable negative control that kept the page writable made the child's stack write corrupt the parent, which panicked |
 | Memory allocation/free and cleanup | WORKING | private zeroed pages, first-fit reuse, 128 reuse cycles; exact free-frame accounting on inactive-space destruction |
-| Native Rust runtime | PARTIAL | tiger-rt wrappers, entry/panic, Pages, threads, TLS startup, futex, Mutex/Condvar, time and filesystem helpers; not std/libc or a general heap allocator |
+| Native Rust runtime | PARTIAL | stoat-rt wrappers, entry/panic, Pages, threads, TLS startup, futex, Mutex/Condvar, time and filesystem helpers; not std/libc or a general heap allocator |
 | Standard input/output | PARTIAL | ABI 1.0: stdout serial/dmesg; 256-byte nonblocking stdin routed by terminal/process adapter. ABI 1.1 adds descriptors 0-2 with redirection and pipes (below); no tty, no line discipline, console input never reports end of file |
 | Graphical IPC (surface protocol v1) | WORKING | all product desktop apps are Ring 3 clients: process-owned windows, 64-event bounded queues, focus/resize/close/overflow events, handle ownership; smoke02 (150 checks) and the hostile `gui-probe`/`gui-flood` clients. Pixels travel by validated copied tiles (the fallback) or through shared buffers (next row) |
 | Shared-memory window surfaces | WORKING (single-CPU validated) | two buffers in one contiguous run mapped user RW+NX; flip protocol (compositor reads only the front buffer, client draws only the back one), banded compositor read with restart on flip, reference-counted frames freed after window destroy, process exit, kill or crash, kernel-copy-free present. `surface-probe` (hostile client: invalid/foreign/stale handles, malformed and overflowing requests, wrong-buffer presents, kernel calls given pointers into a surface, quota, 40-cycle churn, NX execute, use after destroy, crash and exit while mapped) passes in smoke02; the product apps use it by default. Measured effect in [PERFORMANCE_0.3.md](PERFORMANCE_0.3.md). Limits: the refcount/flip protocol was designed and tested on one CPU and is not yet re-validated with compositor and client on different CPUs; memory per window is unchanged (two buffers either way), no shared surfaces between processes, resize shows the carried-over old pixels until the client redraws, no GPU or dmabuf-style import |
@@ -262,7 +262,7 @@ and the smoke02 Terminal steps. Details and limits: [C_PROGRAMS.md](C_PROGRAMS.m
 | Feature | Status | Evidence / limits |
 | --- | --- | --- |
 | ABI 1.1 (calls 57-72, `ABI_INFO`) | WORKING | all of 0-56 unchanged; `abi-info` guest check; C header and Rust numbers compared by a host test |
-| File descriptor table (open, close, read, write, lseek, fstat, dup, dup2, fcntl, readdir) | WORKING | 128 per process, 1024 shared descriptions, 64 pipes, shared positions across `dup`/inheritance, lowest-number reuse, `EBADF` on stale or out-of-range numbers (host tests in `tiger-fd`; `fdtest`, `fileio`, `badptr` in the guest). Files are identified by path (no inode handle) |
+| File descriptor table (open, close, read, write, lseek, fstat, dup, dup2, fcntl, readdir) | WORKING | 128 per process, 1024 shared descriptions, 64 pipes, shared positions across `dup`/inheritance, lowest-number reuse, `EBADF` on stale or out-of-range numbers (host tests in `stoat-fd`; `fdtest`, `fileio`, `badptr` in the guest). Files are identified by path (no inode handle) |
 | Concurrent use of one descriptor from several threads | WORKING | `threads`: shared read position and `O_APPEND` writes from two threads, no block read twice or lost, no record torn |
 | Descriptor cleanup on exit, crash and kill | WORKING | `descriptor-cleanup-exit/-crash/-kill`: `/sys/files` counts return to the starting values |
 | Pipes (blocking, non-blocking, EOF, `EPIPE`) | WORKING | 4 KiB buffer, 64 per system; 20,000 bytes between two processes, a 50,000-byte file through a pipe, redirection to a file. Readiness through `poll`/`epoll`, and through libc `select` since the POSIX `select` completion below |
@@ -309,13 +309,13 @@ checked in the guest by `cargo xtask ctest`. The capability matrix, blockers and
 | --- | --- | --- |
 | User threads | WORKING | THREAD_CREATE/EXIT/JOIN/GETTID; up to 64 threads per process and 512 tasks globally; leader/sibling share CR3, heap, windows, capabilities and stdin while each has a private trap frame, stack, TLS and FPU state. `platform-demo` runs two four-thread waves; join releases the stack and TLS and the second wave reuses the slots; slot exhaustion returns `-12` |
 | Thread-safe TLS | WORKING | PT_TLS parser plus per-thread 16 KiB TLS slots at 0x68000000; scheduler switches FS base; `platform-demo` checks four distinct values across preemption, condvar wake and join. No dynamic TLS, TLS destructors or FSGSBASE |
-| Futexes and user synchronisation | WORKING | FUTEX_WAIT/WAKE on aligned process-local words, 64-waiter cap, timed wait returns `-110`; `tiger-rt::sync::Mutex`/`Condvar` and a 4-thread contended aggregate pass. No signals or priority inheritance |
+| Futexes and user synchronisation | WORKING | FUTEX_WAIT/WAKE on aligned process-local words, 64-waiter cap, timed wait returns `-110`; `stoat-rt::sync::Mutex`/`Condvar` and a 4-thread contended aggregate pass. No signals or priority inheritance |
 | External app build and deployment | WORKING | `examples/native-gallery` is a standalone Cargo package outside the workspace; `cargo xtask native --run` builds it with the userspace code model/linker script, packages it and optional `/share/<name>` assets with `/etc/startup-apps`, boots QEMU, verifies its filesystem and GUI markers, and saves a screenshot. No package signing or on-device installer |
-| Game services | PARTIAL | `tiger-game` supplies shared-buffer `GameWindow`, full/damage presentation, decoded input edges, fixed-step `FrameClock`, and bounded asset/save I/O. The TigerMC component uses these APIs; pointer lock, raw relative motion, fullscreen and GPU APIs do not exist |
+| Game services | PARTIAL | `stoat-game` supplies shared-buffer `GameWindow`, full/damage presentation, decoded input edges, fixed-step `FrameClock`, and bounded asset/save I/O. The StoatMC component uses these APIs; pointer lock, raw relative motion, fullscreen and GPU APIs do not exist |
 | Clock and memory diagnostics | WORKING | syscalls 52/53 provide calibrated elapsed microseconds and a process-local committed-memory snapshot; `platform-demo` exercises 1024 monotonic samples, 4-MiB allocations, empty-arena reclamation and hostile output pointers in both 512- and 128-MiB smoke02 runs |
-| TigerMC source component | PARTIAL | the actual `horizon-core` source builds `no_std` with `default-features = false`; a Ring 3 viewer executes its Java RNG, scheduled ticks, Perlin worker, real generated world and supplied textures. QEMU/TCG: 13/13 over two boots, including keyboard/pointer input, 121,478/170,258 changed pixels, exit/reap, launcher relaunch and post-reboot state reload. See [TIGERMC_SOURCE.md](TIGERMC_SOURCE.md) |
-| TigerMC complete gameplay | NOT IMPLEMENTED | the original client, integrated server, full `horizon-world`, mesher, wgpu renderer, networking, audio and complete Minecraft loop are not running on TigerOS. A scene viewer is not a playable-game claim |
-| Rust `std` | NOT IMPLEMENTED | no std, libc, pthread, general `String`/`Vec` runtime, std I/O, filesystem or networking; only `tiger-rt`, `tiger-game` and the small TigerUI stack. **Do not claim otherwise**; the concrete target-spec/PAL prerequisites are listed in [TIGERMC_COMPATIBILITY.md](TIGERMC_COMPATIBILITY.md#rust-standard-library-route) |
+| StoatMC source component | PARTIAL | the actual `horizon-core` source builds `no_std` with `default-features = false`; a Ring 3 viewer executes its Java RNG, scheduled ticks, Perlin worker, real generated world and supplied textures. QEMU/TCG: 13/13 over two boots, including keyboard/pointer input, 121,478/170,258 changed pixels, exit/reap, launcher relaunch and post-reboot state reload. See [STOATMC_SOURCE.md](STOATMC_SOURCE.md) |
+| StoatMC complete gameplay | NOT IMPLEMENTED | the original client, integrated server, full `horizon-world`, mesher, wgpu renderer, networking, audio and complete Minecraft loop are not running on StoatOS. A scene viewer is not a playable-game claim |
+| Rust `std` | NOT IMPLEMENTED | no std, libc, pthread, general `String`/`Vec` runtime, std I/O, filesystem or networking; only `stoat-rt`, `stoat-game` and the small StoatUI stack. **Do not claim otherwise**; the concrete target-spec/PAL prerequisites are listed in [STOATMC_COMPATIBILITY.md](STOATMC_COMPATIBILITY.md#rust-standard-library-route) |
 
 ## Input
 
@@ -365,7 +365,7 @@ isolated and is labelled so in System Information.
 | Notes | WORKING | typing, selection, clipboard, auto-indent, scrolling; save, Save As (Ctrl+Shift+S), undo/redo grouped by word, exact reopen after a complete restart; opening or creating over unsaved edits, and saving over another file, need a second press; right-click menu. double click, triple click and Shift+click verified in the guest; drag auto-scroll is implemented but **UNVERIFIED**; no word wrap |
 | Settings | WORKING | Ring 3; a real mouse click on a swatch changes the desktop accent through SETTINGS_SET, other open apps adopt it, and it survives a complete reboot (smoke02). Wallpaper, shortcuts, clock format and pointer speed use the same path but have no end-to-end check |
 | System Information | WORKING | Ring 3; every value parsed from `/sys` text (host-tested parsers); renders with real data in smoke02 |
-| Processes | WORKING | Ring 3 TigerUI app: table with selection, End Process (Delete or button; the first press asks, the second ends), status worker (Ctrl+R), send-input; keyboard start and end of a child verified in smoke02. Pointer clicks on its buttons and rows are covered only by host tests of the control models |
+| Processes | WORKING | Ring 3 StoatUI app: table with selection, End Process (Delete or button; the first press asks, the second ends), status worker (Ctrl+R), send-input; keyboard start and end of a child verified in smoke02. Pointer clicks on its buttons and rows are covered only by host tests of the control models |
 
 ## Desktop usability (0.8)
 
@@ -407,7 +407,7 @@ running guest wrote to its serial console while the host injected real PS/2 key 
 | NVMe read-only driver | WORKING (guest-verified, polling) | controller enable, admin/I-O queues, Identify Controller/Namespace, PRP1 READ; disposable fixture verifies sectors 0/34, repeated reads, invalid/unaligned rejection and GPT/ESP (`q35-nvme-read`, 27/27) | one namespace, 512-byte LBAs, physical sector unknown (`0`), no PRP lists, writes, flush, format or firmware operations |
 | AHCI/NVMe interrupt completion | NOT IMPLEMENTED | both drivers use bounded polling; virtio-blk remains the verified interrupt storage path | no queue interrupt binding |
 | xHCI controller foundation | GUEST-VERIFIED | `kernel/src/drivers/xhci.rs`; reset, command/event rings, ERST/DCBAAP, port resets, Enable Slot/Address Device and the full control-transfer/HID path; `q35-xhci` passes 25/25 and `q35-usb-hid` passes 36/36 | polled completion; no xHCI interrupt/MSI path, hubs or report-protocol parsing |
-| Persistent home | WORKING | Tiger COW FS v2 mounted at /home on a blank data disk (v1 snapshot images still mount, unconverted); a Notes document, a six MiB file (byte-for-byte hash) and desktop settings survive a complete shutdown/new VM boot on the same disk (smoke02) |
+| Persistent home | WORKING | Stoat COW FS v2 mounted at /home on a blank data disk (v1 snapshot images still mount, unconverted); a Notes document, a six MiB file (byte-for-byte hash) and desktop settings survive a complete shutdown/new VM boot on the same disk (smoke02) |
 | Persistent filesystem errors | PARTIAL | host tests: write/flush failure rollback, poisoning, corruption fallback, unknown media refusal, full volume and remount/deletion; no hardware failure injection |
 | Host-compatible filesystem | NOT IMPLEMENTED | the data format is a documented native COW format (v2), not FAT32; the 4 MiB limit applies only to legacy v1 snapshot images |
 | Crash/power-loss consistency | NOT IMPLEMENTED | normal reboot persistence proven; torn-sector/arbitrary power-loss guarantees not claimed |
@@ -445,16 +445,16 @@ genuine XPCOM string layer (`nsString`/`nsAutoString`, UTF-8↔UTF-16 conversion
 `nsTextFormatter`, `nsTArray` and the Rust `nsstring` bridge) and the XPCOM
 object foundation (`nsISupports`, table-driven `QueryInterface`, `nsCOMPtr`,
 `RefPtr`, inherited and thread-safe refcounting across NSPR threads) build for
-`x86_64-unknown-tigeros` and pass 21/21 and 43/43 guest checks respectively;
+`x86_64-unknown-stoatos` and pass 21/21 and 43/43 guest checks respectively;
 NSS freebl cryptography, softoken/PKCS#11, the SQLite certificate database,
 X.509 validation and a controlled NSS TLS 1.2 handshake run in the guest. The
 XPCOM threads layer, component manager, registry and Gecko/Necko remain
 absent, and the NSS release is a legacy compatibility target, not a production
-security claim. The separate Tiger Browser is not Firefox. See
+security claim. The separate Stoat Browser is not Firefox. See
 [FIREFOX_PORT.md](FIREFOX_PORT.md), [NSS.md](NSS.md) and
 [FIREFOX_REQUIREMENTS.md](FIREFOX_REQUIREMENTS.md).
 
-## Tiger Browser (own engine, genuine JavaScript subset)
+## Stoat Browser (own engine, genuine JavaScript subset)
 
 WORKING AND GUEST-VERIFIED: desktop icon launch, HTTP/1.1, HTML/CSS (flex, grid,
 tables, media queries, custom properties and `var()`), forms, cookies, tabs,
@@ -486,7 +486,7 @@ external SVG documents and CSS background images. Script network access has no
 CORS or mixed-content enforcement yet.
 See [BROWSER.md](BROWSER.md). This is not Firefox, Chromium, Gecko or WebKit.
 
-HTTPS in Tiger Browser is its own rustls stack, **not** Mozilla NSS TLS:
+HTTPS in Stoat Browser is its own rustls stack, **not** Mozilla NSS TLS:
 WORKING AND GUEST-VERIFIED (`cargo xtask browser`, 88 checks including a real
 internet site and refusal of three bad certificates). `GETRANDOM` (ABI 1.12) is
 WORKING AND GUEST-VERIFIED; on QEMU default CPUs it is timing-jitter seeded.
@@ -495,10 +495,10 @@ Firefox/Gecko remains NOT IMPLEMENTED and the Chromium port is BLOCKED; see
 
 
 ## Application platform (2.1)
-WORKING AND GUEST-VERIFIED (`cargo xtask apps`, 53 checks): `.tapp` packages, transactional install/upgrade/uninstall with recovery, Apps window, install from Files, Terminal `apps/install/uninstall/launch`, installed apps in the launcher and across reboot, and the SDK commands `new-app`, `app-build`, `app-package`, `app-run`. Package signatures, dependency metadata and optional package icons are working. The Terminal also resolves packages by name from a signed repository index and the packages staged in the image (`install help`, `install NAME`, `search`, `info`, `list --available/--updates`, `pkg verify/history/clean`). NOT IMPLEMENTED: in-OS package downloads (there is no fetch path yet, so `pkg update` verifies the index the system has), per-app capabilities and desktop icons for installed apps. See APPS.md and PACKAGES.md.
+WORKING AND GUEST-VERIFIED (`cargo xtask apps`, 53 checks): `.sapp` packages, transactional install/upgrade/uninstall with recovery, Apps window, install from Files, Terminal `apps/install/uninstall/launch`, installed apps in the launcher and across reboot, and the SDK commands `new-app`, `app-build`, `app-package`, `app-run`. Package signatures, dependency metadata and optional package icons are working. The Terminal also resolves packages by name from a signed repository index and the packages staged in the image (`install help`, `install NAME`, `search`, `info`, `list --available/--updates`, `pkg verify/history/clean`). NOT IMPLEMENTED: in-OS package downloads (there is no fetch path yet, so `pkg update` verifies the index the system has), per-app capabilities and desktop icons for installed apps. See APPS.md and PACKAGES.md.
 
 
-## Firefox foundation (TigerOS 3.0 phase 1, ABI 1.13)
+## Firefox foundation (StoatOS 3.0 phase 1, ABI 1.13)
 
 WORKING AND GUEST-VERIFIED (`cargo xtask firefox-foundation --tcg --mem 1024`, 24 checks, 0 failures;
 guest `ff: SUMMARY pass=11 fail=0`):
@@ -592,7 +592,7 @@ claim is made.
 ## Phase 30 Mozilla NSPR and packaged Notes (20 November 2026)
 
 Phase 30 moved the Mozilla prerequisite from "compiles" to "executes": authentic NSPR 4.35 now
-runs as an unprivileged TigerOS program, and the Phase 29 shaped-Notes `.tapp` was installed,
+runs as an unprivileged StoatOS program, and the Phase 29 shaped-Notes `.sapp` was installed,
 launched and exercised through the real package manager.
 
 | Milestone | Status | Evidence |
@@ -600,14 +600,14 @@ launched and exercised through the real package manager.
 | NSPR 4.35 unit test in the guest | GUEST-VERIFIED | `cargo xtask nspr --tcg --mem 512`: `nspr: SUMMARY pass=64 fail=0` — threads (4 concurrent, 40 reused), TLS, locks, condvars with signal and timeout, monotonic time, alarms, files, pipes, poll, TCP client and nonblocking connect, refused connect, listener, UDP round trip, DNS, fd and thread exhaustion |
 | Integrated NSPR application | GUEST-VERIFIED | `nsprmoz: SUMMARY pass=18 fail=0`, exit status 0, started by the unit test through `fork` + `execve` + `waitpid`; host HTTP fixture served 3 requests |
 | Shaped Notes package installed and launched | GUEST-VERIFIED | `cargo xtask notes-package --tcg --mem 1024`: 29 checks, 0 failures; install, launch by name, package font faces, bidi layout, 139 231 changed framebuffer pixels, edit/undo/redo, save 413 bytes into the package, restart, byte-identical reopen, uninstall; four screenshots |
-| ABI 1.19 `GETSOCKOPT` with `SO_ERROR` | IMPLEMENTED, GUEST-VERIFIED | needed by NSPR's nonblocking connect; `kernel/src/process/sockets.rs`, `kernel/src/net/mod.rs`, `userland/libc/src/socket.c`; `cargo test -p tiger-protocol` 18/18 |
+| ABI 1.19 `GETSOCKOPT` with `SO_ERROR` | IMPLEMENTED, GUEST-VERIFIED | needed by NSPR's nonblocking connect; `kernel/src/process/sockets.rs`, `kernel/src/net/mod.rs`, `userland/libc/src/socket.c`; `cargo test -p stoat-protocol` 18/18 |
 | UDP `sendto` on an unbound socket | FIXED, GUEST-VERIFIED | `net::udp_send` assigns the ephemeral port implicitly; `udp-sendto`/`udp-recvfrom`/`udp-peer` pass |
-| NSS / XPCOM execution | NSS GUEST-VERIFIED; XPCOM MISSING | NSS 3.28.6 softoken, SQLite certificate DB, X.509 validation and a controlled TLS 1.2 handshake run in Ring 3 (`pkcs11`, `nssinit`, `nssdb`, `certverify`, `nsstls`). XPCOM has no TigerOS build; dependency report in `docs/NSPR.md` §7 and MOZ-002/MOZ-004 |
+| NSS / XPCOM execution | NSS GUEST-VERIFIED; XPCOM MISSING | NSS 3.28.6 softoken, SQLite certificate DB, X.509 validation and a controlled TLS 1.2 handshake run in Ring 3 (`pkcs11`, `nssinit`, `nssdb`, `certverify`, `nsstls`). XPCOM has no StoatOS build; dependency report in `docs/NSPR.md` §7 and MOZ-002/MOZ-004 |
 
 **First failures and fixes.** Every failure below was a real defect, not a test adjustment:
 
 1. `tcp-connect` failed with `PR_INVALID_ARGUMENT_ERROR` (-5987). NSPR completes a blocking
-   connect by polling and then reading `getsockopt(SO_ERROR)`; TigerOS had no `GETSOCKOPT`, the
+   connect by polling and then reading `getsockopt(SO_ERROR)`; StoatOS had no `GETSOCKOPT`, the
    libc returned `ENOPROTOOPT`, and NSPR reported an invalid argument. ABI 1.19 adds call 127
    with `SO_ERROR` (report and clear) and feature bit 28.
 2. After that call existed, NSPR still failed with `PR_NOT_IMPLEMENTED_ERROR` (-5992): the kernel
@@ -635,7 +635,7 @@ Final-tree gates: `cargo xtask lint` clean; host tests **609**; `ctest --tcg --m
 `gui-fault` **47/47**; `nettest` 8/8 with the host request received; `dnstest` **29/29**;
 `nspr` **64/64** plus `nsprmoz` **18/18**; `notes-package` **29/29**. Two first failures are real
 defects and were fixed rather than skipped: `ctest` could not compile the text gate's program
-(`tiger_text_test.c` needs the port include path), and the C runner still asserted ABI 1.18 and a
+(`stoat_text_test.c` needs the port include path), and the C runner still asserted ABI 1.18 and a
 28-check NSPR summary. `interactions`, `ux`, `audiotest`, `hardware`, `smp` and `disk-fault` were
 not rerun: this phase changes sockets and a packaged application, which those suites do not cover.
 
@@ -643,7 +643,7 @@ not rerun: this phase changes sockets and a packaged application, which those su
 
 | Milestone | Status | Evidence |
 | --- | --- | --- |
-| Genuine XPCOM string layer | GUEST-VERIFIED | `cargo xtask xpcom-string --tcg --mem 512`: 21/21 checks, 0 failures, `done=true`, totals matched, no kernel fault. `xpcom/string`, `nsTArray`, `nsCRTGlue`, the mfbt/mozalloc/mozglue units the layer references and the Rust `nsstring` bridge are built for `x86_64-unknown-tigeros`; the static test ELF is 863 208 bytes. |
+| Genuine XPCOM string layer | GUEST-VERIFIED | `cargo xtask xpcom-string --tcg --mem 512`: 21/21 checks, 0 failures, `done=true`, totals matched, no kernel fault. `xpcom/string`, `nsTArray`, `nsCRTGlue`, the mfbt/mozalloc/mozglue units the layer references and the Rust `nsstring` bridge are built for `x86_64-unknown-stoatos`; the static test ELF is 863 208 bytes. |
 | XPCOM runtime and component manager (as of Phase 41) | MISSING | No registry, component manager, XPCOM threads, xpcomglue or Gecko runtime. Phase 42 adds the `nsISupports` object foundation below; `NS_ABORT_OOM` is the documented `nsDebug.h` `MOZ_CRASH` contract. |
 
 The NSS/XPCOM row in the Phase 30 table records the state before this milestone.
@@ -675,7 +675,7 @@ test image, not the 128 MiB product boot.
 | XPCOM threads/events/component manager | MISSING | No `nsThread`, event queue/target, timers, registry, component manager, `NS_InitXPCOM` or Gecko runtime. |
 | Gecko DOM/layout/graphics/media | MISSING | Sparse Gecko checkout contains only `moz.build` under `dom/`, `layout/`, `gfx/` and `browser/`; objdir is `MOZ_BUILD_APP=js`. The custom browser has a bounded JavaScript DOM/console binding but no Gecko DOM/events, media or audio. YouTube is unsupported. |
 
-## Phase 46 TigerBrowser Turbo (24 November 2026)
+## Phase 46 StoatBrowser Turbo (24 November 2026)
 
 | Milestone | Status | Evidence |
 | --- | --- | --- |
@@ -785,7 +785,7 @@ a parse error that runs nothing. Later commands are expanded only when their
 turn comes, so an assignment or `$?` from an earlier command reaches them;
 `&&`/`||` decide from the preceding status, and `Ctrl+C` cancels the rest of
 the line. The splitter sits in `kernel/src/apps/terminal/list.rs` rather than
-`tiger-util`, because that crate is linked into the Ring 3 apps and the
+`stoat-util`, because that crate is linked into the Ring 3 apps and the
 initramfs had no headroom.
 
 The added kernel code required re-measuring the 128 MiB boot budget: `cargo
@@ -799,7 +799,7 @@ Evidence: `cargo xtask smoke02 --tcg --mem 1024` → 166 checks, 0 failed, exit
 which remain open. Details:
 [FEATURE_COMPLETENESS.md](FEATURE_COMPLETENESS.md).
 
-## Tiger Browser PNG images (26 November 2026)
+## Stoat Browser PNG images (26 November 2026)
 
 The Ring 3 browser previously drew a labelled placeholder for every `<img>`.
 It now fetches image subresources with the page's cookies and HTTP cache,
@@ -814,7 +814,7 @@ most 16 MiB decoded.
 
 | Item | Result |
 | --- | --- |
-| PNG decode host tests | **97/97** `cargo test -p tiger-client-apps --lib --offline`, including exact RGBA pixels, palette `tRNS`, all five filters, and truncated/corrupt/oversized rejection |
+| PNG decode host tests | **97/97** `cargo test -p stoat-client-apps --lib --offline`, including exact RGBA pixels, palette `tRNS`, all five filters, and truncated/corrupt/oversized rejection |
 | Guest browser acceptance | **65 checks, 0 failed, exit 0**, two boots (`cargo xtask browser --tcg --mem 1024`, `build/browser-image6.log`, run 18) |
 | Image evidence | The guest requested `GET /quadrants.png`, logged `browser: image http://10.0.2.2:8081/quadrants.png 64x48 decoded`, and the screenshot contains all four quadrant colours, so a placeholder cannot pass |
 | `kerncode.art` HTTPS | Refused in the guest: `browser: failed https://kerncode.art/: the site's certificate is not valid for this address`. The GitHub Pages certificate does not cover the name; bypassing verification is not an option |
@@ -822,14 +822,14 @@ most 16 MiB decoded.
 | 128 MiB product boot contract | Re-measured because the packed module grew from 2706.5 to 2720 KiB: `cargo xtask bootlimit --tcg` **7/7**, `MODULE_BUDGET_KIB` = 2720 (zero headroom) |
 | Not implemented | JavaScript/DOM; JPEG/GIF/WebP/SVG/APNG; CSS `background-image`/`url()`; cross-page image cache beyond the HTTP cache |
 
-No browser engine was replaced by this work; Tiger Browser is still the custom
+No browser engine was replaced by this work; Stoat Browser is still the custom
 engine, not Firefox or Gecko. The genuine SpiderMonkey shell remains
 guest-verified separately (`cargo xtask js`) and is not yet embedded here.
 Details and residual limits: [BROWSER.md](BROWSER.md),
 [FEATURE_COMPLETENESS.md](FEATURE_COMPLETENESS.md),
 [BOOT_MEMORY.md](BOOT_MEMORY.md).
 
-## Tiger Browser modern CSS layout and paint (26 November 2026)
+## Stoat Browser modern CSS layout and paint (26 November 2026)
 
 The custom engine now has real implementations of the layout and paint features
 that previously collapsed advanced pages. Each is exercised on the host and in
@@ -837,7 +837,7 @@ the Ring 3 guest, with framebuffer samples rather than a screenshot review.
 
 | Item | Result |
 | --- | --- |
-| Host tests | `cargo test -p tiger-gfx --lib` **108/108**; `cargo test -p tiger-client-apps --lib` **104/104**, including new CSS/layout/browser-paint assertions |
+| Host tests | `cargo test -p stoat-gfx --lib` **108/108**; `cargo test -p stoat-client-apps --lib` **104/104**, including new CSS/layout/browser-paint assertions |
 | Guest browser acceptance | **82 checks, 0 failed, exit 0**, two boots (`cargo xtask browser --tcg --mem 1024`, `build/browser-final.log`, run 22) |
 | Flex wrapping | Two wrapped lines are asserted at y=0/y=40 with 100 px items; `align-content:space-between` moves the second line; grow/shrink/basis are per line |
 | Position and stacking | The fixture asserts parent-relative absolute `(70,100)`, relative `(55,90)`, a fixed bottom-right box painted inside the viewport, and z-index paint order |
@@ -848,12 +848,12 @@ the Ring 3 guest, with framebuffer samples rather than a screenshot review.
 | 128 MiB product boot contract | `MODULE_BUDGET_KIB` = **2762** (packed module 2762 KiB). The development kernel now uses fat LTO (boot ELF 3,302 → 3,069 KiB, payload 5,831 KiB); `cargo xtask bootlimit --tcg` **7/7** (`build/bootlimit-final.log`) |
 | Still missing | JavaScript/DOM, animations, web fonts, JPEG/GIF/WebP/SVG, media, canvas/WebGL, HTTP/2; `position:sticky`, floats, independent per-corner radii and multiple/inset shadows (Phase 50 below adds custom properties) |
 
-This is still Tiger Browser's own engine, not Gecko. SpiderMonkey remains a
+This is still Stoat Browser's own engine, not Gecko. SpiderMonkey remains a
 separate guest-verified shell and is not embedded here. Details:
 [BROWSER.md](BROWSER.md), [VALIDATION.md](VALIDATION.md),
 [BROWSER_PERFORMANCE.md](BROWSER_PERFORMANCE.md).
 
-## Tiger Browser CSS custom properties and var() (26 November 2026)
+## Stoat Browser CSS custom properties and var() (26 November 2026)
 
 The custom engine now stores cascaded custom properties on each computed style,
 inherits them through the tree, and substitutes `var()` before the existing
@@ -864,7 +864,7 @@ is pixel-identical to the literal one.
 
 | Item | Result |
 | --- | --- |
-| Host tests | `cargo test -p tiger-gfx --lib` **108/108**; `cargo test -p tiger-client-apps --lib` **111/111**. New tests cover `:root` inheritance through nested elements, specificity/order, recursive comma fallback, cycles, `initial`, invalid-at-computed-value-time drop, var-driven geometry, and exact framebuffer equality between literal and `var()` paint |
+| Host tests | `cargo test -p stoat-gfx --lib` **108/108**; `cargo test -p stoat-client-apps --lib` **111/111**. New tests cover `:root` inheritance through nested elements, specificity/order, recursive comma fallback, cycles, `initial`, invalid-at-computed-value-time drop, var-driven geometry, and exact framebuffer equality between literal and `var()` paint |
 | Guest browser acceptance | **88 checks, 0 failed, exit 0**, two boots (`cargo xtask browser --tcg --mem 1024`, `build/browser-vars.log`, run 23) |
 | Custom-property fixture | `:root` and nested inheritance, typed fallback, nested fallback, cycle with fallback, `initial`, var-driven gradient/radius/shadow, and var-resolved z-index all pass pixel and `data-probe` geometry assertions. A stubbed or no-op `var()` cannot pass |
 | `kerncode.art` HTTPS | Still refused: `the site's certificate is not valid for this address`; certificate validation is unchanged |
@@ -872,7 +872,7 @@ is pixel-identical to the literal one.
 | 128 MiB product boot contract | Re-measured from the artifact: packed module **2765 KiB**, boot ELF **3,069 KiB**, payload **5,834 KiB**; `cargo xtask bootlimit --tcg` **7/7** (`build/bootlimit-vars.log`). `MODULE_BUDGET_KIB` is 2765 with zero headroom; the 7600 KiB control still fails in Limine |
 | Still missing | JavaScript/DOM, transitions/animations, web fonts, `background-clip:text`, SVG, JPEG/GIF/WebP, media, canvas/WebGL, HTTP/2; `@property`, `position:sticky`, floats, independent per-corner radii and multiple/inset shadows |
 
-## Tiger Browser CSS keyframe animations (27 November 2026)
+## Stoat Browser CSS keyframe animations (27 November 2026)
 
 The browser now parses `@keyframes` (including the `-webkit-` alias), the
 `animation` shorthand and all of its longhands, and runs animations on the
@@ -895,7 +895,7 @@ frames rebuild the paint list and run layout, paced from the measured cost.
 
 | Item | Result |
 | --- | --- |
-| Host tests | `cargo test -p tiger-gfx --lib` **108/108**; `cargo test -p tiger-client-apps --lib` **121/121**. New tests pin the 0/50/100% timeline, delay, backwards/forwards fill, easing, infinite alternate, partial keyframe lists, `var()` in keyframes, `:nth-child`, animated width in layout, translated pixels, and animated opacity/translation in the framebuffer |
+| Host tests | `cargo test -p stoat-gfx --lib` **108/108**; `cargo test -p stoat-client-apps --lib` **121/121**. New tests pin the 0/50/100% timeline, delay, backwards/forwards fill, easing, infinite alternate, partial keyframe lists, `var()` in keyframes, `:nth-child`, animated width in layout, translated pixels, and animated opacity/translation in the framebuffer |
 | Guest browser acceptance | **95 checks, 0 failed, exit 0**, two boots (`cargo xtask browser --tcg --mem 1024`, `build/browser-anim.log`, run 25) |
 | Animation fixture | `/anim.html` asserts `grow=(40,0,140,20)` and `delayed=(40,20,140,20)` with pixels painted at +130, a fully opaque fade, `moved` painted at +80 with an empty origin, `tint` reaching `#00aaff`, both `nth-child` bars at 50 px, and the `browser: animations settled applied=` line |
 | `kerncode.art` HTTPS | Still refused: `the site's certificate is not valid for this address`; certificate validation is unchanged |
@@ -903,7 +903,7 @@ frames rebuild the paint list and run layout, paced from the measured cost.
 | 128 MiB product boot contract | Re-measured from the artifact: packed module **2791 KiB**, boot ELF **3,069 KiB**, payload **5,860 KiB**; `cargo xtask bootlimit --tcg` **7/7** (`build/bootlimit-anim.log`). `MODULE_BUDGET_KIB` is 2791 with zero headroom; the 7600 KiB control still fails in Limine |
 | Still missing | CSS transitions and hover states, JavaScript/DOM, web fonts, `background-clip:text`, SVG, JPEG/GIF/WebP, media, canvas/WebGL, HTTP/2, `@property`, `position:sticky`, floats, independent per-corner radii, multiple/inset shadows, and a compositor-only animation fast path |
 
-## Tiger Browser CSS transitions, hover/focus and gradient text (27 November 2026)
+## Stoat Browser CSS transitions, hover/focus and gradient text (27 November 2026)
 
 The custom engine now runs `transition` on the existing animation frame clock,
 matches `:hover`, `:focus` and `:focus-visible` from real pointer and focus
@@ -916,7 +916,7 @@ rule still starts hidden and animates.
 
 | Item | Result |
 | --- | --- |
-| Host tests | `cargo test -p tiger-client-apps --lib --offline` **127/127**; `cargo test -p tiger-gfx --lib --offline` **108/108**. Six new browser tests cover hover/focus selector state, the losing-reveal cascade rule, comma-separated animation groups, transition shorthand and longhands, midpoint interpolation and gradient glyph framebuffer pixels |
+| Host tests | `cargo test -p stoat-client-apps --lib --offline` **127/127**; `cargo test -p stoat-gfx --lib --offline` **108/108**. Six new browser tests cover hover/focus selector state, the losing-reveal cascade rule, comma-separated animation groups, transition shorthand and longhands, midpoint interpolation and gradient glyph framebuffer pixels |
 | Guest browser acceptance | **105 checks, 0 failed, exit 0**, two boots (`cargo xtask browser --tcg --mem 1024`, `build/browser52.log`, run 26) |
 | Transition fixture | `/motion.html` measures width 60 → 140 px at **103.5 px after 652 ms** of a 1200 ms linear transition, painted midpoint `#83608b`; settles at `#1e88e5`; logs `transitions settled applied=3`; a 600 ms idle window has no transition or render lines; moving away reverses to 60 px; a clicked `tabindex` element reaches `:focus` width 120 px and `:focus-visible` height 40 px, painted `#00aaff` |
 | Animation cascade | The H1's `.fade-in` starts at `opacity:0`, but `.gradient-text` (later) wins `animation`; the losing reveal's opacity/transform are skipped while `gradient-shift` runs. A single reveal rule with no competing animation is unchanged and host-tested |
@@ -925,13 +925,13 @@ rule still starts hidden and animates.
 | 128 MiB product boot contract | Re-measured from the artifact: packed module **2822 KiB** (browser ELF 1102 KiB packed), boot ELF **3,069 KiB**, payload **5,891 KiB**; `cargo xtask bootlimit --tcg` **7/7** (`build/bootlimit52.log`). The padded 2821 KiB module starts the kernel at 128 MiB, the damaged-member image carrying the real 2822 KiB module reaches the desktop, the 7599 KiB control still stops in Limine, and `MODULE_BUDGET_KIB` is 2822 with zero headroom |
 | Still missing | `:active`, a real `:focus-visible` input-modality heuristic, `clamp()`/`min()`/`max()`, JavaScript/DOM, web fonts, SVG, JPEG/GIF/WebP, media, canvas/WebGL, HTTP/2, `@property`, `position:sticky`, floats, independent per-corner radii, multiple/inset shadows, and a compositor-only animation fast path |
 
-This is still Tiger Browser's own engine, not Gecko. Site-by-site results and
+This is still Stoat Browser's own engine, not Gecko. Site-by-site results and
 explicit non-claims are in
 [BROWSER_COMPATIBILITY.md](BROWSER_COMPATIBILITY.md). Details:
 [BROWSER.md](BROWSER.md), [VALIDATION.md](VALIDATION.md),
 [BROWSER_PERFORMANCE.md](BROWSER_PERFORMANCE.md).
 
-## Tiger Browser CSS length math and :active state (27 November 2026)
+## Stoat Browser CSS length math and :active state (27 November 2026)
 
 `calc()`, `min()`, `max()` and `clamp()` are now evaluated by a recursive
 parser with real unit arithmetic, instead of being dropped. Lengths keep an
@@ -952,7 +952,7 @@ key-release path clear it, with the same cascade and transition machinery as
 
 | Item | Result |
 | --- | --- |
-| Host tests | `cargo test -p tiger-client-apps --lib --offline` **130/130**; `cargo test -p tiger-gfx --lib --offline` **108/108**. Three new tests: math functions and clamping order, math numbers in opacity/flex, and `:active` matching the pressed node plus its ancestors |
+| Host tests | `cargo test -p stoat-client-apps --lib --offline` **130/130**; `cargo test -p stoat-gfx --lib --offline` **108/108**. Three new tests: math functions and clamping order, math numbers in opacity/flex, and `:active` matching the pressed node plus its ancestors |
 | Guest browser acceptance | **110 checks, 0 failed, exit 0**, two boots (`cargo xtask browser --tcg --mem 1024`, `build/browser53.log`, run 27) |
 | kerncode H1 | `font-size: clamp(2.5rem, 6vw, 4rem)` resolves to **58.08 px** at the 968 px page width; heading box `(32,207,800,64)`, so the 32 px fallback is gone. **7,288** pixels within 12 of the three gradient stops (36 / 3,567 / 3,685) in an 800x64 box; 13,810 non-background pixels |
 | kerncode layout | **421 items / height 10,137** (`style_ms=97 layout_ms=16` first, `style_ms=4 layout_ms=12` after); the first settle evaluates the site's length math |
@@ -960,12 +960,12 @@ key-release path clear it, with the same cascade and transition machinery as
 | 128 MiB product boot contract | Re-measured from the artifact: packed module **2831 KiB** (browser ELF 1111 KiB packed), boot ELF **3,069 KiB**, payload **5,900 KiB**; `cargo xtask bootlimit --tcg` **7/7** (`build/bootlimit53.log`). The padded 2831 KiB module starts the kernel at 128 MiB, the damaged-member image carrying the real module reaches the desktop, and the 7600 KiB control still stops in Limine |
 | Still missing | JavaScript/DOM, web fonts, SVG, JPEG/GIF/WebP, media, canvas/WebGL, HTTP/2, `@property`, `position:sticky`, floats, independent per-corner radii, multiple/inset shadows, `color-mix()`, a real `:focus-visible` heuristic, and deferred px/percentage comparison inside `min`/`max`/`clamp` |
 
-This is still Tiger Browser's own engine, not Gecko. Details:
+This is still Stoat Browser's own engine, not Gecko. Details:
 [BROWSER.md](BROWSER.md), [VALIDATION.md](VALIDATION.md),
 [BROWSER_PERFORMANCE.md](BROWSER_PERFORMANCE.md),
 [BROWSER_COMPATIBILITY.md](BROWSER_COMPATIBILITY.md).
 
-## Tiger Browser inline SVG icons (27 November 2026)
+## Stoat Browser inline SVG icons (27 November 2026)
 
 The Ring 3 browser now parses and rasterises inline SVG instead of discarding
 it. Supported are `<svg>` with `viewBox`, `preserveAspectRatio`, attribute or CSS
@@ -974,14 +974,14 @@ rounded corners, `<circle>`, `<ellipse>`, `<line>`, `<polyline>` and `<polygon>`
 fill, stroke, stroke width and butt/round linecaps, fill/stroke opacity, element
 opacity and transform lists (`preserveAspectRatio` supports default meet and
 `none`, not `slice`). Shapes are flattened to polygons and composited
-through a new anti-aliased coverage mask in `tiger-gfx`, so strokes and curves
+through a new anti-aliased coverage mask in `stoat-gfx`, so strokes and curves
 are not jagged or rectangle-filled. This is a static-shape subset: SVG text,
 CSS inside SVG, gradients, patterns, filters, clipping/masks, `<use>`, animation
 and external `.svg` documents are not implemented.
 
 | Item | Result |
 | --- | --- |
-| Host tests | `cargo test -p tiger-client-apps --lib --offline` **137/137**; `cargo test -p tiger-gfx --lib --offline` **109/109**. Seven new SVG tests cover viewBox scaling and centring, path and arc flattening, inside/outside fill coverage, `currentColor` and stroke painting, inline attribute sizing and malformed input; `Canvas::fill_mask` has a clipping/coverage test |
+| Host tests | `cargo test -p stoat-client-apps --lib --offline` **137/137**; `cargo test -p stoat-gfx --lib --offline` **109/109**. Seven new SVG tests cover viewBox scaling and centring, path and arc flattening, inside/outside fill coverage, `currentColor` and stroke painting, inline attribute sizing and malformed input; `Canvas::fill_mask` has a clipping/coverage test |
 | Guest browser acceptance | **115 checks, 0 failed, exit 0**, two boots (`cargo xtask browser --tcg --mem 1024`, `build/browser56.log`, run 29) |
 | SVG fixture | `/svg.html` checks the 40x40 check path, the 40x40 circle plus white rect and the 80x40 polygon; geometry is `check=(40,0,40,40) disc=(40,50,40,40) tri=(40,100,80,40)`, the red stroke is present at its sampled vertex, and the blue/green fills and white cut-out are present while the outside corners stay background |
 | `kerncode.art` HTTP | Initial layout now **733 items / 21 links / height 8,939** (was 711/15/8,527). Settled layout is **425 items / height 10,137** (`style_ms=38 layout_ms=11 pending=0`). The H1 box is unchanged at `(32,207,800,64)` with font **58.08 px**; run 29 paints **7,541** pixels within 12 of the three gradient stops (36 / 3,440 / 4,065) and 13,810 non-background pixels. The GitHub mark and download glyph, which were absent before, are visible in the screenshot |
@@ -991,19 +991,19 @@ and external `.svg` documents are not implemented.
 | JavaScript embedding constraint | The genuine static SpiderMonkey shell is **18,312,192 bytes** (6.49 MiB gzip -9). The 128 MiB boot payload has **3,291 KiB** free (9,216 limit − 5,925 actual), so it cannot be added to the initramfs. The planned scalable path is a signed, separately installed JS runtime under `/home` launched as a helper over `SPAWNV` pipes with a serialized DOM/event protocol; a reduced interpreter build is the alternative to measure. Full details in [FIREFOX_PORT.md](FIREFOX_PORT.md) |
 | Still missing | JavaScript/DOM, web fonts, JPEG/GIF/WebP raster images, external SVG documents and SVG text/CSS/filters/`<use>`/animation, media, canvas/WebGL, HTTP/2, `@property`, `position:sticky`, floats, independent per-corner radii, multiple/inset shadows, `color-mix()`, a real `:focus-visible` heuristic, and deferred px/percentage comparison inside `min`/`max`/`clamp` |
 
-This is still Tiger Browser's own engine, not Gecko. At the Phase 54 checkpoint
+This is still Stoat Browser's own engine, not Gecko. At the Phase 54 checkpoint
 JavaScript execution was not faked: the browser still ignored scripts until the
 helper/IPC integration. Phase 55 above supersedes that limitation. The SVG work
 does not change the certificate policy and no site-specific workaround was added.
 
-## Tiger Browser genuine JavaScript execution (27 November 2026)
+## Stoat Browser genuine JavaScript execution (27 November 2026)
 
 The Ring 3 browser no longer ignores `<script>`. It installs no engine in the
 initramfs: the 18,312,192-byte genuine SpiderMonkey shell is placed at
-`/home/tiger/.tiger-browser/js` on the writable data disk, checked against
+`/home/stoat/.stoat-browser/js` on the writable data disk, checked against
 SHA-256 `750249a6a08d71c5326e47b96996c33c95ff5dce5944708b67873c4477df75cf`,
 and spawned as a separate process with the existing `SPAWNV` descriptor pipes.
-The browser writes the generated driver to `/home/tiger/.tiger-js-run.js`,
+The browser writes the generated driver to `/home/stoat/.stoat-js-run.js`,
 passes inline and external scripts in document order, and applies the returned
 DOM operations to the live document before recomputing cascade, layout and
 paint. It is a bounded shim, not a Gecko DOM. Phase 56 adds a persistent event
@@ -1015,7 +1015,7 @@ element-scoped selectors remain missing.
 
 | Item | Result |
 | --- | --- |
-| Host tests | `cargo test -p tiger-client-apps --lib --offline js` **3/3**, including protocol `READY`/`WAKE` and driver event/defer assertions; the full browser suite remains green |
+| Host tests | `cargo test -p stoat-client-apps --lib --offline js` **3/3**, including protocol `READY`/`WAKE` and driver event/defer assertions; the full browser suite remains green |
 | Guest browser acceptance | **152 checks, 0 failed, exit 0** (`cargo xtask browser --tcg --mem 1024`, `build/browser-events9.log`, run 56); superseded by the Phase 57 section below (**172 checks**) |
 | Inline and external scripts | `/scripts.html` logs `inline-one` and `external-two` in document order; the helper's first DOM batch is applied after the shell starts |
 | Uncaught exception | `throw new Error("fixture-boom")` is surfaced as `fixture-boom` in the browser console without crashing the browser |
@@ -1032,7 +1032,7 @@ Phase 57 (above) removes that limitation: the script now reaches `js ready` with
 no uncaught error and mutates the live page. This is genuine execution through a
 protocol boundary, not host forwarding, a fake DOM, or a trimmed engine.
 
-## Tiger Browser element-scoped selectors and live nodes (28 November 2026)
+## Stoat Browser element-scoped selectors and live nodes (28 November 2026)
 
 The browser's generated SpiderMonkey driver now exposes real element-scoped
 selectors and live node APIs, with every mutation applied to the parsed document
@@ -1045,7 +1045,7 @@ boundary, not a second engine, host forwarding or a page-specific path.
 | Selector fixture | `/selectors.html` **18/18**: hits and misses through `querySelector`/`querySelectorAll`, `getElementById`, class/tag and attribute queries, descendant and child combinators, `matches`, `closest`, element-scoped queries, a post-mutation `getBoundingClientRect()` returning the changed 220 px width, `classList`/style/attribute/text mutation repainting green, and a real click on a queried node repainting orange |
 | Live DOM surface | `children`/`parentElement`/siblings/`contains`, `dataset`, offsets, `getBoundingClientRect`, canvas-free viewport width/height and `scrollX`/`scrollY`/`scrollTo`, plus an initial-only `IntersectionObserver`; geometry is answered synchronously from the live layout |
 | kerncode.art | HTTPS refused on its real certificate; HTTP loads 2,174 nodes / 733 items / 21 links / height 8,939 and settles at 425 items / 10,137 px. The external script reaches `js ready` with no uncaught error; typing writes lengths `[0,1,2,3]`, `dom_changed=20`, subtitle accent pixels **0 → 177**; H1 stays at its 58.08 px clamp with 6,805 gradient-stop pixels; nav hover still transitions |
-| Host tests | `cargo test -p tiger-client-apps --lib --offline` **140/140**; `cargo test -p tiger-gfx --lib --offline` **109/109** |
+| Host tests | `cargo test -p stoat-client-apps --lib --offline` **140/140**; `cargo test -p stoat-gfx --lib --offline` **109/109** |
 | SpiderMonkey regression | `cargo xtask js --tcg --mem 1024` **26/26**, `done=true`, `exit0=true` |
 | Boot size | initramfs **2,768 KiB**, boot ELF **3,069 KiB**, payload **5,837 KiB** of 9,216 KiB; `cargo xtask bootlimit --tcg` **7/7**; the helper stays on disk |
 
@@ -1058,7 +1058,7 @@ effect completed three characters in the 150 s sample because the animated
 10,000-pixel page paints only every tens of seconds; the mechanism and live
 repaint are proven, not a 60 fps completion.
 
-## Tiger Browser asynchronous web foundation (28 November 2026)
+## Stoat Browser asynchronous web foundation (28 November 2026)
 
 `fetch`, async `XMLHttpRequest`, `document.cookie` (with `HttpOnly` hidden),
 host-backed `localStorage`/`sessionStorage`, and present-driven
@@ -1077,7 +1077,7 @@ native promises, `queueMicrotask` and rAF share one measured clock.
 | Async fixture | `/webapi.html`: exact fetch bodies (plain, relative, redirect, chunked, gzip), three stream chunks at cumulative `10,20,31`, `AbortError` and bad-certificate rejection, a valid TLS fetch, XHR status/readyState/progress/body, storage and cookies across an F5 reload, four presented rAF frames with timestamps and cancellation, and promise/microtask/timer ordering |
 | Real internet | `https://example.com/` fetch completed in **519 ms** (577 bytes); `https://kerncode.art/` is refused on its certificate and the refusal is never bypassed |
 | Deliberate-break proof | Rejections routed to `resolve` made the guest log `abort-rejected=resolved` and the gate fail; localStorage reads forced to miss made both storage-persistence checks fail. Both edits were reverted and the final run is green |
-| Host tests | `cargo test -p tiger-client-apps --lib --offline` **143/143**; `cargo test -p tiger-gfx --lib --offline` **109/109** |
+| Host tests | `cargo test -p stoat-client-apps --lib --offline` **143/143**; `cargo test -p stoat-gfx --lib --offline` **109/109** |
 | SpiderMonkey regression | `cargo xtask js --tcg --mem 1024` **26/26**, `done=true`, `exit0=true` |
 | Boot payload | initramfs **2,774 KiB**, boot ELF **3,085 KiB**, payload **5,859 KiB** of 9,216 KiB; `cargo xtask bootlimit --tcg` **7/7** |
 
@@ -1085,9 +1085,9 @@ Remaining limits at that point: no ES modules, WebSocket, IndexedDB or service
 workers, no canvas/WebGL or media, no CORS or mixed-content enforcement, and
 script requests were not yet origin-restricted. ES modules landed next (below).
 
-## Tiger Browser ES modules (28 November 2026)
+## Stoat Browser ES modules (28 November 2026)
 
-`<script type="module">` now runs real ES modules inside Tiger Browser's own
+`<script type="module">` now runs real ES modules inside Stoat Browser's own
 engine. The driver fetches the static graph over the browser's HTTP/TLS stack,
 resolves every specifier through the host against the importing module's URL,
 and hands the unchanged module bodies to SpiderMonkey's `parseModule`,
@@ -1104,7 +1104,7 @@ scripts and before `load`.
 | Failure visibility | A 404 dependency logs `module load failed: … HTTP 404`; `syntax.js` logs `module load failed: … missing variable name, got '='`; a later module (`module-after-bad=ok`) and a later classic script (`classic-after=1`) still run |
 | Dedupe and order | `GET /modules/dep.js count=1`, one `dep-evaluated` line; classic → modules → `load` → later classic |
 | Deliberate-break proof | The resolver returning the raw specifier failed all 22 module checks (`build/browser-modules-break.log`, 243 checks / 22 failed, run 81); restored exactly, final run green |
-| Host tests | `cargo test -p tiger-client-apps --lib --offline` **144/144**; `cargo test -p tiger-gfx --lib --offline` **109/109** |
+| Host tests | `cargo test -p stoat-client-apps --lib --offline` **144/144**; `cargo test -p stoat-gfx --lib --offline` **109/109** |
 | SpiderMonkey regression | `cargo xtask js --tcg --mem 1024` **26/26**, `done=true`, `exit0=true` |
 | Boot payload | initramfs **2,774 KiB**, boot ELF **3,085 KiB**, payload **5,859 KiB** of 9,216 KiB; `cargo xtask bootlimit --tcg` **7/7**; the helper stays on disk |
 
@@ -1118,8 +1118,8 @@ See [BROWSER.md](BROWSER.md) and
 
 ## Image Viewer and shared file associations (29 November 2026)
 
-`tiger-image` is a real unprivileged Ring 3 application (protocol identity 12,
-`ImageViewer`) reached through the existing `tiger_util::assoc` table. Files'
+`stoat-image` is a real unprivileged Ring 3 application (protocol identity 12,
+`ImageViewer`) reached through the existing `stoat_util::assoc` table. Files'
 Enter/double-click and the Terminal's `image <path>` command share the
 `is_image_name` decision. The viewer reads PNG/BMP bytes through the user VFS,
 fits with the source aspect ratio, supports real zoom and pixel-accurate 100%,
@@ -1135,11 +1135,11 @@ JPEG, EXIF orientation and image panning remain unimplemented.
 | Interactions | **116 checks, 0 failed** (`build/image-viewer-interactions2.log`) |
 | Browser | **316 checks, 0 failed** (`build/image-viewer-browser.log`) |
 | Boot limit | **7/7** (`build/image-viewer-bootlimit.log`); product initramfs **2754 KiB**, UX image **2788 KiB**, 2856 KiB budget unchanged |
-| Host tests | `tiger-client-apps` image_viewer **2/2**; `tiger-util` association tests **5/5** |
+| Host tests | `stoat-client-apps` image_viewer **2/2**; `stoat-util` association tests **5/5** |
 
-## TigerSheet and CSV associations (29 November 2026)
+## StoatSheet and CSV associations (29 November 2026)
 
-TigerSheet is a genuine unprivileged spreadsheet with a 200x26 grid, text,
+StoatSheet is a genuine unprivileged spreadsheet with a 200x26 grid, text,
 numbers and formulas (`SUM`, `AVERAGE`, `MIN`, `MAX`, references, arithmetic and
 parentheses), immediate dependent recalculation, rectangular selection,
 insert/delete row and column, CSV Save/Save As/Open through the native picker,
@@ -1147,7 +1147,7 @@ unsaved-close and overwrite guards, and visible `#REF!`, `#CIRC!`, `#DIV/0!`,
 `#VALUE!` and `#ERROR!` cells. It has protocol identity `SHEET = 13` and its own
 window, but runs as the Sheet mode of the existing unprivileged Notes ELF
 (`sheet:` launch argument); a separate ELF would have added 151 KiB packed and
-broken the 2856 KiB boot budget. The shared `tiger_util::assoc` table routes
+broken the 2856 KiB boot budget. The shared `stoat_util::assoc` table routes
 `.csv` to `Handler::Sheet`, so Files double-click and the launcher agree.
 
 | Item | Result |
@@ -1157,7 +1157,7 @@ broken the 2856 KiB boot budget. The shared `tiger_util::assoc` table routes
 | Browser | **316 checks, 0 failed** (`build/sheet-browser.log`) |
 | Adversarial | **PASS** (`build/sheet-adversarial.log`) |
 | Boot limit | **7 checks, 0 failed** (`build/sheet-bootlimit.log`); product initramfs **2809 KiB**, UX image **2844 KiB**, budget **2856 KiB** |
-| Host tests | `tiger-client-apps` **187/187** (7 Sheet); `tiger-util` association **5/5**; `cargo test -p tiger-util --lib` |
+| Host tests | `stoat-client-apps` **187/187** (7 Sheet); `stoat-util` association **5/5**; `cargo test -p stoat-util --lib` |
 
 Limits: CSV saves displayed results, not formula source; reopening restores the
 values and error strings but not the formulas or red error styling. No charts,
@@ -1166,13 +1166,13 @@ XLSX/ODS. The grid is fixed at 200x26.
 
 ## PDF Reader and baseline JPEG (30 November 2026)
 
-PDF Reader is the `pdf:` mode of the existing unprivileged `tiger-image` ELF,
+PDF Reader is the `pdf:` mode of the existing unprivileged `stoat-image` ELF,
 with its own protocol identity `PDF_VIEWER = 14`, window and Ring 3 process. It
 parses real PDF bytes through `crate::fs` and renders text, paths and embedded
 JPEG/Flate images into a page surface; Fit/100%/zoom each re-render, page
 navigation and scrolling are real, and malformed/encrypted/composite-font cases
 produce visible, specific messages. The same ELF now decodes baseline
-sequential JPEG, and the shared `tiger_util::assoc` table routes `.pdf` to
+sequential JPEG, and the shared `stoat_util::assoc` table routes `.pdf` to
 `Handler::PdfViewer` and `.jpg`/`.jpeg` to `Handler::ImageViewer`; the launcher
 has both entries. No kernel capability, privileged read path or second runtime
 was added.
@@ -1184,7 +1184,7 @@ was added.
 | Browser | **316 checks, 0 failed** (`build/pdf-browser.log`) |
 | Adversarial | **PASS** (`build/pdf-adversarial.log`) |
 | Boot limit | **7 checks, 0 failed** (`build/pdf-bootlimit-final.log`); product initramfs **2795 KiB**, UX **2838 KiB**, budget **2856 KiB** |
-| Host tests | `tiger-client-apps` **192/192** (3 PDF, 2 JPEG); `tiger-util` association **5/5**; `tiger-protocol` **19/19** |
+| Host tests | `stoat-client-apps` **192/192** (3 PDF, 2 JPEG); `stoat-util` association **5/5**; `stoat-protocol` **19/19** |
 
 Limits: the PDF reader is a bounded subset, not a full PDF engine. It does not
 decrypt files, execute JavaScript/forms/annotations, handle inline images,

@@ -62,7 +62,7 @@ typedef double double_t;
 
 #if defined(__TINYC__)
 /* TinyCC has no __builtin_fabs/__builtin_sqrt/__builtin_copysign. These are
- * real functions in the TigerOS C library (userland/libm), so a declaration is
+ * real functions in the StoatOS C library (userland/libm), so a declaration is
  * the correct interface for this compiler; the Clang/GCC inline wrappers below
  * exist only to constant-fold and avoid a call. */
 double fabs(double);
@@ -86,20 +86,20 @@ static inline float copysignf(float x, float y) { return __builtin_copysignf(x, 
 static inline long double copysignl(long double x, long double y) { return __builtin_copysignl(x, y); }
 #endif
 
-#define __TIGER_MATH1(name) double name(double); float name##f(float); long double name##l(long double);
-#define __TIGER_MATH2(name) double name(double, double); float name##f(float, float); long double name##l(long double, long double);
-__TIGER_MATH1(acos) __TIGER_MATH1(asin) __TIGER_MATH1(atan) __TIGER_MATH2(atan2)
-__TIGER_MATH1(cos) __TIGER_MATH1(sin) __TIGER_MATH1(tan)
-__TIGER_MATH1(acosh) __TIGER_MATH1(asinh) __TIGER_MATH1(atanh)
-__TIGER_MATH1(cosh) __TIGER_MATH1(sinh) __TIGER_MATH1(tanh)
-__TIGER_MATH1(exp) __TIGER_MATH1(exp2) __TIGER_MATH1(expm1)
-__TIGER_MATH1(log) __TIGER_MATH1(log10) __TIGER_MATH1(log1p) __TIGER_MATH1(log2) __TIGER_MATH1(logb)
-__TIGER_MATH1(cbrt) __TIGER_MATH2(hypot) __TIGER_MATH2(pow)
-__TIGER_MATH1(erf) __TIGER_MATH1(erfc) __TIGER_MATH1(lgamma) __TIGER_MATH1(tgamma)
-__TIGER_MATH1(ceil) __TIGER_MATH1(floor) __TIGER_MATH1(nearbyint) __TIGER_MATH1(rint)
-__TIGER_MATH1(round) __TIGER_MATH1(trunc)
-__TIGER_MATH2(fmod) __TIGER_MATH2(remainder) __TIGER_MATH2(fdim) __TIGER_MATH2(fmax) __TIGER_MATH2(fmin)
-__TIGER_MATH2(nextafter)
+#define __STOAT_MATH1(name) double name(double); float name##f(float); long double name##l(long double);
+#define __STOAT_MATH2(name) double name(double, double); float name##f(float, float); long double name##l(long double, long double);
+__STOAT_MATH1(acos) __STOAT_MATH1(asin) __STOAT_MATH1(atan) __STOAT_MATH2(atan2)
+__STOAT_MATH1(cos) __STOAT_MATH1(sin) __STOAT_MATH1(tan)
+__STOAT_MATH1(acosh) __STOAT_MATH1(asinh) __STOAT_MATH1(atanh)
+__STOAT_MATH1(cosh) __STOAT_MATH1(sinh) __STOAT_MATH1(tanh)
+__STOAT_MATH1(exp) __STOAT_MATH1(exp2) __STOAT_MATH1(expm1)
+__STOAT_MATH1(log) __STOAT_MATH1(log10) __STOAT_MATH1(log1p) __STOAT_MATH1(log2) __STOAT_MATH1(logb)
+__STOAT_MATH1(cbrt) __STOAT_MATH2(hypot) __STOAT_MATH2(pow)
+__STOAT_MATH1(erf) __STOAT_MATH1(erfc) __STOAT_MATH1(lgamma) __STOAT_MATH1(tgamma)
+__STOAT_MATH1(ceil) __STOAT_MATH1(floor) __STOAT_MATH1(nearbyint) __STOAT_MATH1(rint)
+__STOAT_MATH1(round) __STOAT_MATH1(trunc)
+__STOAT_MATH2(fmod) __STOAT_MATH2(remainder) __STOAT_MATH2(fdim) __STOAT_MATH2(fmax) __STOAT_MATH2(fmin)
+__STOAT_MATH2(nextafter)
 double frexp(double, int *); float frexpf(float, int *); long double frexpl(long double, int *);
 double ldexp(double, int); float ldexpf(float, int); long double ldexpl(long double, int);
 double modf(double, double *); float modff(float, float *); long double modfl(long double, long double *);

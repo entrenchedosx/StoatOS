@@ -21,8 +21,8 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use tiger_fd::{DescId, Object};
-use tiger_protocol::abi::errno::{EAGAIN, EBADF, EFAULT, EINVAL, ENOLCK};
+use stoat_fd::{DescId, Object};
+use stoat_protocol::abi::errno::{EAGAIN, EBADF, EFAULT, EINVAL, ENOLCK};
 
 use super::posix::lookup;
 use super::{Scheduler, State};
@@ -35,7 +35,7 @@ const KIND_FLOCK: i32 = 1;
 const CMD_SET: u64 = 0;
 const CMD_GET: u64 = 1;
 const MAX_LOCKS: usize = 256;
-/// `struct tiger_file_lock`: type i32, kind i32, start i64, len i64, pid i64, reserved i64.
+/// `struct stoat_file_lock`: type i32, kind i32, start i64, len i64, pid i64, reserved i64.
 const REQUEST_BYTES: usize = 40;
 
 #[derive(Clone)]

@@ -31,9 +31,9 @@ nothing here should be presented as shipped.
 
 ## Compatibility
 
-- Tiger Browser: CORS and mixed-content enforcement, dynamic `import()`, import
+- Stoat Browser: CORS and mixed-content enforcement, dynamic `import()`, import
   maps, full event defaults, proxy and media support.
-- TigerWin: more of the Win32 API, CRT startup, synchronization and process
+- StoatWin: more of the Win32 API, CRT startup, synchronization and process
   creation. There is no general Windows application support today.
 - Firefox/Gecko: the port remains blocked by the runtime and dependency surface
   documented in [FIREFOX_REQUIREMENTS.md](FIREFOX_REQUIREMENTS.md).

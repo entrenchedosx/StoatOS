@@ -1,4 +1,4 @@
-//! `cargo xtask js`: boot TigerOS with the genuine SpiderMonkey shell and run
+//! `cargo xtask js`: boot StoatOS with the genuine SpiderMonkey shell and run
 //! the JavaScript acceptance script natively. The shell is deliberately not
 //! part of the base 128 MiB image; this image is explicitly a large-payload
 //! test image and boots with 1 GiB.
@@ -82,7 +82,7 @@ pub fn run(opts: &Options) -> Result<()> {
         None,
         &extra_apps,
         &["c-js-runner".to_string()],
-        Some("tigeros-js.img"),
+        Some("stoatos-js.img"),
         &resources,
     )?;
 
@@ -133,7 +133,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let serial_ok = finished.is_ok();
     let result = serial_ok && done && exit_zero && failures == 0 && no_kernel_fault && passed > 0;
     let verdict = format!(
-        "TigerOS SpiderMonkey shell: {}\nchecks={passed} failures={failures}\nserial={}\n",
+        "StoatOS SpiderMonkey shell: {}\nchecks={passed} failures={failures}\nserial={}\n",
         if result { "GUEST-VERIFIED" } else { "FAILED" },
         serial.display()
     );

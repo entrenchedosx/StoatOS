@@ -1,7 +1,7 @@
 /*
- * TigerOS NSPR integration application.
+ * StoatOS NSPR integration application.
  *
- * This is a Mozilla portability-layer program, not a TigerOS imitation: every
+ * This is a Mozilla portability-layer program, not a StoatOS imitation: every
  * call below is NSPR 4.35's own public API. It performs one workload that joins
  * the subsystems a browser's runtime uses at start-up:
  *
@@ -17,7 +17,7 @@
  * The harness reads `nsprmoz: PASS/FAIL` lines from the serial log, so each
  * statement below is a result the guest itself produced.
  */
-// tiger-stack: 384
+// stoat-stack: 384
 #include <prcvar.h>
 #include <prerror.h>
 #include <prinit.h>
@@ -32,9 +32,9 @@
 #include <stdio.h>
 #include <string.h>
 
-#define CONFIG_PATH "/usr/share/tiger/nspr-mozilla.conf"
-#define WORKER_PATH "/home/tiger/nspr-worker.log"
-#define REPORT_PATH "/home/tiger/nspr-mozilla-report.txt"
+#define CONFIG_PATH "/usr/share/stoat/nspr-mozilla.conf"
+#define WORKER_PATH "/home/stoat/nspr-worker.log"
+#define REPORT_PATH "/home/stoat/nspr-mozilla-report.txt"
 #define GATEWAY_IP 0x0a000202u /* 10.0.2.2: QEMU's host-network alias */
 
 static int passed, failed;
@@ -68,7 +68,7 @@ static void worker(void *argument)
 {
     (void)argument;
     const char line[] = "worker: NSPR thread wrote this through PR_Write\n";
-    /* No PR_SYNC: TigerOS refuses O_SYNC at open (there is no synchronous-write
+    /* No PR_SYNC: StoatOS refuses O_SYNC at open (there is no synchronous-write
      * flag; durability is fsync/msync). NSPR's other flags map directly. */
     PRFileDesc *file = PR_Open(WORKER_PATH, PR_RDWR | PR_CREATE_FILE | PR_TRUNCATE, 0600);
     int written = 0;
@@ -276,7 +276,7 @@ int main(void)
         }
         response[length] = 0;
         response_bytes = length;
-        body_ok = length > 0 && strstr(response, "Mozilla NSPR on TigerOS") != NULL && strncmp(response, "HTTP/1.1 200", 12) == 0;
+        body_ok = length > 0 && strstr(response, "Mozilla NSPR on StoatOS") != NULL && strncmp(response, "HTTP/1.1 200", 12) == 0;
         check("tcp-exchange", body_ok, "received %d bytes: [%.32s]", length, response);
         check("tcp-close", PR_Close(socket) == PR_SUCCESS, "PR_Close failed");
     }

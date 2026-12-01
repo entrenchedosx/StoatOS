@@ -15,11 +15,11 @@ extern crate alloc;
 use alloc::format;
 use alloc::string::String;
 use core::mem::size_of;
-use tiger_rt::protocol::{
+use stoat_rt::protocol::{
     ARGB8888, CreateSpec, PRESENT_FULL_REDRAW, PresentSpec, SURFACE_INFO_BYTES, SURFACE_PRESENT_BYTES, SURFACE_STALE, SurfaceInfo,
     SurfacePresent,
 };
-use tiger_rt::{self as rt, number as n};
+use stoat_rt::{self as rt, number as n};
 
 rt::entry!(main);
 

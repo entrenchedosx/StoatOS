@@ -5,7 +5,7 @@
 #include <unistd.h>
 
 __thread int errno;
-__thread char __tiger_thread_marker; /* only its address matters: lock.h */
+__thread char __stoat_thread_marker; /* only its address matters: lock.h */
 char **environ;
 
 extern int main(int argc, char **argv, char **envp);
@@ -19,11 +19,11 @@ extern void (*__fini_array_end[])(void);
 /* Present only in programs that link the dynamic loader (dlfcn.c). The
  * auxiliary vector is the only description of the executable's own load bias:
  * a PIE is not linked at a fixed address, so the loader cannot assume one. */
-extern void __tiger_dl_init_main(const unsigned long *auxv) __attribute__((weak));
-extern void __tiger_dl_fini(void) __attribute__((weak));
+extern void __stoat_dl_init_main(const unsigned long *auxv) __attribute__((weak));
+extern void __stoat_dl_fini(void) __attribute__((weak));
 /* Defined with the stack-protector runtime in compat.c. It must run before any
  * instrumented function can return, including a constructor. */
-extern void __tiger_init_stack_guard(void);
+extern void __stoat_init_stack_guard(void);
 
 static void run_init_array(void)
 {
@@ -44,9 +44,9 @@ static void run_fini_array(void)
 }
 
 /* Called by _start with the address of argc on the initial stack. */
-_Noreturn void __tiger_start(long *sp)
+_Noreturn void __stoat_start(long *sp)
 {
-    __tiger_init_stack_guard();
+    __stoat_init_stack_guard();
     int argc = (int)sp[0];
     char **argv = (char **)(sp + 1);
     environ = argv + argc + 1;
@@ -55,11 +55,11 @@ _Noreturn void __tiger_start(long *sp)
         envp++;
     }
     unsigned long *auxv = (unsigned long *)(envp + 1);
-    if (__tiger_dl_init_main) {
+    if (__stoat_dl_init_main) {
         /* Load and bind DT_NEEDED libraries before any constructor. In a
          * PT_INTERP process the interpreter has already done it and the hook
          * only records the program headers for the unwinder. */
-        __tiger_dl_init_main(auxv);
+        __stoat_dl_init_main(auxv);
     }
     run_init_array();
     exit(main(argc, argv, environ));
@@ -97,21 +97,21 @@ void __run_atexit(void)
     }
 }
 
-_Noreturn void __tiger_exit(int status)
+_Noreturn void __stoat_exit(int status)
 {
-    tiger_syscall(TIGER_SYS_EXIT_2, status & 0xff, 0, 0, 0);
+    stoat_syscall(STOAT_SYS_EXIT_2, status & 0xff, 0, 0, 0);
     for (;;) {
     }
 }
 
 _Noreturn void _exit(int status)
 {
-    __tiger_exit(status);
+    __stoat_exit(status);
 }
 
 _Noreturn void _Exit(int status)
 {
-    __tiger_exit(status);
+    __stoat_exit(status);
 }
 
 _Noreturn void exit(int status)
@@ -121,10 +121,10 @@ _Noreturn void exit(int status)
         __cxa_finalize(NULL); /* destructors of C++ statics */
     }
     run_fini_array();
-    if (__tiger_dl_fini) {
-        __tiger_dl_fini();
+    if (__stoat_dl_fini) {
+        __stoat_dl_fini();
     }
     __stdio_flush_all();
-    __tiger_exit(status);
+    __stoat_exit(status);
 }
 

@@ -1,6 +1,6 @@
 /* Compatibility entry points used by Rust std and Mozilla: the *64 aliases,
  * AT_FDCWD directory operations, accept4, preadv, errno access and the stack
- * protector runtime. Operations that TigerOS cannot express for a non-current
+ * protector runtime. Operations that StoatOS cannot express for a non-current
  * directory descriptor fail honestly with ENOTSUP. */
 #include "internal.h"
 #include <dirent.h>
@@ -44,7 +44,7 @@ int openat64(int dirfd, const char *path, int flags, ...)
 
 /* Rust std's Linux PAL supplies the same symbols with its own struct stat
  * layout. Keep the libc versions weak so that a program which links that
- * translation gets it, while ordinary TigerOS programs still use these. */
+ * translation gets it, while ordinary StoatOS programs still use these. */
 __attribute__((weak)) int fstat64(int fd, struct stat *result)
 {
     return fstat(fd, result);
@@ -92,7 +92,7 @@ ssize_t preadv(int fd, const struct iovec *iov, int count, off_t offset)
 
 int fchmodat(int dirfd, const char *path, mode_t mode, int flags)
 {
-    (void)flags; /* TigerOS has no symbolic links, so NOFOLLOW is equivalent. */
+    (void)flags; /* StoatOS has no symbolic links, so NOFOLLOW is equivalent. */
     if (dirfd != AT_FDCWD) {
         errno = ENOTSUP;
         return -1;
@@ -245,7 +245,7 @@ __attribute__((weak)) unsigned long getauxval(unsigned long type)
 const char *gnu_get_libc_version(void)
 {
     /* A compatibility identity for software that probes glibc, not a claim
-     * that TigerOS is glibc. The stable ABI level is the oldest useful one. */
+     * that StoatOS is glibc. The stable ABI level is the oldest useful one. */
     return "2.17";
 }
 
@@ -269,7 +269,7 @@ int sched_getaffinity(pid_t pid, size_t size, unsigned long *mask)
         return -1;
     }
     memset(mask, 0, size);
-    mask[0] = 1; /* TigerOS currently runs on the boot CPU only. */
+    mask[0] = 1; /* StoatOS currently runs on the boot CPU only. */
     return 0;
 }
 
@@ -415,7 +415,7 @@ int pipe2(int fds[2], int flags)
 
 int fstatat64(int dirfd, const char *path, struct stat *result, int flags)
 {
-    (void)flags; /* TigerOS has no symbolic links. */
+    (void)flags; /* StoatOS has no symbolic links. */
     if (dirfd != AT_FDCWD) {
         errno = ENOTSUP;
         return -1;
@@ -577,7 +577,7 @@ int accept4(int fd, struct sockaddr *address, socklen_t *length, int flags)
 }
 
 /* glibc-compatible spelling used by Rust's Unix libc crate.  This is the
- * same per-thread errno object as the TigerOS-native symbol, not a new
+ * same per-thread errno object as the StoatOS-native symbol, not a new
  * error-state implementation. */
 int *errno_location(void)
 {
@@ -596,16 +596,16 @@ int __xpg_strerror_r(int number, char *buffer, size_t size)
 
 /* GCC/Clang stack protector runtime. The guard is randomized from the kernel
  * entropy source before any instrumented function can return; the fixed value
- * is only a fallback for a failed getrandom. __tiger_start calls this before
+ * is only a fallback for a failed getrandom. __stoat_start calls this before
  * dynamic linking and constructors, so even a constructor's own canary is
  * unpredictable. */
 uintptr_t __stack_chk_guard = 0x9e3779b97f4a7c15ull;
 
-__attribute__((no_stack_protector)) void __tiger_init_stack_guard(void)
+__attribute__((no_stack_protector)) void __stoat_init_stack_guard(void)
 {
     // Run once, before constructors. Re-randomizing later would invalidate the
     // canary already saved by a caller's prologue; the constructor exists only
-    // for programs that reach it without the __tiger_start call.
+    // for programs that reach it without the __stoat_start call.
     static int ready;
     if (ready) {
         return;
@@ -619,7 +619,7 @@ __attribute__((no_stack_protector)) void __tiger_init_stack_guard(void)
 
 __attribute__((constructor)) static void initialize_stack_guard(void)
 {
-    __tiger_init_stack_guard();
+    __stoat_init_stack_guard();
 }
 
 __attribute__((no_stack_protector)) void __stack_chk_fail(void)

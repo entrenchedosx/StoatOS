@@ -50,7 +50,7 @@ fn boot_outcome(image: &std::path::Path, memory_mib: u32, evidence: &std::path::
     let mut result = (false, String::from("no output within 90 s"));
     while Instant::now() < deadline {
         let text = strip_escapes(&guest.log());
-        if text.contains("kernel: TigerOS") {
+        if text.contains("kernel: StoatOS") {
             result = (true, String::from("the kernel started"));
             break;
         }
@@ -102,13 +102,13 @@ pub fn run(release: bool, tcg: bool) -> Result<()> {
     crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
 
     // Baseline size of the initramfs without padding, so the padded sizes are exact.
-    let base_image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("tigeros-bootlimit-base.img"), &[])?;
+    let base_image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("stoatos-bootlimit-base.img"), &[])?;
     let base_kib = std::fs::metadata(util::build_dir().join("initramfs.tar"))?.len() as usize / 1024;
     drop(base_image);
     let padded = |target_kib: usize| -> Result<(std::path::PathBuf, usize)> {
         // One tar member adds a 512-byte header and pads its body to 512.
         let pad = (target_kib.saturating_sub(base_kib) * 1024).saturating_sub(1024);
-        let name = format!("tigeros-bootlimit-{target_kib}.img");
+        let name = format!("stoatos-bootlimit-{target_kib}.img");
         let image = crate::build_image_with_resources(
             release,
             &[],
@@ -144,7 +144,7 @@ pub fn run(release: bool, tcg: bool) -> Result<()> {
         None,
         &[],
         &[],
-        Some("tigeros-bootlimit-damaged.img"),
+        Some("stoatos-bootlimit-damaged.img"),
         &[(String::from("/usr/share/damaged-test.bin.z"), b"this is not a zlib stream".to_vec())],
     )?;
     crate::ALLOW_DAMAGED_MEMBERS.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -166,10 +166,10 @@ pub fn run(release: bool, tcg: bool) -> Result<()> {
     );
 
     for image in [
-        "tigeros-bootlimit-damaged.img",
-        "tigeros-bootlimit-base.img",
-        &format!("tigeros-bootlimit-{OVER_KIB}.img"),
-        &format!("tigeros-bootlimit-{}.img", crate::MODULE_BUDGET_KIB),
+        "stoatos-bootlimit-damaged.img",
+        "stoatos-bootlimit-base.img",
+        &format!("stoatos-bootlimit-{OVER_KIB}.img"),
+        &format!("stoatos-bootlimit-{}.img", crate::MODULE_BUDGET_KIB),
     ] {
         let _ = std::fs::remove_file(util::build_dir().join(image));
     }

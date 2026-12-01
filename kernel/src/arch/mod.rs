@@ -1,4 +1,4 @@
-//! Architecture support. TigerOS targets x86-64 only; everything that touches
+//! Architecture support. StoatOS targets x86-64 only; everything that touches
 //! CPU instructions, descriptor tables or legacy PC hardware lives here so the
 //! rest of the kernel stays architecture-neutral.
 

@@ -33,7 +33,7 @@ pub const MMIO_SIZE: u64 = 1024 * 1024 * 1024;
 /// Scratch window used only by self-tests that exercise the mapper.
 pub const SCRATCH_BASE: u64 = 0xffff_d000_0000_0000;
 
-pub use tiger_util::align::{align_down, align_up};
+pub use stoat_util::align::{align_down, align_up};
 
 /// Verifies the fixed kernel windows cannot collide with the bootloader's
 /// direct map, whose base we do not control.

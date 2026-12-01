@@ -15,16 +15,16 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use tiger_gfx::canvas::Canvas;
-use tiger_gfx::color::Color;
-use tiger_gfx::font::Align;
-use tiger_gfx::geom::{Point, Rect, Size};
-use tiger_gfx::liquid::Hotspot;
-use tiger_gfx::spring::{ONE, Spring, SpringCfg, fx};
-use tiger_gfx::trig::cos_q10;
+use stoat_gfx::canvas::Canvas;
+use stoat_gfx::color::Color;
+use stoat_gfx::font::Align;
+use stoat_gfx::geom::{Point, Rect, Size};
+use stoat_gfx::liquid::Hotspot;
+use stoat_gfx::spring::{ONE, Spring, SpringCfg, fx};
+use stoat_gfx::trig::cos_q10;
 
-use tiger_util::datetime::{DateTime, MONTH_NAMES};
-use tiger_util::dockpins::PinRecord;
+use stoat_util::datetime::{DateTime, MONTH_NAMES};
+use stoat_util::dockpins::PinRecord;
 
 use crate::apps::AppKind;
 use crate::ui::glass::{self, Material, Touch};
@@ -140,7 +140,7 @@ pub struct PinEntry {
     /// The built-in application this opens, if it is one.
     pub kind: Option<crate::apps::AppKind>,
     /// The package's icon, if it has a valid one (otherwise a generic icon).
-    pub icon: Option<Rc<tiger_pkg::icon::Icon>>,
+    pub icon: Option<Rc<stoat_pkg::icon::Icon>>,
 }
 
 /// An icon of the dock, in order from the left: the launcher, the pins, then
@@ -482,7 +482,7 @@ impl Taskbar {
         c.fill_rounded_rect(
             gloss,
             DOCK_RADIUS - 8,
-            tiger_gfx::canvas::Paint::Vertical(Color::WHITE.with_alpha(16), Color::WHITE.with_alpha(0)),
+            stoat_gfx::canvas::Paint::Vertical(Color::WHITE.with_alpha(16), Color::WHITE.with_alpha(0)),
         );
         if let Some(x) = separator {
             c.fill_rect(Rect::new(x, dock.y + 12, 1, dock.h - 24), Color::WHITE.with_alpha(46));
@@ -514,7 +514,7 @@ impl Taskbar {
         let icon = Rect::new(cell.x + (cell.w - size) / 2, cell.bottom() - size - 6 * scale / ONE, size, size);
         // Running indicator under the icon.
         let dot = |c: &mut Canvas, bright: bool, active: bool| {
-            let color = if active { theme.accent.lighten(40) } else { Color::WHITE.with_alpha(if bright { 210 } else { 120 }) };
+            let color = if active { theme.accent } else { palette::text().with_alpha(if bright { 210 } else { 120 }) };
             c.fill_circle(cell.x + cell.w / 2, rest.bottom() - 3, if active { 3 } else { 2 }, color);
         };
         match slot {
@@ -567,16 +567,6 @@ impl Taskbar {
                     icons::draw_app_icon(c, w.kind.icon(), icon, theme);
                 }
                 dot(c, !w.is_minimized(), active);
-                if rest.w > 70 {
-                    let text_color = if w.is_minimized() {
-                        palette::TEXT_FAINT
-                    } else if active {
-                        palette::TEXT
-                    } else {
-                        palette::TEXT_DIM
-                    };
-                    c.draw_text_in(Fonts::BODY, Rect::new(cell.x + 34, cell.y, cell.w - 40, cell.h), Align::Left, &w.title, text_color);
-                }
             }
         }
     }
@@ -607,13 +597,13 @@ impl Taskbar {
             c.fill_rounded_rect(self.volume_button().inset_xy(2, 3), 8, Color::WHITE.with_alpha(22));
         }
         icons::draw_logo(&mut c, Rect::new(12, 6, 18, 18), theme);
-        c.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(40, 0, 110, PANEL_HEIGHT), Align::Left, "TigerOS", palette::TEXT);
+        c.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(40, 0, 110, PANEL_HEIGHT), Align::Left, "StoatOS", palette::text());
         // The context: the application in front, or the desktop itself.
         let context = state
             .focused
             .and_then(|id| state.windows.iter().find(|w| w.id == id && !w.is_minimized()))
             .map_or("Desktop", |w| if w.kind == AppKind::External { w.title.as_str() } else { w.kind.name() });
-        c.draw_text_in(Fonts::SMALL, Rect::new(142, 0, 240, PANEL_HEIGHT), Align::Left, context, palette::TEXT_DIM);
+        c.draw_text_in(Fonts::SMALL, Rect::new(142, 0, 240, PANEL_HEIGHT), Align::Left, context, palette::text_dim());
         let text = match state.wall_clock {
             Some(now) => {
                 let (time, date) = format_clock(&now, state.clock_24h);
@@ -621,7 +611,7 @@ impl Taskbar {
             }
             None => format!("Uptime {}", format_uptime(state.uptime_secs)),
         };
-        c.draw_text_in(Fonts::SMALL, Rect::new(self.bar.w - 285, 0, 265, PANEL_HEIGHT), Align::Right, &text, palette::TEXT);
+        c.draw_text_in(Fonts::SMALL, Rect::new(self.bar.w - 285, 0, 265, PANEL_HEIGHT), Align::Right, &text, palette::text());
         // Output level: three bars that fill with the gain, and the value. Only
         // drawn when the machine has a sound device.
         if state.audio {
@@ -630,11 +620,11 @@ impl Taskbar {
             for (index, height) in [4, 8, 12].into_iter().enumerate() {
                 let threshold = (index as u32 + 1) * 100 / 3;
                 let bar = Rect::new(button.x + 5 + index as i32 * 4, button.y + 22 - height, 3, height);
-                let color = if level >= threshold { palette::TEXT } else { Color::WHITE.with_alpha(46) };
+                let color = if level >= threshold { palette::text() } else { Color::WHITE.with_alpha(46) };
                 c.fill_rounded_rect(bar, 1, color);
             }
             let label = if state.muted { String::from("mute") } else { format!("{}%", state.volume) };
-            let color = if state.muted { palette::TEXT_DIM } else { palette::TEXT };
+            let color = if state.muted { palette::text_dim() } else { palette::text() };
             c.draw_text_in(Fonts::SMALL, Rect::new(button.x + 20, 0, button.w - 20, PANEL_HEIGHT), Align::Left, &label, color);
         }
     }

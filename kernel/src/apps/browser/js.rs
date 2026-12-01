@@ -17,16 +17,16 @@ use super::url::Url;
 
 /// Installed by the user (or by a test image's data disk); never part of the
 /// 128 MiB boot module. Keep this path in docs/BROWSER.md in sync.
-pub const HELPER_PATH: &str = "/home/tiger/.tiger-browser/js";
+pub const HELPER_PATH: &str = "/home/stoat/.stoat-browser/js";
 /// The kernel-enforced root for a document's JavaScript content process. It
 /// is the helper's own directory, so the helper can read the driver below it
 /// and nothing else: the profile, the user's home and the system tree are all
 /// outside the root. The helper binary is verified before launch and is read
 /// by the kernel as the executable image, not through the sandbox.
-pub const CONTENT_ROOT: &str = "/home/tiger/.tiger-browser";
+pub const CONTENT_ROOT: &str = "/home/stoat/.stoat-browser";
 /// Temporary driver written for each document. It contains page source only,
 /// never a cached result, and is overwritten before every launch.
-pub const DRIVER_PATH: &str = "/home/tiger/.tiger-browser/run.js";
+pub const DRIVER_PATH: &str = "/home/stoat/.stoat-browser/run.js";
 /// SHA-256 of the stripped static shell used for the integration pass. A
 /// mismatch is refused rather than executing an unexpected binary.
 pub const HELPER_SHA256: [u8; 32] = [
@@ -144,7 +144,7 @@ fn js_string(value: &str, out: &mut String) {
 /// shim only exposes the documented DOM subset and the protocol emitter.
 pub fn driver(doc: &Document, scripts: &[Script], base: &str) -> Result<String, String> {
     let mut out = String::new();
-    out.push_str("/* TigerOS document driver: generated, not a cached page result. */\n");
+    out.push_str("/* StoatOS document driver: generated, not a cached page result. */\n");
     out.push_str("(function(){\n");
     out.push_str("var __body = ");
     out.push_str(&doc.find_tag("body").unwrap_or(0).to_string());
@@ -2115,12 +2115,12 @@ impl Session {
             crate::log::info!("browser", "js helper read start path={HELPER_PATH}");
             let started = crate::time::uptime_ms();
             let info =
-                tiger_rt::stat(HELPER_PATH).map_err(|error| format!("SpiderMonkey helper is not installed at {HELPER_PATH}: {error:?}"))?;
+                stoat_rt::stat(HELPER_PATH).map_err(|error| format!("SpiderMonkey helper is not installed at {HELPER_PATH}: {error:?}"))?;
             crate::log::info!("browser", "js helper stat size={} allocating", info.size);
             let mut bytes = alloc::vec![0u8; info.size as usize];
             crate::log::info!("browser", "js helper buffer allocated in {} ms; reading", crate::time::uptime_ms().saturating_sub(started));
             let read =
-                tiger_rt::read_file(HELPER_PATH, &mut bytes).map_err(|error| format!("SpiderMonkey helper read failed: {error:?}"))?;
+                stoat_rt::read_file(HELPER_PATH, &mut bytes).map_err(|error| format!("SpiderMonkey helper read failed: {error:?}"))?;
             if read > bytes.len() {
                 return Err(String::from("SpiderMonkey helper read overflow"));
             }
@@ -2141,7 +2141,7 @@ impl Session {
                 .map_err(|error| format!("cannot write the JavaScript driver: {error}"))?;
             crate::log::info!("browser", "js driver written {} bytes; spawning helper", source.len());
             crate::log::info!("browser", "js sandbox root={} (no network, clipboard, window or spawn authority)", CONTENT_ROOT);
-            let stage = tiger_util::exec::Stage {
+            let stage = stoat_util::exec::Stage {
                 path: String::from(HELPER_PATH),
                 args: alloc::vec![String::from(HELPER_PATH), String::from(DRIVER_PATH)],
             };

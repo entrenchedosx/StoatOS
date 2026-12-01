@@ -1,8 +1,8 @@
-//! Tiger Browser: a native web browser written for TigerOS.
+//! StoatBrowser: a native web browser written for StoatOS.
 //!
 //! It fetches pages over the system's TCP stack (HTTP/1.1), parses HTML and CSS,
-//! lays pages out with its own engine and paints them into a TigerGlass window.
-//! The engine is Tiger's own, not Gecko or any other: see `docs/BROWSER.md` for
+//! lays pages out with its own engine and paints them into a StoatGlass window.
+//! The engine is Stoat's own, not Gecko or any other: see `docs/BROWSER.md` for
 //! what it does and does not support (a bounded genuine JavaScript DOM shim;
 //! PNG images only).
 
@@ -26,12 +26,12 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use tiger_gfx::canvas::{Canvas, Surface};
-use tiger_gfx::color::Color;
-use tiger_gfx::font::Align;
-use tiger_gfx::geom::{Point, Rect, Size};
-use tiger_gfx::shape::Gradient as GfxGradient;
-use tiger_input::{Button, Key, PointerEvent, PointerKind};
+use stoat_gfx::canvas::{Canvas, Surface};
+use stoat_gfx::color::Color;
+use stoat_gfx::font::Align;
+use stoat_gfx::geom::{Point, Rect, Size};
+use stoat_gfx::shape::Gradient as GfxGradient;
+use stoat_input::{Button, Key, PointerEvent, PointerKind};
 
 use self::html::Document;
 use self::http::{Cookies, Framing, Response, ResponseHead};
@@ -51,7 +51,7 @@ const STATUS_BAR: i32 = 22;
 const SCROLLBAR: i32 = 12;
 const MAX_TABS: usize = 12;
 const MAX_REDIRECTS: u8 = 8;
-const PROFILE_PATH: &str = "/home/.tiger-browser";
+const PROFILE_PATH: &str = "/home/.stoat-browser";
 const LOAD_TIMEOUT_MS: u64 = 30_000;
 const CONNECT_TIMEOUT_MS: u64 = 12_000;
 /// Stylesheets fetched at once. Six matches the per-origin connection budget
@@ -867,6 +867,8 @@ pub struct Browser {
     visited: Vec<(String, String)>,
     cookies: Cookies,
     notice: Option<(String, String)>,
+    #[cfg(not(feature = "legacy-desktop"))]
+    package_download: Option<(Url, String, Vec<u8>)>,
     pointer: Point,
     chrome_hover: Option<usize>,
     /// TLS configuration, built on the first https load.
@@ -925,7 +927,7 @@ fn home_page(bookmarks: &[(String, String)], visited: &[(String, String)]) -> St
         recent.push_str("<li class=u>Nothing visited yet.</li>");
     }
     format!(
-        "<html><head><title>Tiger Browser</title><style>body{{background:#f6f6f8;color:#222;font-family:sans-serif}} .wrap{{max-width:640px;margin:40px auto;padding:0 16px}} h1{{font-size:34px;margin-bottom:4px}} .u{{color:#777;font-size:12px}} .cols{{display:flex;gap:24px}} .cols div{{flex:1;background:#fff;border:1px solid #d8d8de;padding:12px}} h2{{font-size:16px;margin-top:0}} ul{{padding-left:18px}}</style></head><body><div class=wrap><h1>Tiger Browser</h1><p class=u>Type an address in the bar above. Pages load over HTTP; HTTPS is not available yet.</p><div class=cols><div><h2>Bookmarks</h2><ul>{marks}</ul></div><div><h2>Recently visited</h2><ul>{recent}</ul></div></div><p class=u>Shortcuts: Ctrl+T new tab, Ctrl+W close tab, Ctrl+L address bar, Ctrl+D bookmark, Alt+Left/Right back and forward, F5 reload.</p></div></body></html>"
+        "<html><head><title>StoatBrowser</title><style>body{{background:#f6f6f8;color:#222;font-family:sans-serif}} .wrap{{max-width:640px;margin:40px auto;padding:0 16px}} h1{{font-size:34px;margin-bottom:4px}} .u{{color:#777;font-size:12px}} .cols{{display:flex;gap:24px}} .cols div{{flex:1;background:#fff;border:1px solid #d8d8de;padding:12px}} h2{{font-size:16px;margin-top:0}} ul{{padding-left:18px}}</style></head><body><div class=wrap><h1>StoatBrowser</h1><p class=u>Type an address in the bar above. Enter an HTTP or HTTPS address.</p><div class=cols><div><h2>Bookmarks</h2><ul>{marks}</ul></div><div><h2>Recently visited</h2><ul>{recent}</ul></div></div><p class=u>Shortcuts: Ctrl+T new tab, Ctrl+W close tab, Ctrl+L address bar, Ctrl+D bookmark, Alt+Left/Right back and forward, F5 reload.</p></div></body></html>"
     )
 }
 
@@ -1002,6 +1004,8 @@ impl Browser {
             visited: Vec::new(),
             cookies: Cookies::default(),
             notice: None,
+            #[cfg(not(feature = "legacy-desktop"))]
+            package_download: None,
             pointer: Point::new(0, 0),
             chrome_hover: None,
             tls: None,
@@ -1200,6 +1204,11 @@ impl Browser {
 
     /// Displays a decoded response body as the current page.
     fn display_body(&mut self, url: Url, kind: &str, body: &[u8], push_history: bool) {
+        #[cfg(not(feature = "legacy-desktop"))]
+        if url.scheme == "https" && url.path_only().rsplit('/').next().is_some_and(stoat_util::assoc::is_package_name) {
+            self.offer_package(url, body, push_history);
+            return;
+        }
         let text = String::from_utf8_lossy(body).into_owned();
         let html = if kind.contains("html") || kind.contains("xml") && text.contains("<html") {
             text
@@ -1213,6 +1222,53 @@ impl Browser {
             )
         };
         self.show_html(url, &html, push_history);
+    }
+
+    #[cfg(not(feature = "legacy-desktop"))]
+    fn offer_package(&mut self, url: Url, bytes: &[u8], push_history: bool) {
+        self.package_download = None;
+        let filename = url.path_only().rsplit('/').next().unwrap_or("");
+        let safe_name = !filename.starts_with('.')
+            && filename.len() <= 128
+            && filename.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'));
+        let html = if safe_name && stoat_pkg::has_magic(bytes) {
+            self.package_download = Some((url.clone(), String::from(filename), bytes.to_vec()));
+            message_page("Application package", filename, "Press Ctrl+S to save to Downloads. Apps checks the publisher before installing.")
+        } else {
+            message_page("Package unavailable", "The server returned an invalid file or filename.", "Check the package link and try again.")
+        };
+        self.show_html(url, &html, push_history);
+    }
+
+    #[cfg(not(feature = "legacy-desktop"))]
+    fn save_package(&mut self) -> bool {
+        use stoat_rt::posix::{close, open, open_file, write};
+
+        let Some((url, name, body)) = self.package_download.as_ref() else { return false };
+        if self.tabs[self.active].url.as_ref() != Some(url) {
+            return false;
+        }
+        let directory = "/home/stoat/Downloads";
+        let target = format!("{directory}/{name}");
+        let saved = crate::fs::with(|fs| stoat_vfs::fs::create_dir_all(fs, directory)).is_ok_and(|()| {
+            let Ok(fd) = open_file(&target, open::O_WRONLY | open::O_CREAT | open::O_EXCL) else { return false };
+            let complete = body.chunks(16 * 1024).all(|chunk| write(fd, chunk) == Ok(chunk.len()));
+            let closed = close(fd).is_ok();
+            if !complete || !closed {
+                let _ = stoat_rt::remove(&target);
+                return false;
+            }
+            true
+        });
+        self.tab().status = if saved {
+            format!("Saved {target}")
+        } else {
+            format!("Could not save {target}. Check space and whether the file already exists.")
+        };
+        if saved {
+            self.package_download = None;
+        }
+        true
     }
 
     /// Displays `html` as the current page of the active tab.
@@ -3126,7 +3182,7 @@ impl Browser {
                     message_page(
                         "Secure connection failed",
                         &format!("{}: {error}.", fetch.url.to_text()),
-                        "Tiger Browser will not load a page whose identity it cannot verify, and there is no way to bypass this check.",
+                        "StoatBrowser will not load a page whose identity it cannot verify, and there is no way to bypass this check.",
                     )
                 } else {
                     message_page(
@@ -3673,7 +3729,7 @@ impl Browser {
         }
     }
 
-    fn key_event(&mut self, key: &tiger_input::KeyEvent, ctx: &mut AppCtx) {
+    fn key_event(&mut self, key: &stoat_input::KeyEvent, ctx: &mut AppCtx) {
         if !key.pressed {
             if !self.address_focus && !key.key.is_modifier() {
                 let target = self.tab().focus.or_else(|| self.tab().doc.as_ref().and_then(|doc| doc.find_tag("body")));
@@ -3719,6 +3775,11 @@ impl Browser {
                 }
                 Key::D => {
                     self.toggle_bookmark();
+                    ctx.invalidate();
+                    return;
+                }
+                #[cfg(not(feature = "legacy-desktop"))]
+                Key::S if self.save_package() => {
                     ctx.invalidate();
                     return;
                 }
@@ -3836,7 +3897,7 @@ impl Browser {
         }
     }
 
-    fn edit_address(&mut self, key: &tiger_input::KeyEvent) {
+    fn edit_address(&mut self, key: &stoat_input::KeyEvent) {
         if self.address_selected {
             // Selected text is replaced by typing and merely deselected by movement.
             let typed =
@@ -3895,7 +3956,7 @@ impl Browser {
     }
 
     /// Edits the focused form field. Returns whether the key was used.
-    fn edit_field(&mut self, node: usize, key: &tiger_input::KeyEvent) -> bool {
+    fn edit_field(&mut self, node: usize, key: &stoat_input::KeyEvent) -> bool {
         let tab = self.tab();
         let tag = tab.doc.as_ref().and_then(|d| d.tag(node)).unwrap_or("");
         let multiline = tag == "textarea";
@@ -3944,20 +4005,20 @@ impl Browser {
         paint_items(&mut view, &tab.layout.items, tab, theme, 0, oy, page.y);
         // Scrollbar.
         let track = Rect::new(self.size.w - SCROLLBAR, page.y, SCROLLBAR, page.h);
-        canvas.fill_rect(track, palette::SURFACE_SUNKEN);
+        canvas.fill_rect(track, palette::surface_sunken());
         let total = (tab.layout.height + 16).max(page.h);
         if total > page.h {
             let thumb_h = (page.h * page.h / total).max(24);
             let thumb_y = page.y + (page.h - thumb_h) * tab.scroll / (total - page.h).max(1);
-            canvas.fill_rounded_rect(Rect::new(track.x + 2, thumb_y, SCROLLBAR - 4, thumb_h), 3, palette::BORDER_STRONG);
+            canvas.fill_rounded_rect(Rect::new(track.x + 2, thumb_y, SCROLLBAR - 4, thumb_h), 3, palette::border_strong());
         }
     }
 
     fn paint_chrome(&mut self, canvas: &mut Canvas, theme: &Theme) {
         let size = canvas.size();
-        canvas.fill_rect(Rect::new(0, 0, size.w, TAB_BAR), palette::SURFACE_SUNKEN);
-        canvas.fill_rect(Rect::new(0, TAB_BAR, size.w, NAV_BAR), palette::SURFACE_RAISED);
-        canvas.hline(0, CHROME - 1, size.w, palette::BORDER);
+        canvas.fill_rect(Rect::new(0, 0, size.w, TAB_BAR), palette::surface_sunken());
+        canvas.fill_rect(Rect::new(0, TAB_BAR, size.w, NAV_BAR), palette::surface_raised());
+        canvas.hline(0, CHROME - 1, size.w, palette::border());
         for index in 0..self.tabs.len() {
             let rect = self.tab_rect(index);
             let active = index == self.active;
@@ -3966,11 +4027,11 @@ impl Browser {
                 rect,
                 6,
                 if active {
-                    palette::SURFACE_RAISED
+                    palette::surface_raised()
                 } else if hover {
-                    palette::SURFACE_HOVER
+                    palette::surface_hover()
                 } else {
-                    palette::SURFACE_SUNKEN
+                    palette::surface_sunken()
                 },
             );
             if active {
@@ -3983,17 +4044,17 @@ impl Browser {
                 Rect::new(rect.x + 10, rect.y, rect.w - 36, rect.h),
                 Align::Left,
                 &title,
-                if active { palette::TEXT } else { palette::TEXT_DIM },
+                if active { palette::text() } else { palette::text_dim() },
             );
             let x = Rect::new(rect.right() - 20, rect.y + 6, 14, 14);
-            canvas.line(Point::new(x.x + 3, x.y + 3), Point::new(x.right() - 3, x.bottom() - 3), palette::TEXT_DIM);
-            canvas.line(Point::new(x.right() - 3, x.y + 3), Point::new(x.x + 3, x.bottom() - 3), palette::TEXT_DIM);
+            canvas.line(Point::new(x.x + 3, x.y + 3), Point::new(x.right() - 3, x.bottom() - 3), palette::text_dim());
+            canvas.line(Point::new(x.right() - 3, x.y + 3), Point::new(x.x + 3, x.bottom() - 3), palette::text_dim());
         }
         let plus = self.plus_rect();
         let hover = self.chrome_hover == Some(200);
-        canvas.fill_rounded_rect(plus, 6, if hover { palette::SURFACE_HOVER } else { palette::SURFACE_SUNKEN });
-        canvas.hline(plus.x + 7, plus.y + 12, 10, palette::TEXT);
-        canvas.vline(plus.x + 12, plus.y + 7, 10, palette::TEXT);
+        canvas.fill_rounded_rect(plus, 6, if hover { palette::surface_hover() } else { palette::surface_sunken() });
+        canvas.hline(plus.x + 7, plus.y + 12, 10, palette::text());
+        canvas.vline(plus.x + 12, plus.y + 7, 10, palette::text());
 
         let tab = &self.tabs[self.active.min(self.tabs.len() - 1)];
         let nav = self.nav_rects();
@@ -4009,8 +4070,8 @@ impl Browser {
             widgets::icon_button(canvas, *rect, Glyph::Refresh, widgets::Interaction::new(hover, false), theme);
             // Overpaint the button face for the arrows (the chevrons are drawn by hand).
             if i < 2 {
-                canvas.fill_rounded_rect(rect.inset(1), 6, if hover { palette::SURFACE_HOVER } else { palette::SURFACE_RAISED });
-                let color = if enabled { palette::TEXT } else { palette::TEXT_FAINT };
+                canvas.fill_rounded_rect(rect.inset(1), 6, if hover { palette::surface_hover() } else { palette::surface_raised() });
+                let color = if enabled { palette::text() } else { palette::text_faint() };
                 let (cx, cy) = (rect.x + rect.w / 2, rect.y + rect.h / 2);
                 let d = if i == 0 { -1 } else { 1 };
                 canvas.line(Point::new(cx - 3 * d, cy - 6), Point::new(cx + 3 * d, cy), color);
@@ -4036,16 +4097,16 @@ impl Browser {
         if tab.secure {
             // A padlock at the right end of the address bar: body, then shackle.
             let lock = Rect::new(address.right() - 24, address.y + 8, 12, 9);
-            canvas.fill_rounded_rect(lock, 2, palette::SUCCESS);
-            canvas.line(Point::new(lock.x + 2, lock.y), Point::new(lock.x + 2, lock.y - 4), palette::SUCCESS);
-            canvas.line(Point::new(lock.right() - 3, lock.y), Point::new(lock.right() - 3, lock.y - 4), palette::SUCCESS);
-            canvas.hline(lock.x + 2, lock.y - 5, lock.w - 4, palette::SUCCESS);
+            canvas.fill_rounded_rect(lock, 2, palette::success());
+            canvas.line(Point::new(lock.x + 2, lock.y), Point::new(lock.x + 2, lock.y - 4), palette::success());
+            canvas.line(Point::new(lock.right() - 3, lock.y), Point::new(lock.right() - 3, lock.y - 4), palette::success());
+            canvas.hline(lock.x + 2, lock.y - 5, lock.w - 4, palette::success());
         }
         let star = self.star_rect();
         let marked = tab.url.as_ref().is_some_and(|u| self.bookmarks.iter().any(|(b, _)| *b == u.without_fragment()));
         let hover = self.chrome_hover == Some(4);
-        canvas.fill_rounded_rect(star, 6, if hover { palette::SURFACE_HOVER } else { palette::SURFACE_RAISED });
-        let color = if marked { theme.accent } else { palette::TEXT_DIM };
+        canvas.fill_rounded_rect(star, 6, if hover { palette::surface_hover() } else { palette::surface_raised() });
+        let color = if marked { theme.accent } else { palette::text_dim() };
         let (cx, cy) = (star.x + 14, star.y + 14);
         for (a, b) in [
             ((0, -9), (3, -3)),
@@ -4069,8 +4130,8 @@ impl Browser {
     fn paint_status(&mut self, canvas: &mut Canvas) {
         let size = canvas.size();
         let bar = Rect::new(0, size.h - STATUS_BAR, size.w, STATUS_BAR);
-        canvas.fill_rect(bar, palette::SURFACE_RAISED);
-        canvas.hline(0, bar.y, size.w, palette::BORDER);
+        canvas.fill_rect(bar, palette::surface_raised());
+        canvas.hline(0, bar.y, size.w, palette::border());
         let tab = &self.tabs[self.active.min(self.tabs.len() - 1)];
         let text = if let Some(link) = &self.hover {
             tab.url.as_ref().and_then(|u| u.join(link)).map_or_else(|| link.clone(), |u| u.to_text())
@@ -4083,7 +4144,7 @@ impl Browser {
         } else {
             String::from("Done")
         };
-        canvas.draw_text_in(Fonts::CAPTION, bar.inset_xy(10, 0), Align::Left, &text, palette::TEXT_DIM);
+        canvas.draw_text_in(Fonts::CAPTION, bar.inset_xy(10, 0), Align::Left, &text, palette::text_dim());
     }
 }
 
@@ -4277,7 +4338,7 @@ impl App for Browser {
                 tab.scroll = tab.scroll.clamp(0, tab.max_scroll(page_h));
             }
         }
-        canvas.clear(palette::SURFACE);
+        canvas.clear(palette::surface());
         self.paint_page(canvas, ctx.theme);
         self.paint_chrome(canvas, ctx.theme);
         self.paint_status(canvas);
@@ -4315,7 +4376,7 @@ fn set_inline_style(doc: &mut Document, node: usize, name: &str, value: &str) {
 
 /// DOM `KeyboardEvent.key` for a guest key event. Printable characters keep
 /// the layout's character; navigation and control keys use their standard names.
-fn key_name(key: &tiger_input::KeyEvent) -> String {
+fn key_name(key: &stoat_input::KeyEvent) -> String {
     if let Some(character) = key.character {
         return character.to_string();
     }
@@ -4472,7 +4533,7 @@ fn paint_items(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &Theme, ox
 }
 
 /// Host-side hostile-input tests. This module is compiled by the userspace
-/// `tiger-client-apps` test target (which includes this file with `#[path]`),
+/// `stoat-client-apps` test target (which includes this file with `#[path]`),
 /// so it runs under `cargo xtask test` even though the kernel binary itself has
 /// `test = false`.
 #[cfg(test)]
@@ -4482,8 +4543,8 @@ mod hostile_input_tests {
     use alloc::format;
     use alloc::string::String;
     use alloc::vec::Vec;
-    use tiger_gfx::canvas::Surface;
-    use tiger_gfx::color::Color;
+    use stoat_gfx::canvas::Surface;
+    use stoat_gfx::color::Color;
 
     struct Rng(u64);
 

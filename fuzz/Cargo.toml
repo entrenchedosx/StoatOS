@@ -1,5 +1,5 @@
 [package]
-name = "tiger-fuzz"
+name = "stoat-fuzz"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -12,10 +12,10 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-tiger-client-apps = { path = "../crates/tiger-client-apps" }
-tiger-elf = { path = "../crates/tiger-elf" }
-tiger-pkg = { path = "../crates/tiger-pkg" }
-tiger-vfs = { path = "../crates/tiger-vfs" }
+stoat-client-apps = { path = "../crates/stoat-client-apps" }
+stoat-elf = { path = "../crates/stoat-elf" }
+stoat-pkg = { path = "../crates/stoat-pkg" }
+stoat-vfs = { path = "../crates/stoat-vfs" }
 
 [[bin]]
 name = "browser_html"

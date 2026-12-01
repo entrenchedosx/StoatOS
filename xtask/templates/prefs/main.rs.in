@@ -1,4 +1,4 @@
-//! {{title}}: keeps its settings in `/home/tiger/AppData/{{id}}/settings.conf`,
+//! {{title}}: keeps its settings in `/home/stoat/AppData/{{id}}/settings.conf`,
 //! the persistent data directory every installed app may use. Settings are
 //! restored at start-up and saved after every change. Uses only the public SDK.
 #![no_std]
@@ -10,22 +10,22 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 
-use tiger_gfx::color::Color;
-use tiger_gfx::font::Align;
-use tiger_gfx::geom::{Point, Rect};
-use tiger_rt as rt;
-use tiger_ui::controls::TextField;
-use tiger_ui::input::{Button, Key, PointerKind};
-use tiger_ui::ui::theme::{Fonts, Theme, palette};
-use tiger_ui::ui::widgets::{self, ButtonKind, Interaction};
-use tiger_ui::{UiEvent, Window};
+use stoat_gfx::color::Color;
+use stoat_gfx::font::Align;
+use stoat_gfx::geom::{Point, Rect};
+use stoat_rt as rt;
+use stoat_ui::controls::TextField;
+use stoat_ui::input::{Button, Key, PointerKind};
+use stoat_ui::ui::theme::{Fonts, Theme, palette};
+use stoat_ui::ui::widgets::{self, ButtonKind, Interaction};
+use stoat_ui::{UiEvent, Window};
 use {{crate}}_logic::Prefs;
 
 rt::entry!(main);
 
-const DATA_DIR: &str = "/home/tiger/AppData/{{id}}";
-const FILE: &str = "/home/tiger/AppData/{{id}}/settings.conf";
-const TEMP: &str = "/home/tiger/AppData/{{id}}/settings.conf.tmp";
+const DATA_DIR: &str = "/home/stoat/AppData/{{id}}";
+const FILE: &str = "/home/stoat/AppData/{{id}}/settings.conf";
+const TEMP: &str = "/home/stoat/AppData/{{id}}/settings.conf.tmp";
 
 const ACCENT_BUTTON: Rect = Rect { x: 24, y: 110, w: 190, h: 36 };
 const NOTE_FIELD: Rect = Rect { x: 24, y: 190, w: 400, h: 32 };
@@ -50,7 +50,7 @@ fn load() -> Prefs {
 /// part-way never leaves half a settings file.
 fn save(prefs: &Prefs) -> Result<(), String> {
     // The directory may already exist; only a later failure matters.
-    let _ = rt::mkdir("/home/tiger/AppData");
+    let _ = rt::mkdir("/home/stoat/AppData");
     let _ = rt::mkdir(DATA_DIR);
     rt::write_file(TEMP, prefs.serialize().as_bytes()).map_err(|e| format!("write failed: error {}", e.0))?;
     rt::rename(TEMP, FILE).map_err(|e| format!("rename failed: error {}", e.0))
@@ -86,7 +86,7 @@ fn paint(window: &mut Window, prefs: &Prefs, note: &TextField, status: &str) {
 
 fn main() -> ! {
     if rt::version() != Ok(rt::ABI_VERSION) {
-        rt::print("{{name}}: unsupported TigerOS interface version\n");
+        rt::print("{{name}}: unsupported StoatOS interface version\n");
         rt::exit(1);
     }
     let mut prefs = load();

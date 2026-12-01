@@ -2,7 +2,7 @@
 //!
 //! Boot order matters and is encoded in [`init`]:
 //!   1. [`frames`] turns the bootloader memory map into a frame allocator.
-//!   2. [`paging`] builds TigerOS's own page tables (W^X kernel image, direct
+//!   2. [`paging`] builds StoatOS's own page tables (W^X kernel image, direct
 //!      map of RAM, write-combined framebuffer, guard pages) and switches to them.
 //!   3. [`heap`] maps the kernel heap and enables `alloc`.
 

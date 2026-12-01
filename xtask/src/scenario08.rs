@@ -200,7 +200,7 @@ fn notes_editing(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
     focus(d, notes)?;
     // Name the file, then type into the editor.
     d.qmp.send_key(&["ctrl", "l"], 40)?;
-    d.qmp.type_text("/home/tiger/wrap.txt")?;
+    d.qmp.type_text("/home/stoat/wrap.txt")?;
     d.qmp.send_key(&["esc"], 40)?;
     let sentence = "the quick brown fox jumps over the lazy dog ";
     let text = sentence.repeat(3);
@@ -230,7 +230,7 @@ fn notes_editing(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
     d.expect(
         "the saved file has the replaced text, with no wrap line breaks inserted",
         mark,
-        &format!("notes: saved /home/tiger/wrap.txt ({} bytes) hash={:#x}", expected.len(), note_fingerprint(expected.as_bytes())),
+        &format!("notes: saved /home/stoat/wrap.txt ({} bytes) hash={:#x}", expected.len(), note_fingerprint(expected.as_bytes())),
     );
 
     // Go to line and Find.
@@ -251,12 +251,12 @@ fn notes_editing(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
     let mark = d.mark();
     d.qmp.send_key(&["alt", "f4"], 40)?;
     d.expect("an unmodified Notes window closes without a prompt", mark, &format!("wm: close window {notes}"));
-    let notes = open_app(d, terminal, "open notes /home/tiger/wrap.txt", "Notes")?;
+    let notes = open_app(d, terminal, "open notes /home/stoat/wrap.txt", "Notes")?;
     let log = d.guest.log();
     d.report.check(
         "reopening shows the saved document",
         log.contains(&format!(
-            "notes: opened /home/tiger/wrap.txt ({} bytes) hash={:#x}",
+            "notes: opened /home/stoat/wrap.txt ({} bytes) hash={:#x}",
             expected.len(),
             note_fingerprint(expected.as_bytes())
         )),
@@ -277,7 +277,7 @@ fn notes_picker(d: &mut Driver<'_>, notes: u32, original: &str) -> Result<()> {
     // Cancel with Escape: nothing is written.
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "shift", "s"], 60)?;
-    d.expect("Ctrl+Shift+S opens the Save As picker", mark, "notes: picker opened: save in /home/tiger");
+    d.expect("Ctrl+Shift+S opens the Save As picker", mark, "notes: picker opened: save in /home/stoat");
     d.shot("08-08-notes-save-picker")?;
     d.qmp.send_key(&["esc"], 60)?;
     d.expect("Escape cancels the picker", mark, "notes: picker cancelled: document unchanged");
@@ -309,11 +309,11 @@ fn notes_picker(d: &mut Driver<'_>, notes: u32, original: &str) -> Result<()> {
     d.qmp.send_key(&["ctrl", "a"], 40)?;
     d.qmp.type_text("picked.txt")?;
     d.qmp.send_key(&["ret"], 60)?;
-    d.expect("Enter in the picker chooses the typed name", mark, "notes: picker chose /home/tiger/picked.txt (save)");
+    d.expect("Enter in the picker chooses the typed name", mark, "notes: picker chose /home/stoat/picked.txt (save)");
     d.expect(
         "Save As writes the document to the chosen file (content hash)",
         mark,
-        &format!("notes: saved /home/tiger/picked.txt ({} bytes) hash={:#x}", edited.len(), note_fingerprint(edited.as_bytes())),
+        &format!("notes: saved /home/stoat/picked.txt ({} bytes) hash={:#x}", edited.len(), note_fingerprint(edited.as_bytes())),
     );
 
     // Open with unsaved edits: the Discard dialog protects them.
@@ -334,7 +334,7 @@ fn notes_picker(d: &mut Driver<'_>, notes: u32, original: &str) -> Result<()> {
     d.shot("08-09-notes-open-picker")?;
     let (fx, fy, _, _) = d.frame(notes)?;
     d.double_click_at((fx + 1 + list[0] + 40, fy + d.layout.title_h + list[1] + row as i32 * 28 + 14))?;
-    d.expect("double-clicking a file chooses it", mark, "notes: picker chose /home/tiger/wrap.txt (open)");
+    d.expect("double-clicking a file chooses it", mark, "notes: picker chose /home/stoat/wrap.txt (open)");
     std::thread::sleep(Duration::from_millis(300));
     d.shot("08-10-notes-discard-dialog")?;
     d.qmp.send_key(&["esc"], 60)?;
@@ -347,27 +347,27 @@ fn notes_picker(d: &mut Driver<'_>, notes: u32, original: &str) -> Result<()> {
     d.guest.wait_after(mark, "notes: picker opened: open", WAIT)?;
     d.qmp.type_text("wrap.txt")?;
     d.qmp.send_key(&["ret"], 60)?;
-    d.expect("the typed name chooses the file", mark, "notes: picker chose /home/tiger/wrap.txt (open)");
+    d.expect("the typed name chooses the file", mark, "notes: picker chose /home/stoat/wrap.txt (open)");
     d.qmp.send_key(&["ret"], 60)?;
     d.expect("Enter on the default button discards and opens", mark, "notes: discard dialog: discard and open");
     d.expect(
         "the original document is back (content hash)",
         mark,
-        &format!("notes: opened /home/tiger/wrap.txt ({} bytes) hash={:#x}", original.len(), note_fingerprint(original.as_bytes())),
+        &format!("notes: opened /home/stoat/wrap.txt ({} bytes) hash={:#x}", original.len(), note_fingerprint(original.as_bytes())),
     );
     Ok(())
 }
 
 /// Breadcrumb navigation and type-ahead filtering in Files.
 fn files_navigation(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
-    let files = open_app(d, terminal, "open files /home/tiger", "Files")?;
+    let files = open_app(d, terminal, "open files /home/stoat", "Files")?;
     focus(d, files)?;
     std::thread::sleep(Duration::from_millis(800));
     let log = d.guest.log();
     let crumbs = log
         .lines()
         .rev()
-        .find(|l| l.contains("files: crumbs:") && l.contains("tiger@"))
+        .find(|l| l.contains("files: crumbs:") && l.contains("stoat@"))
         .ok_or("Files did not log its breadcrumbs")?
         .to_string();
     let crumb = |label: &str| -> Option<(i32, i32, i32, i32)> {
@@ -377,7 +377,7 @@ fn files_navigation(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
     };
     d.report.check(
         "the path bar shows one crumb per folder",
-        crumb("/").is_some() && crumb("home").is_some() && crumb("tiger").is_some(),
+        crumb("/").is_some() && crumb("home").is_some() && crumb("stoat").is_some(),
         &crumbs,
     );
     d.shot("08-08-files-breadcrumbs")?;
@@ -392,21 +392,21 @@ fn files_navigation(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
     d.expect("and the listing changes to that folder", mark, "files: navigated to /home");
     let crumbs_now = d.guest.wait_after(mark, "files: crumbs: /@", WAIT).unwrap_or_default();
     let crumbs_now = crumbs_now.lines().find(|l| l.contains("files: crumbs:")).unwrap_or("").to_string();
-    d.report.check("the breadcrumbs follow the new folder", crumbs_now.contains("home@") && !crumbs_now.contains("tiger@"), &crumbs_now);
+    d.report.check("the breadcrumbs follow the new folder", crumbs_now.contains("home@") && !crumbs_now.contains("stoat@"), &crumbs_now);
 
     // Type-ahead: type part of a name, open the match.
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "l"], 40)?;
-    d.qmp.type_text("/home/tiger")?;
+    d.qmp.type_text("/home/stoat")?;
     d.qmp.send_key(&["ret"], 40)?;
-    d.expect("the location bar still navigates", mark, "files: navigated to /home/tiger");
+    d.expect("the location bar still navigates", mark, "files: navigated to /home/stoat");
     let mark = d.mark();
     d.qmp.type_text("doc")?;
     d.expect("typing filters the listing to matching names", mark, "files: filter \"doc\": 1 of");
     d.shot("08-09-files-filter")?;
     let mark = d.mark();
     d.qmp.send_key(&["ret"], 40)?;
-    d.expect("Enter opens the filtered match", mark, "files: navigated to /home/tiger/Documents");
+    d.expect("Enter opens the filtered match", mark, "files: navigated to /home/stoat/Documents");
     let mark = d.mark();
     d.qmp.type_text("zzzz")?;
     d.expect("a filter with no match says so", mark, "files: error shown: Nothing matches");

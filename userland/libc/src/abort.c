@@ -7,8 +7,8 @@
 _Noreturn void abort(void)
 {
     static const char message[] = "abort() called\n";
-    tiger_syscall(TIGER_SYS_WRITE, 2, (long)message, sizeof message - 1, 0);
+    stoat_syscall(STOAT_SYS_WRITE, 2, (long)message, sizeof message - 1, 0);
     /* A handler may run; if it returns, abort still terminates. */
     raise(SIGABRT);
-    __tiger_exit(134);
+    __stoat_exit(134);
 }

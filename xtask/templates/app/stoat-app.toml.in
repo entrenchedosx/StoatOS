@@ -1,0 +1,8 @@
+# StoatOS app project settings. Read by `cargo xtask app-build/package/run`.
+name = "{{name}}"
+# Where the StoatOS checkout (the SDK) is. Change it if the checkout moves.
+sdk = "{{sdk}}"
+# The StoatOS interface (ABI) version this project was generated for. The build
+# refuses to run against an older SDK, and the package records it as the
+# oldest system the app can run on.
+abi = "{{abi}}"

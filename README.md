@@ -1,14 +1,19 @@
-# TigerOS
+# StoatOS
 
-TigerOS is an x86-64 operating system written from scratch in Rust. It boots
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/stoatos-dark.svg">
+  <img width="260" src="assets/brand/stoatos-light.svg" alt="StoatOS">
+</picture>
+
+StoatOS is an x86-64 operating system written from scratch in Rust. It boots
 through UEFI with Limine, runs its own kernel and drivers, and starts a graphical
-desktop with isolated Ring 3 applications. The current release is **3.1.0**;
-the userspace ABI is **1.21**.
+desktop with isolated Ring 3 applications. The workspace version is **3.1.0**
+and the userspace ABI is **1.21**.
 
-![TigerOS 3.1.0 launcher and System Information](docs/images/tigeros-3.1.0-launcher.png)
+![StoatOS desktop running in QEMU](docs/images/stoatos/desktop.png)
 
 The everyday desktop is usable now: browse and manage files, edit notes, read
-PDFs, view PNG/JPEG/BMP images, edit CSV spreadsheets, install signed `.tapp`
+PDFs, view PNG/JPEG/BMP images, edit CSV spreadsheets, install signed `.sapp`
 packages, use the browser, and run a Terminal. It is still QEMU-only and has the
 limits listed below. [STATUS.md](docs/STATUS.md) is the authoritative capability
 record; [DESKTOP_READINESS.md](docs/DESKTOP_READINESS.md) tracks the consumer
@@ -34,16 +39,17 @@ writable disk and survives rebuilds and reboots. `cargo xtask clean` preserves
 that disk. Never delete `build/data.img` unless you want to lose the files in
 the guest.
 
-Code is installed from a signed package, and its compiler comes from the
-separate signed **TigerDev** package. A plain `run` image carries neither. Build
-them, then boot an image that offers both to Apps and install them there (or
-with `install` in the Terminal):
+Code and the StoatDev compiler are separate signed packages. The development
+acceptance suite builds both with the validation publisher and boots a
+disposable guest that trusts that publisher.
 
 ```bash
-cargo xtask tigerdev
-cargo xtask run --package build/tigerdev/tigercode-1.0.0.tapp \
-                --package build/tigerdev/tigerdev-1.0.0.tapp
+cargo xtask stoatforge --tcg --mem 512
 ```
+
+For distribution, build with `cargo xtask stoatdev`, sign the packages with
+the publisher's key, and use the matching public trust configuration. See
+[publisher trust](docs/PACKAGE_TRUST.md).
 
 ## What works
 
@@ -54,28 +60,29 @@ cargo xtask run --package build/tigerdev/tigercode-1.0.0.tapp \
   restore, archive listing/extraction/creation, properties and file
   associations.
 - **Everyday apps:** Terminal, Notes, Calculator, Help, Code (installable
-  package, with the TigerDev compiler package), System Information, Processes,
-  Settings, Files, Apps, Browser, TigerSheet, Image Viewer and PDF Reader. PDF and JPEG support is real parsing and decoding, not
-  a placeholder. TigerSheet evaluates formulas and saves CSV.
-- **Packages:** signed `.tapp` install, upgrade and uninstall; dependency
+  package, with the StoatDev compiler package), System Information, Processes,
+  Settings, Files, Apps, Browser, StoatSheet, Image Viewer and PDF Reader. PDF and JPEG support is real parsing and decoding, not
+  a placeholder. StoatSheet evaluates formulas and saves CSV.
+- **Packages:** signed `.sapp` install, upgrade and uninstall; dependency
   metadata, publisher keys, disk-space checks and a graphical Apps window.
   The signed security catalogue includes ssdeep, foremost, pngcheck, argon2,
   XORSearch, xxhsum, jhead, rhash, dump-pe and cstool; see
   [SECURITY_SUITE.md](docs/SECURITY_SUITE.md).
 - **Browser:** the project's own HTML/CSS engine with a bounded JavaScript/Web
   API layer, tabs, cookies, HTTPS and PNG images. It is not Firefox or Chromium.
-- **Windows compatibility:** TigerWin runs a tested subset of Win32 PE programs,
+- **Windows compatibility:** StoatWin runs a tested subset of Win32 PE programs,
   including GUI fixtures and per-thread TEB/TLS. It is not a general Windows
   runtime.
-- **Settings:** accent colour, wallpaper, clock format, pointer speed, glass
-  tier, reduced motion and desktop icons apply live and persist.
+- **Settings:** light and dark appearance, accent colour, wallpaper, clock
+  format, pointer speed, glass tier, reduced motion and desktop icons apply
+  live and persist.
 - **Validation:** host unit tests, boot-time self-tests, and QEMU workflows that
   drive the real framebuffer and emulated input. See
   [VALIDATION.md](docs/VALIDATION.md).
 
-More screenshots from the current build: [Files](docs/images/tigeros-3.1.0-files.png),
-[Settings](docs/images/tigeros-3.1.0-settings.png), and the
-[clean desktop](docs/images/tigeros-3.1.0-clean-desktop.png).
+QEMU screenshots show [the launcher](docs/images/stoatos/launcher.png),
+[Files](docs/images/stoatos/files.png), [Settings](docs/images/stoatos/dark-settings.png),
+[Terminal](docs/images/stoatos/terminal.png) and [System Information](docs/images/stoatos/system-information.png).
 
 ## Build and test
 
@@ -83,6 +90,7 @@ More screenshots from the current build: [Files](docs/images/tigeros-3.1.0-files
 cargo xtask build                 # kernel ELF
 cargo xtask test                  # host tests for portable crates and tooling
 cargo xtask smoke --tcg           # end-to-end QEMU smoke test
+python scripts/check_branding.py  # source and asset identity check
 cargo xtask ux --tcg --mem 1024   # desktop usability workflow
 cargo xtask browser --tcg --mem 1024
 cargo xtask bootlimit --tcg       # 128 MiB boot budget
@@ -109,7 +117,7 @@ and accelerated runs are not verified.
   baseline sequential only.
 - The browser has no WebSocket, IndexedDB, service workers, media playback,
   WebGL or full CORS isolation.
-- TigerWin does not provide a CRT, general Win32 API, process creation or
+- StoatWin does not provide a CRT, general Win32 API, process creation or
   arbitrary Windows application support.
 - Music/video playback, a screenshot utility, removable-media hot-plug and full
   accessibility settings are still missing. No placeholder UI is shipped for
@@ -134,7 +142,7 @@ Start with the [documentation map](docs/README.md). The core references are
 [STATUS.md](docs/STATUS.md), [VALIDATION.md](docs/VALIDATION.md),
 [ARCHITECTURE.md](docs/ARCHITECTURE.md), [ABI.md](docs/ABI.md),
 [SDK.md](docs/SDK.md), [DESKTOP.md](docs/DESKTOP.md) and
-[TIGERWIN.md](docs/TIGERWIN.md).
+[STOATWIN.md](docs/STOATWIN.md).
 
 ## License
 

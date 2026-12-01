@@ -63,12 +63,12 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     let project = dir.join("perf-app");
     crate::sdk::generate_with("perf-app", &project, "prefs")?;
     let package = crate::trust::sign(&std::fs::read(crate::sdk::package_project(&project, release)?)?)?;
-    let resources = vec![(format!("{PACKAGES}/perf.tapp"), package.clone()), crate::trust::resource()];
+    let resources = vec![(format!("{PACKAGES}/perf.sapp"), package.clone()), crate::trust::resource()];
     // This fixture carries the packaged test app and boots at 1024 MiB. It is
     // not a product image, so it uses the documented large-fixture path rather
     // than claiming the 128 MiB product module budget fits an extra package.
     crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
-    let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("tigeros-perf.img"), &resources)?;
+    let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("stoatos-perf.img"), &resources)?;
     let evidence = util::build_dir().join("validation").join("perf");
     let _ = std::fs::remove_dir_all(&evidence);
     std::fs::create_dir_all(evidence.join("screenshots"))?;
@@ -131,12 +131,12 @@ fn session(guest: &mut Guest, evidence: &std::path::Path, lines: &mut Vec<String
 
     // ---- application launch latency and private memory ----
     let apps = [
-        ("open notes", "Notes", "tiger-notes"),
-        ("open files", "Files", "tiger-files"),
-        ("open calculator", "Calculator", "tiger-calculator"),
-        ("open help", "Help", "tiger-help"),
-        ("open settings", "Settings", "tiger-settings"),
-        ("open processes", "Processes", "tiger-processes"),
+        ("open notes", "Notes", "stoat-notes"),
+        ("open files", "Files", "stoat-files"),
+        ("open calculator", "Calculator", "stoat-calculator"),
+        ("open help", "Help", "stoat-help"),
+        ("open settings", "Settings", "stoat-settings"),
+        ("open processes", "Processes", "stoat-processes"),
     ];
     for (command, title, process) in apps {
         let mut latency = Samples::default();
@@ -168,11 +168,11 @@ fn session(guest: &mut Guest, evidence: &std::path::Path, lines: &mut Vec<String
     // ---- installer completion ----
     let mut install = Samples::default();
     focus_terminal(&mut d, terminal)?;
-    d.type_line(&format!("install {PACKAGES}/perf.tapp"))?;
+    d.type_line(&format!("install {PACKAGES}/perf.sapp"))?;
     std::thread::sleep(Duration::from_secs(3));
     for _ in 0..INSTALLS {
         let mark = d.mark();
-        d.type_line(&format!("install {PACKAGES}/perf.tapp --update"))?;
+        d.type_line(&format!("install {PACKAGES}/perf.sapp --update"))?;
         d.guest.wait_after(mark, "installer: installed perf-app", Duration::from_secs(60))?;
         let log = d.guest.log();
         let typed = first_line_after(&log, mark, "terminal: exec: install").and_then(stamp_ms);

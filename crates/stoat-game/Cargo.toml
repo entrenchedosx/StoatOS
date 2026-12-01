@@ -1,0 +1,17 @@
+[package]
+name = "stoat-game"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+stoat-rt = { path = "../stoat-rt" }
+stoat-ui = { path = "../stoat-ui" }
+stoat-gfx = { path = "../stoat-gfx" }
+stoat-input = { path = "../stoat-input" }
+stoat-protocol = { path = "../stoat-protocol" }
+
+[lints]
+workspace = true

@@ -1,4 +1,4 @@
-# TigerOS trusted publishers. Only packages signed by one of these keys can be installed.
-# This is the public key of the tiger-packages repository (github.com/entrenchedosx/tiger-packages).
+# StoatOS trusted publishers. Only packages signed by one of these keys can be installed.
+# This is the public key of the stoat-packages repository (github.com/entrenchedosx/StoatPackages).
 # The matching private key is not in this repository.
-ecdsa-p256 040cf8bd1746fd48c2c8b8fc333e2be280f647b820b22aac9decea29264aeff1c4aa2ceb22924e4aae4fa46f016719650e7539d5c959a7a31a574c40c55c0c78bd TigerOS Packages
+ecdsa-p256 040cf8bd1746fd48c2c8b8fc333e2be280f647b820b22aac9decea29264aeff1c4aa2ceb22924e4aae4fa46f016719650e7539d5c959a7a31a574c40c55c0c78bd StoatOS Packages

@@ -13,8 +13,8 @@ use super::local;
 use super::posix::Flow;
 use super::{Scheduler, State, user_bytes, user_output};
 use crate::time;
-use tiger_fd::Object;
-use tiger_protocol::abi::{
+use stoat_fd::Object;
+use stoat_protocol::abi::{
     errno::*,
     net::{
         self as netabi, AF_INET, AF_UNIX, MAX_POLL_FDS, POLLHUP, POLLIN, POLLOUT, RECVFROM2_ADDRESS_BYTES, SHUT_RDWR, SHUT_WR, SO_ERROR,
@@ -59,7 +59,7 @@ fn socket_id(s: &Scheduler, leader: usize, fd: u64) -> Result<(u32, u32), i64> {
 fn open_socket(s: &mut Scheduler, leader: usize, id: u32) -> Result<i64, i64> {
     let Scheduler { files, tasks, .. } = s;
     let table = tasks[leader].fds.as_deref_mut().ok_or(EBADF)?;
-    let result = tiger_fd::open(files, table, Object::Socket { id }, O_RDWR, false);
+    let result = stoat_fd::open(files, table, Object::Socket { id }, O_RDWR, false);
     match result {
         Ok(fd) => Ok(fd as i64),
         Err(error) => {
@@ -168,7 +168,7 @@ fn write_unix_address(s: &Scheduler, address: u64, length_ptr: u64, path: Option
 fn close_fd(s: &mut Scheduler, leader: usize, fd: i64) {
     let Scheduler { files, tasks, .. } = s;
     if let Some(table) = tasks[leader].fds.as_deref_mut() {
-        let _ = tiger_fd::close(files, table, fd as u64);
+        let _ = stoat_fd::close(files, table, fd as u64);
     }
 }
 
@@ -809,7 +809,7 @@ fn sendmsg(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64;
     }
     // Take one reference per descriptor before the send; a failed send puts
     // every one of them back.
-    let mut references: Vec<tiger_fd::DescId> = Vec::new();
+    let mut references: Vec<stoat_fd::DescId> = Vec::new();
     references.try_reserve_exact(fds.len()).map_err(|_| ENOMEM)?;
     for fd in fds {
         let table = s.tasks[leader].fds.as_deref().ok_or(EBADF)?;
@@ -920,7 +920,7 @@ fn recvmsg(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64;
                 }
                 let Scheduler { files, tasks, .. } = s;
                 let bound = match tasks[leader].fds.as_deref_mut() {
-                    Some(table) => tiger_fd::bind(files, table, desc, false).ok(),
+                    Some(table) => stoat_fd::bind(files, table, desc, false).ok(),
                     None => None,
                 };
                 match bound {
@@ -952,7 +952,7 @@ fn recvmsg(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64;
                 for fd in installed {
                     let Scheduler { files, tasks, .. } = s;
                     if let Some(table) = tasks[leader].fds.as_deref_mut() {
-                        let _ = tiger_fd::close(files, table, fd as u64);
+                        let _ = stoat_fd::close(files, table, fd as u64);
                     }
                 }
                 s.release_sockets();

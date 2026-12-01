@@ -1,4 +1,4 @@
-/* POSIX shared-memory acceptance test, run inside TigerOS.
+/* POSIX shared-memory acceptance test, run inside StoatOS.
  *
  * The parent creates a named object, sizes it with ftruncate, maps it, fills
  * it, and spawns a second process that opens the same name, maps the same
@@ -8,7 +8,7 @@
  * mapping still works after close() until munmap(), after which the object is
  * gone. A MAP_SHARED anonymous mapping is also exercised.
  */
-// tiger-stack: 96
+// stoat-stack: 96
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -18,14 +18,14 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
-#include <tiger/tiger.h>
+#include <stoat/stoat.h>
 #include <unistd.h>
 #include "check.h"
 
 #define PAGE 4096UL
 #define SIZE (3 * PAGE)
 #define COUNTER_OFFSET (2 * PAGE)
-#define NAME "/tiger-shm-test"
+#define NAME "/stoat-shm-test"
 
 static int child_main(void)
 {
@@ -88,8 +88,8 @@ int main(int argc, char **argv)
     /* The child receives the shm descriptor as its fd 3. */
     char *arguments[] = {(char *)"/bin/c-shmtest.elf", (char *)"child", NULL};
     char *environment[] = {NULL};
-    struct tiger_fd_map map = {.child = 3, .parent = fd};
-    pid_t child = tiger_spawnv("/bin/c-shmtest.elf", arguments, environment, NULL, &map, 1);
+    struct stoat_fd_map map = {.child = 3, .parent = fd};
+    pid_t child = stoat_spawnv("/bin/c-shmtest.elf", arguments, environment, NULL, &map, 1);
     CHECK(child > 0);
     int status = -1;
     CHECK(waitpid(child, &status, 0) == child);

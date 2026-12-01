@@ -1,5 +1,5 @@
-// TigerOS httpget: an HTTP/1.1 client over native TCP sockets.
-// tiger-stack: 256
+// StoatOS httpget: an HTTP/1.1 client over native TCP sockets.
+// stoat-stack: 256
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
@@ -133,11 +133,11 @@ int main(int argc, char **argv)
     int request_length;
     if (port == 80) {
         request_length = snprintf(request, sizeof request,
-                                  "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: TigerOS/0.8\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+                                  "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: StoatOS/0.8\r\nAccept: */*\r\nConnection: close\r\n\r\n",
                                   path, host);
     } else {
         request_length = snprintf(request, sizeof request,
-                                  "GET %s HTTP/1.1\r\nHost: %s:%u\r\nUser-Agent: TigerOS/0.8\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+                                  "GET %s HTTP/1.1\r\nHost: %s:%u\r\nUser-Agent: StoatOS/0.8\r\nAccept: */*\r\nConnection: close\r\n\r\n",
                                   path, host, port);
     }
     if (send_all(fd, request, (size_t)request_length) < 0) {

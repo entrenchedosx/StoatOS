@@ -61,7 +61,7 @@ fn group_key(name: &str) -> String {
 }
 
 fn recognized_name(name: &str) -> bool {
-    ["debug-", "release-", "tigermc-"].iter().any(|prefix| name.starts_with(prefix))
+    ["debug-", "release-", "stoatmc-"].iter().any(|prefix| name.starts_with(prefix))
 }
 
 /// Only the exact files created by the smoke harness are known to be
@@ -222,7 +222,7 @@ fn mark_retained(runs: &mut [Run]) {
 }
 
 fn retained_budget_bytes() -> u64 {
-    std::env::var("TIGEROS_RETAIN_GIB")
+    std::env::var("STOATOS_RETAIN_GIB")
         .ok()
         .and_then(|value| value.trim().parse::<f64>().ok())
         .filter(|value| (0.25..=64.0).contains(value))
@@ -350,7 +350,7 @@ fn compact(apply: bool, verbose: bool) -> Result<()> {
     let mut retained = 0usize;
     let mut pinned = 0usize;
     if verbose {
-        println!("TigerOS validation cleanup plan");
+        println!("StoatOS validation cleanup plan");
         println!("  root: {}", root.display());
     }
     for run in &runs {
@@ -488,6 +488,9 @@ fn compact_build_caches(apply: bool) -> Result<()> {
 /// Runs a bounded cleanup while the caller already holds the validation lock.
 /// A cleanup failure never fails the test that just completed.
 pub fn compact_after_test() {
+    if std::env::var_os("STOATOS_KEEP_TEST_ARTIFACTS").is_some_and(|value| value == "1") {
+        return;
+    }
     match qemu_running() {
         Ok(false) => {
             if let Err(error) = compact(true, false) {
@@ -558,10 +561,10 @@ mod tests {
 
     #[test]
     fn success_requires_an_exact_zero_failed_count() {
-        assert!(successful_results("TigerOS QEMU integration: 91 checks, 0 failed\n"));
-        assert!(!successful_results("TigerOS QEMU integration: 91 checks, 1 failed\n"));
-        assert!(!successful_results("TigerOS QEMU integration: 100 checks, 1 failed\n"));
-        assert!(!successful_results("TigerMC initial boot FAILED before window\n"));
+        assert!(successful_results("StoatOS QEMU integration: 91 checks, 0 failed\n"));
+        assert!(!successful_results("StoatOS QEMU integration: 91 checks, 1 failed\n"));
+        assert!(!successful_results("StoatOS QEMU integration: 100 checks, 1 failed\n"));
+        assert!(!successful_results("StoatMC initial boot FAILED before window\n"));
     }
 
     #[test]

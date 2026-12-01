@@ -1,4 +1,4 @@
-/* Assertions for the TigerOS test programs. A failed check names the file,
+/* Assertions for the StoatOS test programs. A failed check names the file,
  * line and expression on standard error (the console) and exits with status 1,
  * which the runner reports as a failure of that program. */
 #ifndef CHECK_H

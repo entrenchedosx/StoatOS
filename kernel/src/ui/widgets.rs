@@ -3,12 +3,12 @@
 //! Widgets only *draw*; callers keep the rectangles they pass in and do their
 //! own hit testing, which keeps application state in one place.
 
-use tiger_gfx::canvas::{Canvas, Paint};
-use tiger_gfx::color::Color;
-use tiger_gfx::font::Align;
-use tiger_gfx::geom::Rect;
+use stoat_gfx::canvas::{Canvas, Paint};
+use stoat_gfx::color::Color;
+use stoat_gfx::font::Align;
+use stoat_gfx::geom::Rect;
 
-use tiger_gfx::spring::{ONE, to_alpha};
+use stoat_gfx::spring::{ONE, to_alpha};
 
 use super::glass::{self, Material, Touch};
 use super::icons::{self, Glyph};
@@ -74,7 +74,7 @@ pub fn button(c: &mut Canvas, rect: Rect, label: &str, kind: ButtonKind, st: Int
                     c.hline(rect.x + r, rect.y + 1, rect.w - 2 * r, Color::WHITE.with_alpha(34));
                 }
             }
-            palette::TEXT
+            palette::text()
         }
     };
     if st.focused {
@@ -92,7 +92,7 @@ pub fn icon_button(c: &mut Canvas, rect: Rect, glyph: Glyph, st: Interaction, th
     }
     let size = rect.w.min(rect.h) * 5 / 9;
     let target = rect.centered(size, size);
-    icons::draw_glyph(c, glyph, target, if st.hover { palette::TEXT } else { palette::TEXT_DIM }, theme);
+    icons::draw_glyph(c, glyph, target, if st.hover { palette::text() } else { palette::text_dim() }, theme);
 }
 
 /// Draws a single-line text input: an inset field whose border becomes an
@@ -102,20 +102,20 @@ pub fn text_input(c: &mut Canvas, rect: Rect, text: &str, placeholder: &str, car
     if focused {
         c.stroke_rounded_rect(rect.outset(2), r + 2, 2, theme.accent.with_alpha(46));
     }
-    c.fill_rounded_rect(rect, r, palette::SURFACE_SUNKEN);
+    c.fill_rounded_rect(rect, r, palette::surface_sunken());
     c.hline(rect.x + r, rect.y + 1, rect.w - 2 * r, Color::BLACK.with_alpha(54));
     c.stroke_rounded_rect(rect, r, 1, if focused { theme.accent } else { Color::WHITE.with_alpha(30) });
     let inner = rect.inset_xy(10, 0);
     let face = Fonts::BODY;
     if text.is_empty() {
-        c.draw_text_in(face, inner, Align::Left, placeholder, palette::TEXT_FAINT);
+        c.draw_text_in(face, inner, Align::Left, placeholder, palette::text_faint());
     } else {
         // Keep the caret visible: scroll the text left when it would overflow.
         let caret_x = caret.map_or(0, |i| face.text_width(&text[..i.min(text.len())]));
         let scroll = (caret_x - (inner.w - 4)).max(0);
         let mut view = c.clipped(inner);
         let baseline = rect.y + (rect.h + face.cap_height()) / 2;
-        view.draw_text_baseline(face, inner.x - scroll, baseline, text, palette::TEXT);
+        view.draw_text_baseline(face, inner.x - scroll, baseline, text, palette::text());
     }
     if focused && let Some(i) = caret {
         let scroll = (face.text_width(&text[..i.min(text.len())]) - (inner.w - 4)).max(0);
@@ -170,14 +170,14 @@ pub fn tooltip_reveal(c: &mut Canvas, anchor: Rect, text: &str, bounds: Rect, _t
     let fade = to_alpha(t);
     glass::shadow(c, shown, 10, Material::Regular, ((210 * t as i64) >> 16) as u32);
     glass::frost_faded(c, shown, 10, Material::Regular, fade);
-    c.draw_text_in(Fonts::SMALL, shown.inset_xy(9, 0), Align::Left, text, palette::TEXT.fade(fade));
+    c.draw_text_in(Fonts::SMALL, shown.inset_xy(9, 0), Align::Left, text, palette::text().fade(fade));
     glass::light(c, shown, 10, Material::Regular, Touch { dim: 255 - fade, ..Touch::default() });
     card
 }
 
 /// Draws a sunken (inset) panel, e.g. a list or editor background.
 pub fn sunken(c: &mut Canvas, rect: Rect, radius: i32) {
-    c.fill_rounded_rect(rect, radius, palette::SURFACE_SUNKEN);
+    c.fill_rounded_rect(rect, radius, palette::surface_sunken());
     c.stroke_rounded_rect(rect, radius, 1, Color::WHITE.with_alpha(20));
 }
 

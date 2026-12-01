@@ -1,7 +1,7 @@
 #ifndef _WCTYPE_H
 #define _WCTYPE_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 #include <locale.h>
 #include <wchar.h>
 

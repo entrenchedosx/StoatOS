@@ -10,7 +10,7 @@ use limine::{
 };
 
 use crate::sync::Once;
-use tiger_util::fixedstr::FixedString;
+use stoat_util::fixedstr::FixedString;
 
 /* The bootloader scans the kernel image between the start and end markers. */
 
@@ -222,7 +222,7 @@ pub struct BootInfo {
     pub rsdp: Option<u64>,
     /// Contents of the `initramfs.tar` boot module, if present.
     pub initramfs: Option<&'static [u8]>,
-    /// A complete installable TigerOS GPT/ESP image carried by the installer
+    /// A complete installable StoatOS GPT/ESP image carried by the installer
     /// live medium. Its absence means this boot is not an installation source;
     /// the installer app reports that instead of inventing a payload. Product
     /// kernels still receive the field (it is boot metadata) but do not compile

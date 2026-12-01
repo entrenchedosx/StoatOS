@@ -1,6 +1,6 @@
 /* Virtual-memory acceptance test.
  *
- * Verified inside TigerOS, not on the host:
+ * Verified inside StoatOS, not on the host:
  *   - the mmap arena is above 4 GiB and reservations are lazy (the kernel's
  *     private-frame counter does not move until a page is touched);
  *   - anonymous pages are zero-filled and survive mprotect(PROT_NONE) and back;
@@ -12,7 +12,7 @@
  * Faults that must kill the process (guard, NX, read-only) are covered by
  * crash.c and mmaptest.c, because a handled test cannot continue after them.
  */
-// tiger-stack: 128
+// stoat-stack: 128
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -20,7 +20,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
-#include <tiger/tiger.h>
+#include <stoat/stoat.h>
 #include <unistd.h>
 #include "check.h"
 
@@ -54,14 +54,14 @@ static void drain(void)
 
 static void test_lazy_reservation(void)
 {
-    struct tiger_memory_info before, reserved, touched;
-    CHECK(tiger_memory_info(&before) == 0);
+    struct stoat_memory_info before, reserved, touched;
+    CHECK(stoat_memory_info(&before) == 0);
     const size_t large = 256UL * 1024 * 1024;
     unsigned char *big = mmap(NULL, large, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     CHECK(big != MAP_FAILED);
     /* The whole canonical lower half is available, not a 2 GiB window. */
     CHECK((uintptr_t)big > 0x100000000UL);
-    CHECK(tiger_memory_info(&reserved) == 0);
+    CHECK(stoat_memory_info(&reserved) == 0);
     CHECK(reserved.heap_bytes >= before.heap_bytes + large);
     /* Reserving 256 MiB must not commit 256 MiB of frames. Page tables for the
      * first touched page may appear, but nothing substantial. */
@@ -79,7 +79,7 @@ static void test_lazy_reservation(void)
     for (size_t i = 0; i < 32; i++) {
         CHECK(big[i * 2 * 1024 * 1024] == (unsigned char)(0xA0 + i));
     }
-    CHECK(tiger_memory_info(&touched) == 0);
+    CHECK(stoat_memory_info(&touched) == 0);
     CHECK(touched.private_frames > before.private_frames);
     /* 32 data pages + a bounded number of page tables, far below 256 MiB. */
     CHECK(touched.private_frames < before.private_frames + 160);

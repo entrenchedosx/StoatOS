@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prepares a Linux or macOS machine to build and run TigerOS, then reports
+# Prepares a Linux or macOS machine to build and run StoatOS, then reports
 # what is still missing. Safe to run repeatedly.
 set -euo pipefail
 

@@ -2,13 +2,13 @@
 
 use alloc::string::String;
 
-use tiger_util::kv::Config;
+use stoat_util::kv::Config;
 
 use crate::ui::theme::{ACCENT_PRESETS, Theme};
 use crate::ui::wallpaper::WallpaperStyle;
 
 /// Stored alongside the user's documents on the persistent `/home` mount.
-pub const CONFIG_PATH: &str = "/home/tiger/tiger-desktop.conf";
+pub const CONFIG_PATH: &str = "/home/stoat/stoat-desktop.conf";
 
 /// Lowest and highest pointer speed, in sixteenths of a pixel per mouse count.
 pub const POINTER_SPEED_RANGE: (i32, i32) = (8, 40);
@@ -69,6 +69,7 @@ pub struct Settings {
     /// Index into [`ACCENT_PRESETS`].
     pub accent: usize,
     pub wallpaper: WallpaperStyle,
+    pub light: bool,
     /// Pointer speed in sixteenths (16 = one pixel per mouse count).
     pub pointer_speed: i32,
     /// 24-hour clock instead of 12-hour.
@@ -83,7 +84,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             accent: 0,
-            wallpaper: WallpaperStyle::Graphite,
+            wallpaper: WallpaperStyle::Forest,
+            light: false,
             pointer_speed: 16,
             clock_24h: true,
             show_desktop_icons: true,
@@ -95,19 +97,25 @@ impl Default for Settings {
 
 impl Settings {
     pub fn theme(&self) -> Theme {
-        Theme::from_rgb(ACCENT_PRESETS[self.accent.min(ACCENT_PRESETS.len() - 1)].1)
+        crate::ui::theme::palette::set_light(self.light);
+        let mut accent = stoat_gfx::Color::hex(ACCENT_PRESETS[self.accent.min(ACCENT_PRESETS.len() - 1)].1);
+        if self.light {
+            accent = accent.darken(112);
+        }
+        Theme::new(accent)
     }
 
     /// Parses stored settings; missing or invalid values fall back to defaults.
     pub fn from_config_text(text: &str) -> Self {
         let config = Config::parse(text);
         let defaults = Self::default();
+        if config.get("appearance-version").is_some_and(|version| version != "1") {
+            return defaults;
+        }
         Self {
             accent: config.get_parsed::<usize>("accent").filter(|&i| i < ACCENT_PRESETS.len()).unwrap_or(defaults.accent),
-            wallpaper: config
-                .get("wallpaper")
-                .and_then(|name| WallpaperStyle::ALL.into_iter().find(|w| w.name().eq_ignore_ascii_case(name)))
-                .unwrap_or(defaults.wallpaper),
+            wallpaper: config.get("wallpaper").and_then(WallpaperStyle::from_name).unwrap_or(defaults.wallpaper),
+            light: config.get_bool("light").unwrap_or(defaults.light),
             pointer_speed: config
                 .get_parsed::<i32>("pointer_speed")
                 .map(|v| v.clamp(POINTER_SPEED_RANGE.0, POINTER_SPEED_RANGE.1))
@@ -124,14 +132,16 @@ impl Settings {
 
     pub fn to_config_text(&self) -> String {
         let mut config = Config::new();
+        config.set("appearance-version", 1);
         config.set("accent", self.accent);
         config.set("wallpaper", self.wallpaper.name());
+        config.set("light", self.light);
         config.set("pointer_speed", self.pointer_speed);
         config.set("clock_24h", self.clock_24h);
         config.set("desktop_icons", self.show_desktop_icons);
         config.set("reduce_motion", self.reduce_motion);
         config.set("glass", self.glass.name());
-        let mut text = String::from("# TigerOS desktop settings\n");
+        let mut text = String::from("# StoatOS desktop settings\n");
         text.push_str(&config.render());
         text
     }

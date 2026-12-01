@@ -12,11 +12,11 @@ extern crate alloc;
 
 use alloc::format;
 use alloc::string::String;
-use tiger_rt::{self as rt, Pages};
+use stoat_rt::{self as rt, Pages};
 
 rt::entry!(main);
 
-const PATH: &str = "/home/tiger/ioload.bin";
+const PATH: &str = "/home/stoat/ioload.bin";
 const TOTAL: usize = 16 * 1024 * 1024;
 const CHUNK: usize = 64 * 1024;
 const PASSES: usize = 4;

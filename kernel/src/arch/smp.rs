@@ -1,7 +1,7 @@
 //! Secondary-processor startup and per-CPU identity.
 //!
 //! Limine parks every firmware-discovered AP and releases it when the kernel
-//! writes that CPU's `goto_address`. The AP entry configures the TigerOS GDT,
+//! writes that CPU's `goto_address`. The AP entry configures the StoatOS GDT,
 //! IDT, FPU/SSE control registers and local APIC, records that it is online,
 //! then enters a per-CPU idle task. Once `process::init` publishes the
 //! scheduler, every online processor picks tasks from the shared run queue; the
@@ -31,12 +31,12 @@ pub const MAX_CPUS: usize = 8;
 const MSR_TSC_AUX: u32 = 0xC000_0103;
 
 fn set_cpu_index(index: usize) {
-    // SAFETY: TSC_AUX is a per-CPU, ring-0 scratch MSR on x86-64. TigerOS does
+    // SAFETY: TSC_AUX is a per-CPU, ring-0 scratch MSR on x86-64. StoatOS does
     // not use RDTSCP's auxiliary value for anything else.
     unsafe { Msr::new(MSR_TSC_AUX).write(index as u64) }
 }
 
-/// IPI vector used to prove that a secondary processor is executing TigerOS
+/// IPI vector used to prove that a secondary processor is executing StoatOS
 /// interrupt code. It is above the syscall/yield vectors and below the IOAPIC
 /// range; no device owns it.
 pub const VECTOR_SMP_PING: u8 = 0x82;
@@ -121,7 +121,7 @@ static SCHEDULER_READY: AtomicBool = AtomicBool::new(false);
 /// BSP scheduling events sent to secondary processors (diagnostic).
 static RESCHED_IPS: AtomicU64 = AtomicU64::new(0);
 
-/// The bootloader hands an AP a stack in its own address space. TigerOS
+/// The bootloader hands an AP a stack in its own address space. StoatOS
 /// switches to this kernel-image stack before loading the BSP's CR3, because
 /// the BSP's dynamically mapped MMIO and page tables are not guaranteed to be
 /// present in the bootloader's per-CPU page tables.
@@ -245,7 +245,7 @@ pub fn start_aps() -> usize {
 
 /// Releases every non-BSP processor into a permanent `cli; hlt` loop on a
 /// kernel-image stack. This is the safe `nosmp` diagnostic mode: no AP loads
-/// TigerOS state, enters the scheduler, or keeps a bootloader stack alive after
+/// StoatOS state, enters the scheduler, or keeps a bootloader stack alive after
 /// bootloader memory is reclaimed. Returns how many APs were parked.
 pub fn park_aps() -> usize {
     let Some(mp) = boot::mp() else { return 0 };
@@ -293,7 +293,7 @@ pub extern "C" fn smp_ap_entry_rust(info: *mut MpInfo) -> ! {
         // later AP code and device mappings are valid in that address space.
         unsafe { Cr3::write(PhysFrame::containing_address(PhysAddr::new(bsp_root)), Cr3Flags::empty()) };
     }
-    // The AP starts on the bootloader's selectors. Load TigerOS's GDT and TSS
+    // The AP starts on the bootloader's selectors. Load StoatOS's GDT and TSS
     // before any IDT gate can fire, then the shared immutable IDT.
     crate::arch::gdt::load_for_ap(index);
     crate::arch::idt::load();
@@ -422,7 +422,7 @@ fn handle_tlb_request() {
     } else {
         // A zero page means "the whole address space changed". Reloading CR3
         // is the architectural way to drop every non-global translation;
-        // TigerOS's kernel mappings are global or shared, so this only
+        // StoatOS's kernel mappings are global or shared, so this only
         // discards user TLB entries. It also covers a stale entry whose
         // address was not published.
         let root = Cr3::read().0;

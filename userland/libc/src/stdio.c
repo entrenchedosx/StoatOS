@@ -33,7 +33,7 @@
 #define FL_BUFSET 256u
 #define FL_LASTWRITE 512u
 
-struct _tiger_file {
+struct _stoat_file {
     int fd;
     int orientation; /* 0 = unset, 1 = wide, -1 = byte */
     unsigned flags;

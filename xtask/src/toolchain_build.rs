@@ -1,4 +1,4 @@
-//! Reproducible build of the pinned, TigerOS-patched LLVM/Clang toolchain.
+//! Reproducible build of the pinned, StoatOS-patched LLVM/Clang toolchain.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -28,7 +28,7 @@ pub fn build() -> Result<()> {
         }
     }
 
-    let patch = root.join("toolchain/llvm/0001-tigeros-target.patch");
+    let patch = root.join("toolchain/llvm/0001-stoatos-target.patch");
     if !patch.is_file() {
         return err(format!("missing target patch {}", patch.display()));
     }
@@ -44,11 +44,11 @@ pub fn build() -> Result<()> {
     } else {
         // A previously patched checkout fails --check. Only continue when the
         // target implementation is actually present; otherwise refuse to build
-        // a toolchain that silently lacks the TigerOS target.
+        // a toolchain that silently lacks the StoatOS target.
         let triple = std::fs::read_to_string(source.join("llvm/lib/TargetParser/Triple.cpp")).unwrap_or_default();
-        if !triple.contains("tigeros") {
+        if !triple.contains("stoatos") {
             return err(format!(
-                "{} does not apply and the checkout has no TigerOS target; check out {LLVM_COMMIT} and clean the tree",
+                "{} does not apply and the checkout has no StoatOS target; check out {LLVM_COMMIT} and clean the tree",
                 patch.display()
             ));
         }
@@ -58,7 +58,7 @@ pub fn build() -> Result<()> {
     let build = root.join("build/llvm-build");
     std::fs::create_dir_all(&build)?;
     let cmake = util::which("cmake").ok_or("cmake is required to build LLVM")?;
-    let jobs = std::env::var("TIGEROS_LLVM_JOBS").unwrap_or_else(|_| "8".to_string());
+    let jobs = std::env::var("STOATOS_LLVM_JOBS").unwrap_or_else(|_| "8".to_string());
     // A sparse LLVM source tree may contain clang but not lld. Build lld when its
     // sources are present; otherwise build the compiler and use the system lld.
     let has_lld = source.join("lld/CMakeLists.txt").is_file();
@@ -80,7 +80,7 @@ pub fn build() -> Result<()> {
         let ninja = util::which("ninja")
             .or_else(|| vcvars.parent().map(|p| p.join("../../Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe")))
             .ok_or("ninja was not found; install it or use the Visual Studio CMake bundle")?;
-        let batch = build.join("tigeros-llvm-build.bat");
+        let batch = build.join("stoatos-llvm-build.bat");
         let text = format!(
             "@echo off\r\ncall \"{}\" >nul\r\ncmake {} -DCMAKE_MAKE_PROGRAM=\"{}\"\r\ncmake --build \"{}\" --target {} -- -j {}\r\n",
             vcvars.display(),

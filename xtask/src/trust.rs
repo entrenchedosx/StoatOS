@@ -5,16 +5,16 @@
 //! test seed and install that seed's public key as the only trusted publisher in
 //! the image, so a run exercises the real signature check with a disposable
 //! identity. `cargo xtask app-package --key <file>` uses a publisher key the
-//! developer generates and keeps outside TigerOS.
+//! developer generates and keeps outside StoatOS.
 
 use std::path::Path;
 
-use tiger_pkg::signing::SigningKey;
+use stoat_pkg::signing::SigningKey;
 
 /// The validation publisher. Its private key is published on purpose: it signs
 /// only throwaway test packages, and only test images trust it.
 pub const TEST_SEED: [u8; 32] = [0x35; 32];
-pub const TEST_NAME: &str = "TigerOS Test Publisher";
+pub const TEST_NAME: &str = "StoatOS Test Publisher";
 /// A second, deliberately untrusted publisher for the negative tests.
 pub const FOREIGN_SEED: [u8; 32] = [0x9a; 32];
 
@@ -30,12 +30,12 @@ pub fn foreign_key() -> SigningKey {
 pub fn resource() -> (String, Vec<u8>) {
     let key = test_key();
     let text = format!(
-        "# TigerOS trusted publishers.\n\
+        "# StoatOS trusted publishers.\n\
          # Generated for a validation image: the TEST publisher only.\n\
          ecdsa-p256 {} {TEST_NAME}\n",
         key.public_hex()
     );
-    (tiger_pkg::TRUST_FILE.to_string(), text.into_bytes())
+    (stoat_pkg::TRUST_FILE.to_string(), text.into_bytes())
 }
 
 /// Signs a package with the validation publisher.
@@ -44,7 +44,7 @@ pub fn sign(bytes: &[u8]) -> crate::util::Result<Vec<u8>> {
 }
 
 pub fn sign_with(bytes: &[u8], key: &SigningKey) -> crate::util::Result<Vec<u8>> {
-    Ok(tiger_pkg::signing::sign_package(bytes, key).map_err(|error| format!("cannot sign the package: {error}"))?)
+    Ok(stoat_pkg::signing::sign_package(bytes, key).map_err(|error| format!("cannot sign the package: {error}"))?)
 }
 
 /// Reads a publisher's private key: the first non-empty, non-comment line must
@@ -59,9 +59,9 @@ pub fn load_key(path: &Path) -> crate::util::Result<SigningKey> {
 
 /// Writes a trusted-publisher file listing the publishers an image trusts.
 pub fn trust_file_text(keys: &[(String, Vec<u8>)]) -> String {
-    let mut text = String::from("# TigerOS trusted publishers. Only these keys can sign installable packages.\n");
+    let mut text = String::from("# StoatOS trusted publishers. Only these keys can sign installable packages.\n");
     for (name, key) in keys {
-        text.push_str(&format!("ecdsa-p256 {} {name}\n", tiger_pkg::hex(key)));
+        text.push_str(&format!("ecdsa-p256 {} {name}\n", stoat_pkg::hex(key)));
     }
     text
 }
@@ -71,7 +71,7 @@ pub fn trust_file_text(keys: &[(String, Vec<u8>)]) -> String {
 pub fn app_trust(opts: &crate::Options) -> crate::util::Result<()> {
     let key_path = opts.package_key.as_deref().ok_or("app-trust needs --key <publisher.key>")?;
     let key = load_key(key_path)?;
-    let name = opts.native_name.clone().unwrap_or_else(|| String::from("TigerOS Publisher"));
+    let name = opts.native_name.clone().unwrap_or_else(|| String::from("StoatOS Publisher"));
     let text = trust_file_text(&[(name.clone(), key.public_key())]);
     let out = opts.native_path.clone().unwrap_or_else(|| crate::util::build_dir().join("trusted-publishers"));
     if let Some(parent) = out.parent() {

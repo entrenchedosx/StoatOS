@@ -1,10 +1,10 @@
-//! Mozilla NSS 3.28.6 (freebl and NSS utility) for TigerOS.
+//! Mozilla NSS 3.28.6 (freebl and NSS utility) for StoatOS.
 //!
 //! The source is the authentic NSS tree shipped in the pinned Firefox
 //! 52.9.0esr release tarball already extracted into `build/ext/`. The tarball
 //! is identified by its SHA-256 so the provenance of every compiled file is
 //! fixed. Only `lib/freebl` and `lib/util` are staged; the platform patch adds
-//! a TigerOS branch to NSS's own RNG backend so `RNG_SystemRNG` reads the
+//! a StoatOS branch to NSS's own RNG backend so `RNG_SystemRNG` reads the
 //! kernel CSPRNG through the ABI `GETRANDOM` call instead of `/dev/urandom`.
 //! No cryptographic algorithm is modified.
 //!
@@ -59,7 +59,7 @@ fn verify_provenance() -> Result<()> {
 }
 
 fn stage_root() -> PathBuf {
-    util::build_dir().join("ext").join(format!("nss-{VERSION}")).join("tiger-src")
+    util::build_dir().join("ext").join(format!("nss-{VERSION}")).join("stoat-src")
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
@@ -80,7 +80,7 @@ const PATCH_REVISION: &str = "2";
 
 fn stage(upstream: &Path) -> Result<PathBuf> {
     let staged = stage_root();
-    let marker = staged.join(".tiger-patch-revision");
+    let marker = staged.join(".stoat-patch-revision");
     let revision = std::fs::read_to_string(&marker).unwrap_or_default();
     if !staged.join("lib/freebl/blapi.h").is_file() || revision.trim() != PATCH_REVISION {
         let _ = std::fs::remove_dir_all(&staged);
@@ -122,9 +122,9 @@ const FREEBL_SOURCES: &[&str] = &[
     "lib/freebl/mpi/mpcpucache.c",
 ];
 
-/// The TigerOS platform RNG module. NSS selects one of these per operating
-/// system (unix_rand.c, win_rand.c, os2_rand.c); this is the TigerOS one.
-const PLATFORM_SOURCES: &[&str] = &["tiger_rand.c"];
+/// The StoatOS platform RNG module. NSS selects one of these per operating
+/// system (unix_rand.c, win_rand.c, os2_rand.c); this is the StoatOS one.
+const PLATFORM_SOURCES: &[&str] = &["stoat_rand.c"];
 
 /// NSS's PORT_/SECITEM_ compatibility layer. Freebl calls these for every
 /// allocation and error report; they are Mozilla's implementations, linked
@@ -132,7 +132,7 @@ const PLATFORM_SOURCES: &[&str] = &["tiger_rand.c"];
 const UTIL_SOURCES: &[&str] = &["lib/util/secitem.c", "lib/util/secport.c", "lib/util/secoid.c"];
 
 const DEFINES: &[&str] =
-    &["XP_UNIX", "TIGER", "NSS_USE_64", "NSS_X64", "NSS_X86_OR_X64", "MP_API_COMPATIBLE", "MP_NO_DEV_ASM", "RIJNDAEL_INCLUDE_TABLES"];
+    &["XP_UNIX", "STOAT", "NSS_USE_64", "NSS_X64", "NSS_X86_OR_X64", "MP_API_COMPATIBLE", "MP_NO_DEV_ASM", "RIJNDAEL_INCLUDE_TABLES"];
 
 fn include_dirs(staged: &Path, nspr: &Path) -> Vec<PathBuf> {
     vec![
@@ -258,7 +258,7 @@ pub fn run(opts: &Options) -> Result<()> {
 
     let programs = vec![("c-nsstest".to_string(), build.test.clone())];
     let startup = vec!["c-nsstest".to_string()];
-    let image = crate::build_image_with_resources(false, &[], None, &programs, &startup, Some("tigeros-nss.img"), &[])?;
+    let image = crate::build_image_with_resources(false, &[], None, &programs, &startup, Some("stoatos-nss.img"), &[])?;
 
     let evidence = util::build_dir().join("nss");
     std::fs::create_dir_all(&evidence)?;
@@ -279,7 +279,7 @@ pub fn run(opts: &Options) -> Result<()> {
         qmp_stdio: true,
         absolute_pointer: false,
     };
-    println!("booting TigerOS with the native NSS test ({} MiB)...", opts.memory_mib);
+    println!("booting StoatOS with the native NSS test ({} MiB)...", opts.memory_mib);
     let mut child = qemu::command(&config)?.spawn().map_err(|e| format!("cannot start QEMU: {e}"))?;
     let mut qmp = qemu::Qmp::from_child(&mut child)?;
     let started = Instant::now();

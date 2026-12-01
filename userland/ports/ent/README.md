@@ -1,6 +1,6 @@
 # ENT — entropy and statistical analysis (upstream port)
 
-This directory is **unmodified upstream source**. It is not TigerOS code and is
+This directory is **unmodified upstream source**. It is not StoatOS code and is
 not covered by the repository's MIT licence; it carries its own public-domain
 status (below).
 
@@ -40,13 +40,13 @@ payloads (high entropy) and to test random number generators.
 
 It is **not** a pattern matcher: it does not replace YARA. The Phase 35 audit of
 YARA is recorded in `docs/SECURITY_PHASE35.md`; ENT is the first tool of the
-TigerOS Security collection because its real upstream source builds against the
-existing TigerOS C runtime without a new dependency.
+StoatOS Security collection because its real upstream source builds against the
+existing StoatOS C runtime without a new dependency.
 
-## How TigerOS builds it
+## How StoatOS builds it
 
-`cargo xtask security` compiles these files with the TigerOS C toolchain
-(`clang --target=x86_64-unknown-none-elf`, `userland/linker.ld`, the TigerOS
-libc/libm archive), links a static ELF, signs a `.tapp` containing `bin/ent`,
+`cargo xtask security` compiles these files with the StoatOS C toolchain
+(`clang --target=x86_64-unknown-none-elf`, `userland/linker.ld`, the StoatOS
+libc/libm archive), links a static ELF, signs a `.sapp` containing `bin/ent`,
 and installs and runs it in a guest. Nothing is patched: if upstream changes,
 the port changes.

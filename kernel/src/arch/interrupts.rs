@@ -149,7 +149,7 @@ pub fn ioapic_counts_text() -> alloc::string::String {
     out
 }
 
-/// Number of NMIs that were not recognised as TigerOS TLB requests. Read from
+/// Number of NMIs that were not recognised as StoatOS TLB requests. Read from
 /// task context so a real-hardware NMI never has to log from its IST stack.
 pub fn nmi_count() -> u64 {
     NMIS.load(Ordering::Acquire)

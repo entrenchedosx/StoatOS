@@ -52,8 +52,8 @@ run before the destination has renamed the file. In the failing rounds the log s
 
 ```
 61.0917 dnd: #3 DROP delivered to window 3
-61.0930 files: listed /home/tiger/dnd-src (10 items): f02.txt, f03.txt, ...   <- source re-lists: still has f02.txt
-61.1094 files: moved /home/tiger/dnd-src/f02.txt to /home/tiger/dnd-dst/f02.txt  <- the move happens 16 ms later
+61.0930 files: listed /home/stoat/dnd-src (10 items): f02.txt, f03.txt, ...   <- source re-lists: still has f02.txt
+61.1094 files: moved /home/stoat/dnd-src/f02.txt to /home/stoat/dnd-dst/f02.txt  <- the move happens 16 ms later
 ```
 
 The file was moved, but the source window kept showing it until something else refreshed it: a
@@ -77,7 +77,7 @@ waits for the source window to list a folder without the file; previously it too
 after the drag, which is exactly the stale one.
 
 `cargo xtask dnd` is the permanent regression test: two non-overlapping Files windows,
-`TIGEROS_DND_ROUNDS` rounds (default 12) alternating a paced drag and a flick (press, move,
+`STOATOS_DND_ROUNDS` rounds (default 12) alternating a paced drag and a flick (press, move,
 release with no pause), every wait on guest state. Results are in `docs/VALIDATION.md`. Passing
 rounds are a sample, not a guarantee.
 

@@ -3,7 +3,7 @@
  * locks rely on), release on close and on process death, blocking waits,
  * mkstemp/mkdtemp, atomic rename, pread/pwrite, and file-backed mappings
  * shared between processes and coherent with read() after msync. */
-// tiger-stack: 128
+// stoat-stack: 128
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>

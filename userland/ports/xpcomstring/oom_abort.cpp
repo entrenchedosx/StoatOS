@@ -1,4 +1,4 @@
-/* TigerOS platform definition for the one XPCOM debug-runtime symbol that the
+/* StoatOS platform definition for the one XPCOM debug-runtime symbol that the
  * string slice references.
  *
  * `nsDebug.h` declares `NS_ABORT_OOM` when `MOZILLA_INTERNAL_API` is defined and

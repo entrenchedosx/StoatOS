@@ -1,4 +1,4 @@
-# Makes a plain `cargo build` produce a TigerOS executable. `cargo xtask
+# Makes a plain `cargo build` produce a StoatOS executable. `cargo xtask
 # app-build` sets the same flags itself. For host unit tests of src/lib.rs run
 # `cargo test --lib --target <your host triple>`.
 [build]

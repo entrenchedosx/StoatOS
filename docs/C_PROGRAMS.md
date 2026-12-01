@@ -1,9 +1,9 @@
-# Building and running C programs on TigerOS
+# Building and running C programs on StoatOS
 
-TigerOS 0.7 runs ordinary statically linked C programs natively, on the TigerOS
+StoatOS 0.7 runs ordinary statically linked C programs natively, on the StoatOS
 kernel, as Ring 3 processes. They use the descriptor, process and memory calls of
 [ABI 1.1](ABI.md) through a small C library in `userland/libc`. Nothing runs on Linux
-and nothing is emulated: the C programs are ELF64 files executed by TigerOS's own
+and nothing is emulated: the C programs are ELF64 files executed by StoatOS's own
 loader, and their output is what the guest prints.
 
 What this is not: a complete C library, a POSIX system or a way to run Linux
@@ -13,9 +13,9 @@ binaries. The exact limits are in [POSIX_COMPATIBILITY.md](POSIX_COMPATIBILITY.m
 
 * Rust (as for the rest of the repository) and QEMU with OVMF.
 * LLVM: `clang`, `ld.lld` and `llvm-ar`. Tested with LLVM 22.1.8 on Windows 11. The
-  tools are found through `TIGEROS_CLANG`, `TIGEROS_LLD` and `TIGEROS_LLVM_AR`, then `PATH`,
+  tools are found through `STOATOS_CLANG`, `STOATOS_LLD` and `STOATOS_LLVM_AR`, then `PATH`,
   then `C:\Program Files\LLVM\bin` and the usual Unix locations. No GNU toolchain, `make`
-  or host C library is used. A host without LLVM still builds and boots TigerOS; the C
+  or host C library is used. A host without LLVM still builds and boots StoatOS; the C
   programs are then simply left out of the image.
 * `curl` and `tar` only for ported third-party software (below).
 
@@ -49,7 +49,7 @@ wide characters or `<filesystem>`, and libc++ hardening aborts on a violated pre
 (see [BROWSER_PORT.md](BROWSER_PORT.md)).
 
 Every image contains the demo programs `c-hello`, `c-args`, `c-cat`, `c-wc`, `c-upper`,
-`c-gen`, `c-count`, `c-exitcode` and `c-crash` in `/bin`. In Tiger Terminal:
+`c-gen`, `c-count`, `c-exitcode` and `c-crash` in `/bin`. In Stoat Terminal:
 
 ```text
 c-hello
@@ -91,7 +91,7 @@ Why each choice:
 | `-mno-red-zone`, SSE2 only | the contract of the target: the context switch saves x87/MMX/XMM, not AVX (see ABI.md) |
 | `-fno-pic -mcmodel=small`, `userland/linker.ld` | the loader accepts static `ET_EXEC` images in `0x400000..0x40000000` with page-aligned segments and no relocations |
 | `-ftls-model=local-exec` | the loader maps a static TLS block per thread, so `errno` is a true thread-local without a runtime |
-| `-z stack-size=N` | becomes `PT_GNU_STACK`, which the loader reads as the main stack size (16-512 KiB, default 64 KiB). A program may ask for more with a `// tiger-stack: <KiB>` comment, which `cbuild` passes on |
+| `-z stack-size=N` | becomes `PT_GNU_STACK`, which the loader reads as the main stack size (16-512 KiB, default 64 KiB). A program may ask for more with a `// stoat-stack: <KiB>` comment, which `cbuild` passes on |
 | `--gc-sections -s` | smaller images; the loader reads no symbols |
 
 `cbuild` also verifies each linked ELF against the loader's rules (alignment, W^X,
@@ -101,7 +101,7 @@ address range, no dynamic sections) so a bad link fails on the host with a reaso
 
 1. The loader maps the segments, a 64 KiB stack (or the `PT_GNU_STACK` size) and a TLS
    block, and builds the System V initial stack: `argc`, `argv`, `envp`, auxv.
-2. `crt0.S` (`_start`) passes the stack pointer to `__tiger_start`, which sets `environ` and
+2. `crt0.S` (`_start`) passes the stack pointer to `__stoat_start`, which sets `environ` and
    calls `exit(main(argc, argv, envp))`.
 3. `exit` runs `atexit` handlers, flushes stdio and issues `EXIT` with the low 8 bits.
 4. Descriptors 0, 1, 2 are the console unless the parent redirected them. Console output goes
@@ -181,7 +181,7 @@ must be listed in the port's section below.
 The brief asked whether an existing lightweight C library such as picolibc or newlib could be
 ported. This was assessed from their build systems and structure, **not attempted**: both require a
 POSIX host toolchain (meson, or autotools with `make` and a GNU compiler driver) that this Windows
-host does not provide, both still need a TigerOS system-call layer, and a port would bring a much
+host does not provide, both still need a StoatOS system-call layer, and a port would bring a much
 larger surface than the first milestone needs. The narrow library here is about 4,000 lines of C and assembly, links
 a program such as `c-hello` into 21 KB, and has its limits documented. Reconsidering picolibc once
 the set of needed functions is larger (math, wide characters, locale) is a roadmap item.

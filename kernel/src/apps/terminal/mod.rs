@@ -1,4 +1,4 @@
-//! Tiger Terminal: an interactive command line over the kernel's services.
+//! Stoat Terminal: an interactive command line over the kernel's services.
 
 mod commands;
 mod list;
@@ -9,16 +9,16 @@ pub mod pkg;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use tiger_gfx::canvas::Canvas;
-use tiger_gfx::color::Color;
-use tiger_gfx::geom::{Point, Rect, Size};
-use tiger_input::{Button, Key, KeyEvent, PointerEvent, PointerKind};
-use tiger_util::cmdline;
-use tiger_util::exec::{MAX_OUTPUT, describe_status};
-use tiger_util::lineedit::LineEditor;
-use tiger_util::scroll;
-use tiger_util::textsel::{self, Pos, Selection};
-use tiger_vfs::{NodeKind, path};
+use stoat_gfx::canvas::Canvas;
+use stoat_gfx::color::Color;
+use stoat_gfx::geom::{Point, Rect, Size};
+use stoat_input::{Button, Key, KeyEvent, PointerEvent, PointerKind};
+use stoat_util::cmdline;
+use stoat_util::exec::{MAX_OUTPUT, describe_status};
+use stoat_util::lineedit::LineEditor;
+use stoat_util::scroll;
+use stoat_util::textsel::{self, Pos, Selection};
+use stoat_vfs::{NodeKind, path};
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
 use crate::clipboard;
@@ -32,7 +32,7 @@ use list::ListOp;
 const MAX_LINES: usize = 600;
 const PADDING: i32 = 12;
 const SCROLLBAR_W: i32 = 8;
-const HOME: &str = "/home/tiger";
+const HOME: &str = "/home/stoat";
 
 /// A run of text in one colour.
 #[derive(Clone)]
@@ -117,7 +117,7 @@ const BLINK_MS: u64 = 530;
 const MATCH_COLOR: Color = Color::hex(0xE3B341);
 
 fn default_vars() -> Vec<(String, String)> {
-    [("HOME", HOME), ("USER", "tiger"), ("PATH", "/bin:/home/tiger/bin"), ("TERM", "tiger"), ("SHELL", "/bin/tiger-terminal")]
+    [("HOME", HOME), ("USER", "stoat"), ("PATH", "/bin:/home/stoat/bin"), ("TERM", "stoat"), ("SHELL", "/bin/stoat-terminal")]
         .into_iter()
         .map(|(name, value)| (String::from(name), String::from(value)))
         .collect()
@@ -213,11 +213,11 @@ impl Terminal {
         };
         term.lines.push(Line {
             spans: alloc::vec![
-                Span::new("TigerOS", palette::TERM_OK),
-                Span::new(alloc::format!(" {}", crate::sysinfo::Build::VERSION), palette::TEXT_DIM)
+                Span::new("StoatOS", palette::TERM_OK),
+                Span::new(alloc::format!(" {}", crate::sysinfo::Build::VERSION), palette::TERM_DIM)
             ],
         });
-        term.lines.push(Line::plain("Type help to see the available commands.", palette::TEXT_DIM));
+        term.lines.push(Line::plain("Type help to see the available commands.", palette::TERM_DIM));
         term.lines.push(Line::plain("", palette::TERM_TEXT));
         let (cell, line_h, _, _) = term.metrics();
         crate::log::info!("terminal", "metrics: cell={cell} line_h={line_h} padding={PADDING}");
@@ -267,10 +267,10 @@ impl Terminal {
 
     fn prompt_spans(&self) -> Vec<Span> {
         alloc::vec![
-            Span::new("tiger@tigeros", palette::TERM_OK),
-            Span::new(":", palette::TEXT_DIM),
+            Span::new("stoat@stoatos", palette::TERM_OK),
+            Span::new(":", palette::TERM_DIM),
             Span::new(self.display_cwd(), palette::TERM_DIR),
-            Span::new("$ ", palette::TEXT_DIM),
+            Span::new("$ ", palette::TERM_DIM),
         ]
     }
 

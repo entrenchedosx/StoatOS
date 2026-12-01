@@ -1,7 +1,7 @@
 #ifndef _FCNTL_H
 #define _FCNTL_H
 
-#include <tiger/cdefs.h>
+#include <stoat/cdefs.h>
 __BEGIN_DECLS
 
 #include <sys/types.h>
@@ -25,7 +25,7 @@ __BEGIN_DECLS
 #define O_DSYNC 010000
 #define O_LARGEFILE 0
 
-/* Directory-relative operations. TigerOS resolves only AT_FDCWD; a real
+/* Directory-relative operations. StoatOS resolves only AT_FDCWD; a real
  * directory descriptor is refused with ENOTSUP rather than mis-resolved. */
 #define AT_FDCWD (-100)
 #define AT_SYMLINK_NOFOLLOW 0x100

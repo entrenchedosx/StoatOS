@@ -1,7 +1,7 @@
-//! `cargo xtask text-suite`: the shared Tiger Type library's native tests.
+//! `cargo xtask text-suite`: the shared Stoat Type library's native tests.
 //!
-//! Boots a real TigerOS guest with the genuine FreeType/HarfBuzz/ICU library,
-//! the two installed test faces and `tiger-text-test`, a normal Ring 3 binary.
+//! Boots a real StoatOS guest with the genuine FreeType/HarfBuzz/ICU library,
+//! the two installed test faces and `stoat-text-test`, a normal Ring 3 binary.
 //! The program prints one `tt: PASS|FAIL name` line per check; this gate fails
 //! on any FAIL, a non-zero summary, or a kernel panic. No framebuffer is
 //! involved: these are exact shaping/cluster/bidi references, not pixel counts.
@@ -29,19 +29,19 @@ fn read_log(serial: &std::path::Path) -> String {
     std::fs::read(serial).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default()
 }
 
-/// Builds `tiger-text-test` against the shared library.
+/// Builds `stoat-text-test` against the shared library.
 pub fn build_test(release: bool) -> Result<PathBuf> {
     let root = util::repo_root();
     let toolchain = cbuild::Toolchain::find()?;
-    let (include, inputs) = crate::cports::tiger_text_link_inputs(&toolchain)?;
+    let (include, inputs) = crate::cports::stoat_text_link_inputs(&toolchain)?;
     let libc = cbuild::build_libc(&toolchain)?;
-    let out = root.join("build/c/ports/tiger-text-test");
+    let out = root.join("build/c/ports/stoat-text-test");
     std::fs::create_dir_all(&out)?;
-    let object = out.join("tiger_text_test.o");
+    let object = out.join("stoat_text_test.o");
     cbuild::compile(
         &toolchain,
         &cbuild::Compile {
-            source: &root.join("userland/programs/tiger_text_test.c"),
+            source: &root.join("userland/programs/stoat_text_test.c"),
             object: &object,
             include_dirs: &[include],
             defines: &[],
@@ -50,9 +50,9 @@ pub fn build_test(release: bool) -> Result<PathBuf> {
     )?;
     let mut objects = vec![object];
     objects.extend(inputs);
-    let elf = cbuild::link(&toolchain, &libc, &cbuild::LinkSpec { name: "tiger-text-test", objects: &objects, stack_kib: 512 })?;
+    let elf = cbuild::link(&toolchain, &libc, &cbuild::LinkSpec { name: "stoat-text-test", objects: &objects, stack_kib: 512 })?;
     println!(
-        "tiger-text-test: {} ({} bytes, {})",
+        "stoat-text-test: {} ({} bytes, {})",
         elf.display(),
         std::fs::metadata(&elf)?.len(),
         if release { "release" } else { "debug" }
@@ -66,14 +66,14 @@ pub fn run(opts: &Options) -> Result<()> {
     let root = util::repo_root();
     let mut resources = Vec::new();
     for font in ["JetBrainsMono-Regular.ttf", "NotoNaskhArabic-Regular.ttf"] {
-        resources.push((format!("/usr/share/fonts/tiger/{font}"), std::fs::read(root.join("assets/fonts").join(font))?));
+        resources.push((format!("/usr/share/fonts/stoat/{font}"), std::fs::read(root.join("assets/fonts").join(font))?));
     }
-    let programs = vec![("tiger-text-test".to_string(), elf)];
-    let startup = vec!["tiger-text-test".to_string()];
+    let programs = vec![("stoat-text-test".to_string(), elf)];
+    let startup = vec!["stoat-text-test".to_string()];
     // The native archives and fonts are a test payload, not the product image.
     crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
     let image =
-        crate::build_image_with_resources(opts.release, &[], None, &programs, &startup, Some("tigeros-text-suite.img"), &resources)?;
+        crate::build_image_with_resources(opts.release, &[], None, &programs, &startup, Some("stoatos-text-suite.img"), &resources)?;
 
     let evidence = evidence_dir();
     std::fs::create_dir_all(&evidence)?;
@@ -143,7 +143,7 @@ pub fn run(opts: &Options) -> Result<()> {
 
     let failures = report.failures();
     let verdict = format!(
-        "TigerOS text suite: {}\nchecks={} failures={}\nguest={}\nserial={}\n",
+        "StoatOS text suite: {}\nchecks={} failures={}\nguest={}\nserial={}\n",
         if failures == 0 { "PASS" } else { "FAIL" },
         report.rows.len(),
         failures,

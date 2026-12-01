@@ -1,4 +1,4 @@
-//! A real HTML canvas 2D rasteriser for Tiger Browser.
+//! A real HTML canvas 2D rasteriser for Stoat Browser.
 //!
 //! The page's `<canvas>` backing store is an ARGB [`Surface`] owned by the
 //! browser. The SpiderMonkey shell forwards 2D context calls over the existing
@@ -16,12 +16,12 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use tiger_gfx::canvas::Surface;
-use tiger_gfx::color::{Color, blend_over};
-use tiger_gfx::font::FontFace;
-use tiger_gfx::fonts;
-use tiger_gfx::geom::Rect;
-use tiger_gfx::trig;
+use stoat_gfx::canvas::Surface;
+use stoat_gfx::color::{Color, blend_over};
+use stoat_gfx::font::FontFace;
+use stoat_gfx::fonts;
+use stoat_gfx::geom::Rect;
+use stoat_gfx::trig;
 
 /// CSS spec default backing-store size for `<canvas>`.
 pub const DEFAULT_WIDTH: i32 = 300;
@@ -1282,7 +1282,7 @@ mod tests {
     #[test]
     fn text_measures_and_paints_coverage() {
         let mut c = state(160, 60);
-        assert!(c.measure("Tiger") > 20);
+        assert!(c.measure("Stoat") > 20);
         c.apply("fs", &args(&["s", &hex(Color::BLACK)]));
         c.apply("font", &args(&["20", "0", "0"]));
         c.apply("tb", &args(&["top"]));

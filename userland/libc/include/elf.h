@@ -1,8 +1,8 @@
-#ifndef TIGEROS_ELF_H
-#define TIGEROS_ELF_H
+#ifndef STOATOS_ELF_H
+#define STOATOS_ELF_H
 
 /* ELF64 definitions used by the in-process dynamic linker and the C++
- * unwinder's program-header walking API. Only the subset TigerOS needs is
+ * unwinder's program-header walking API. Only the subset StoatOS needs is
  * defined; the constants match the System V gABI and the kernel's loader. */
 
 #include <stdint.h>
@@ -94,7 +94,7 @@ typedef struct {
 #define PF_W 2
 #define PF_R 4
 
-/* Auxiliary vector tags (System V gABI plus the TigerOS handoff entries). */
+/* Auxiliary vector tags (System V gABI plus the StoatOS handoff entries). */
 #define AT_NULL 0
 #define AT_PHDR 3
 #define AT_PHENT 4
@@ -103,7 +103,7 @@ typedef struct {
 #define AT_BASE 7
 #define AT_ENTRY 9
 #define AT_EXECFN 31
-#define AT_TIGER_PRELINKED 0x7ff00001UL
-#define AT_TIGER_LINKER 0x7ff00002UL
+#define AT_STOAT_PRELINKED 0x7ff00001UL
+#define AT_STOAT_LINKER 0x7ff00002UL
 
 #endif

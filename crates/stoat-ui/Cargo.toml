@@ -1,0 +1,21 @@
+[package]
+name = "stoat-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+desktop-wallpaper = []
+
+[dependencies]
+stoat-gfx = { path = "../stoat-gfx" }
+stoat-input = { path = "../stoat-input" }
+stoat-protocol = { path = "../stoat-protocol" }
+stoat-rt = { path = "../stoat-rt" }
+stoat-util = { path = "../stoat-util" }
+stoat-vfs = { path = "../stoat-vfs" }
+
+[lints]
+workspace = true

@@ -13,15 +13,15 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::vec::Vec;
 
-use tiger_gfx::canvas::Canvas;
-use tiger_gfx::geom::{Point, Rect, Region, Size};
-use tiger_input::{Button, KeyEvent, PointerEvent, PointerKind};
+use stoat_gfx::canvas::Canvas;
+use stoat_gfx::geom::{Point, Rect, Region, Size};
+use stoat_input::{Button, KeyEvent, PointerEvent, PointerKind};
 
 use crate::apps::{App, AppEvent, AppKind, Request};
 use crate::desktop::settings::Settings;
 use crate::ui::cursor::CursorKind;
 use crate::ui::theme::Theme;
-use tiger_gfx::spring::ONE;
+use stoat_gfx::spring::ONE;
 use window::{
     Edges, Ghost, Hit, MAX_TOTAL_GLASS_CACHE_BYTES, SnapSide, TITLE_HEIGHT, TitleButton, Window, WindowId, WindowState, glass_depends_on,
 };
@@ -1330,7 +1330,7 @@ impl WindowManager {
         self.cursor = CursorKind::Arrow;
         if let Some((id, local)) = target {
             self.hover_window = Some(id);
-            let event = PointerEvent { kind: PointerKind::Move, x: local.x, y: local.y, buttons: tiger_input::Buttons::none() };
+            let event = PointerEvent { kind: PointerKind::Move, x: local.x, y: local.y, buttons: stoat_input::Buttons::none() };
             self.deliver_to(id, &AppEvent::Pointer(event), env, actions);
             if let Some(i) = self.index_of(id) {
                 self.cursor = self.windows[i].app.cursor_at(local);
