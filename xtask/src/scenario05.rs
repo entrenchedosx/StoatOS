@@ -134,6 +134,12 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
         d.expect(&format!("{window} opens"), mark, "gui: attached");
         settle();
         d.shot(name)?;
+        // The guest limits simultaneous windows. Close Browser before opening
+        // Apps so a screenshot can never silently record an earlier window.
+        if window == "Browser" {
+            d.qmp.send_key(&["alt", "f4"], 50)?;
+            settle();
+        }
     }
     d.qmp.quit();
     Ok(())

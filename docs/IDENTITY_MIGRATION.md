@@ -29,3 +29,12 @@ StoatOS opens the existing writable disk and uses its filesystem's atomic rename
 Current packages use `.sapp`, the new archive marker and a new signature domain. The installer still verifies imports in the previous domain against the configured public keys. An installed legacy package retains its signed identity and bytes, including its recorded package ID and display name. A newly signed build from its publisher is required to replace that identity. Existing native applications that request the previous ELF interpreter are routed to the current trusted interpreter. Applications that encode the old home path or call renamed private library symbols may require rebuilding.
 
 The intended public software repositories were unavailable at migration time. Local packages and existing trusted imports work without publishing a repository. The installer still uses a single demonstration account. User-created accounts, downloadable themes and UI scaling are separate work.
+
+## Verification ledger
+
+- The host suite reported 796 passing results. The migration tests cover conflicting destinations, interrupted COW writes and the original signature domain.
+- The initial QEMU screenshot tour passed 18 checks at 256 MiB. It verified Ring 3 applications, syscall validation, process isolation and the persistent data mount. The 1280×800 desktop reached its first presented frame at 0.81 s on the guest kernel clock.
+- The refreshed 512 MiB tour passed all 22 checks and captured both appearance modes, Browser and Stoat Apps. Visual review prompted the shared light-mode button contrast fix and a change to the tour so it stays below the simultaneous-window limit.
+- StoatInstaller wrote a disposable disk and verified the image byte for byte. Both subsequent boots read the installer marker. The first combined gate's legacy-disk assertion waited for successful output from the built-in `cat`, which logs errors only. The corrected `cargo xtask migration-test --tcg` passed both boots with the migrated clock setting and verified the document's bytes after shutdown.
+- StoatForge passed all 47 guest checks at 512 MiB. It exercised signed package install, in-guest compilation and debugging, the C GUI SDK and a reboot of the same writable disk.
+- The vendored source verifier checked all 5,569 recorded files. The source and artifact audit passed on the StoatForge image and signed ENT package. Historical disk images and scratch outputs remain separate from those verified artifacts.

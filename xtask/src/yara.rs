@@ -130,15 +130,15 @@ fn demo_rules() -> String {
                  description = \"text and hex patterns plus a filesize condition\"\n\
              strings:\n\
                  $text = \"StoatOS-YARA-TEST\" ascii\n\
-                 $hex = { 54 69 67 65 72 4F 53 2D 48 45 58 }\n\
+                 $hex = { 53 74 6F 61 74 4F 53 2D 48 45 58 }\n\
              condition:\n\
-                 $text and $hex and filesize == 128 and uint16(0) == 0x6954\n\
+                 $text and $hex and filesize == 128 and uint16(0) == 0x7453\n\
          }\n\
          \n\
          rule stoat_wildcard : stoatos demo\n\
          {\n\
              strings:\n\
-                 $pattern = { 54 69 ?? 65 [2-4] 4F 53 }\n\
+                 $pattern = { 53 74 ?? 61 [1-3] 4F 53 }\n\
                  $nocase = \"stoatos-yara-test\" nocase\n\
              condition:\n\
                                   any of ($pattern, $nocase)

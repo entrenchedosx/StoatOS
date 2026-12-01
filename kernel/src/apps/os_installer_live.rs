@@ -605,7 +605,7 @@ impl App for OsInstaller {
                 for (index, (edition, description)) in options.iter().enumerate() {
                     let rect = self.edition_rect(index, size);
                     let selected = self.edition == *edition;
-                    canvas.fill_rounded_rect(rect, 10, if selected { ctx.theme.accent_lo } else { palette::surface_raised() });
+                    canvas.fill_rounded_rect(rect, 10, if selected { palette::surface_pressed() } else { palette::surface_raised() });
                     canvas.stroke_rounded_rect(
                         rect,
                         10,

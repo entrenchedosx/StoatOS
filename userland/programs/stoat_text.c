@@ -33,7 +33,7 @@
 /* One header precedes every returned pointer. It records the mapped base (the
  * same as the header for ordinary allocations, earlier for over-aligned ones),
  * the page count used to unmap it and the requested size. */
-#define TT_TAG ((size_t)0x5449474552545854ull)
+#define TT_TAG ((size_t)0x53544F4154545854ull)
 
 typedef struct {
     void *base;

@@ -42,7 +42,7 @@
 /* One header precedes every allocation. It records the mapped base (the same as
  * the header for ordinary allocations, earlier for over-aligned ones), the page
  * count used to unmap it and the requested size. */
-#define TT_TAG ((size_t)0x5449474552545854ull)
+#define TT_TAG ((size_t)0x53544F4154545854ull)
 #define TT_CACHE_DEFAULT_ENTRIES 512
 #define TT_CACHE_DEFAULT_BYTES (2u * 1024u * 1024u)
 #define TT_CACHE_MIN_BYTES (64u * 1024u)

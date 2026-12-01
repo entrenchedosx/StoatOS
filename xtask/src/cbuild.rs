@@ -329,6 +329,7 @@ fn compile_flags(toolchain: &Toolchain, job: &Compile<'_>, flavor: Flavor, secti
         std::fs::create_dir_all(parent)?;
     }
     let mut cmd = Command::new(&toolchain.clang);
+    cmd.arg(format!("-ffile-prefix-map={}=/usr/src/stoatos", util::repo_root().display()));
     match flavor {
         Flavor::Shared => {
             cmd.args(COMMON_FLAGS.iter().filter(|f| !matches!(**f, "-fno-pic" | "-fno-pie" | "-ftls-model=local-exec")).filter(keep));
@@ -952,6 +953,7 @@ pub fn compile_bare_cxx(toolchain: &Toolchain, job: &Compile<'_>) -> Result<()> 
         std::fs::create_dir_all(parent)?;
     }
     let mut cmd = Command::new(&toolchain.clang);
+    cmd.arg(format!("-ffile-prefix-map={}=/usr/src/stoatos", util::repo_root().display()));
     cmd.args(COMMON_FLAGS);
     cmd.args(["-std=gnu++14", "-fno-exceptions", "-fno-rtti"]);
     cmd.arg("-isystem").arg(libc_dir().join("include"));

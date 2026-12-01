@@ -81,8 +81,11 @@ the publisher's key, and use the matching public trust configuration. See
   [VALIDATION.md](docs/VALIDATION.md).
 
 QEMU screenshots show [the launcher](docs/images/stoatos/launcher.png),
-[Files](docs/images/stoatos/files.png), [Settings](docs/images/stoatos/dark-settings.png),
-[Terminal](docs/images/stoatos/terminal.png) and [System Information](docs/images/stoatos/system-information.png).
+[Files](docs/images/stoatos/files.png), [dark Settings](docs/images/stoatos/dark-settings.png),
+[light Settings](docs/images/stoatos/light-settings.png), [Terminal](docs/images/stoatos/terminal.png),
+[System Information](docs/images/stoatos/system-information.png), [Browser](docs/images/stoatos/browser.png),
+[Stoat Apps](docs/images/stoatos/apps.png), [Code](docs/images/stoatos/code-editor.png) and
+[the installer](docs/images/stoatos/installer.png).
 
 ## Build and test
 

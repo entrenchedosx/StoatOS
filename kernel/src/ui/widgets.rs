@@ -58,21 +58,16 @@ pub fn button(c: &mut Canvas, rect: Rect, label: &str, kind: ButtonKind, st: Int
             theme.on_accent
         }
         ButtonKind::Normal | ButtonKind::Ghost => {
-            let lift = if st.pressed {
-                4
-            } else if st.hover {
-                30
-            } else {
-                16
-            };
             if kind == ButtonKind::Normal || st.hover || st.pressed {
-                let (top, bottom) = if st.pressed { (lift, lift + 6) } else { (lift + 12, lift) };
-                c.fill_rounded_rect(rect, r, Color::hex(0x2D323C));
-                c.fill_rounded_rect(rect, r, Paint::Vertical(Color::WHITE.with_alpha(top), Color::WHITE.with_alpha(bottom / 2)));
-                c.stroke_rounded_rect(rect, r, 1, Color::WHITE.with_alpha(if st.hover { 40 } else { 26 }));
-                if !st.pressed {
-                    c.hline(rect.x + r, rect.y + 1, rect.w - 2 * r, Color::WHITE.with_alpha(34));
-                }
+                let surface = if st.pressed {
+                    palette::surface_pressed()
+                } else if st.hover {
+                    palette::surface_hover()
+                } else {
+                    palette::surface_raised()
+                };
+                c.fill_rounded_rect(rect, r, surface);
+                c.stroke_rounded_rect(rect, r, 1, if st.hover { palette::border_strong() } else { palette::border() });
             }
             palette::text()
         }

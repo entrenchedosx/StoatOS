@@ -25,8 +25,19 @@ def occurrences(data):
     return Counter(m[0].decode("ascii") for word in words for m in MATCH.finditer(word))
 
 
-def file_occurrences(path):
+def file_occurrences(path, artifact=False):
     data = path.read_bytes()
+    if artifact:
+        # Rust may place unrelated strings next to each other in .rodata,
+        # without the separators present in the source. Match these complete
+        # legacy constants before interpreting raw spans as identifiers.
+        for marker in (
+            b"/stoat/" + OLD + b"-desktop-layout.conf",
+            b"/stoat/." + OLD + b"win",
+            OLD.upper() + b"-FILES/1\n",
+            b"2x" + OLD.capitalize() + b" About",
+        ):
+            data = data.replace(marker, b"\0" * len(marker))
     matches = occurrences(data)
     if b"\0" in data and any(marker.decode("ascii").encode("utf-16le") in data.lower() for marker in (OLD, *LEGACY_MARKERS)):
         for span in re.findall(rb"(?:[ -~]\0){4,}", data):
@@ -62,11 +73,17 @@ def main():
     for name in sorted(allowlist.keys() - checked):
         print(f"{name}: obsolete allowlist path")
         unexpected += 1
+    # Git tracks files, while the image builder also includes empty directories
+    # from this tree. Catch retired paths left by a local rename.
+    for path in (ROOT / "assets/initramfs").rglob("*"):
+        if path.is_dir() and occurrences(path.relative_to(ROOT).as_posix().encode()):
+            print(f"{path.relative_to(ROOT)}: retired directory name in the initramfs")
+            unexpected += 1
     for path in options.artifact:
         # A compatibility reader's marker may exist in an executable string
         # table. Public text and paths are still reported individually.
         compatibility = {token for entry in allowlist.values() if entry["kind"] == "reader" for token in entry["matches"]}
-        for token, count in (occurrences(path.name.encode()) + file_occurrences(path)).items():
+        for token, count in (occurrences(path.name.encode()) + file_occurrences(path, artifact=True)).items():
             if token not in compatibility:
                 print(f"{path}: {token} ({count} unexpected)")
                 unexpected += count
