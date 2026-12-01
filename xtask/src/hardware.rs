@@ -757,10 +757,13 @@ pub fn run(opts: &Options) -> Result<()> {
         return err(format!("STOATOS_HW_ONLY does not name a variant: {}", VARIANTS.iter().map(|v| v.name).collect::<Vec<_>>().join(", ")));
     }
     println!("hardware gate: building the real StoatOS image...");
+    crate::set_image_profile(crate::ImageProfile::Product);
     let image = crate::build_image(false, &[])?;
     let smp_user_image = if variants.iter().any(|variant| variant.smp_user_test) {
         println!("hardware gate: building the four-thread userspace SMP image...");
-        Some(crate::build_image_with_resources(
+        crate::set_image_profile(crate::ImageProfile::Smp);
+        let previous = crate::LARGE_PAYLOAD_OK.swap(opts.memory_mib >= 512, std::sync::atomic::Ordering::Relaxed);
+        let fixture = crate::build_image_with_resources(
             false,
             &[],
             None,
@@ -768,7 +771,10 @@ pub fn run(opts: &Options) -> Result<()> {
             &[],
             Some("stoatos-smp-user.img"),
             &[("/etc/startup-apps".to_string(), b"smp-test\nsmp-mem-test\nsmp-exit-test\n".to_vec())],
-        )?)
+        );
+        crate::LARGE_PAYLOAD_OK.store(previous, std::sync::atomic::Ordering::Relaxed);
+        crate::set_image_profile(crate::ImageProfile::Product);
+        Some(fixture?)
     } else {
         None
     };

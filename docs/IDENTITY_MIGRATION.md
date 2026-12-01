@@ -41,7 +41,9 @@ The intended public software repositories were unavailable at migration time. Lo
 - The package lifecycle passed 58 guest checks, including launcher discovery, signature rejection, and an installed application surviving reboot. The 128 MiB boot-memory gate passed all seven cases using the original memory limits.
 - The cross-window desktop gate passed 116 checks at 512 MiB. It exercised keyboard and pointer focus, file moves and copies, drag cancellation and persistence across reboot.
 - The first release build linked a 2,904 KiB initramfs, exceeding the 2,856 KiB limit. Applying the debug build's size optimisation to the shared applications reduced the stripped Terminal from 580 to 480 KiB and Browser from 2,500 to 2,184 KiB. The release image now builds at 66 MiB, with a 2,618 KiB initramfs and 5,651 KiB total boot payload.
+- The 128 MiB release guest reached its first desktop frame at 0.539 s on the guest clock. The release image, kernel and decompressed initramfs passed the branding audit. The classic smoke run against this image passed 74 of 78 checks. Its failures covered the accent assertion, two Terminal stdin assertions and discovery of the Processes window.
 - StoatWin passed all 50 Windows x64 PE checks, including keyboard and pointer input into its Win32 window fixture.
+- The SMP gate passed all seven QEMU variants from one to eight vCPUs. The SMP userspace fixtures have their own image profile. The controller and boot cases use the smaller product image.
 - Full Browser validation stopped before boot because its pinned native SpiderMonkey shell was missing from `build/ext/gecko-build/dist/bin/js`. The prior browser results in the validation history predate this migration.
 
 ## Release handoff

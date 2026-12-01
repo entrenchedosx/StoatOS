@@ -863,6 +863,8 @@ pub fn build_image_with_resources(
     let boot_kernel = image::boot_elf(&kernel)?;
     let efi_bytes = std::fs::read(&efi)?;
 
+    // Check the boot memory before replacing a usable on-disk image.
+    check_boot_modules(&initramfs, boot_kernel.len(), &app_bytes, LARGE_PAYLOAD_OK.load(std::sync::atomic::Ordering::Relaxed))?;
     let esp = image::build_esp(
         &[
             image::EspFile { path: "/EFI/BOOT/BOOTX64.EFI", data: &efi_bytes },
@@ -879,10 +881,6 @@ pub fn build_image_with_resources(
     let profile = if release { "release" } else { "debug" };
     let path = out_dir.join(output_name.map_or_else(|| format!("stoatos-{profile}.img"), str::to_string));
     std::fs::write(&path, &disk)?;
-    // At 128 MiB the memory Limine can load the kernel and initramfs into is small
-    // and fragmented (docs/BOOT_MEMORY.md). Refuse to build an image that a 128 MiB
-    // guest cannot load, and name the executables responsible.
-    check_boot_modules(&initramfs, boot_kernel.len(), &app_bytes, LARGE_PAYLOAD_OK.load(std::sync::atomic::Ordering::Relaxed))?;
     std::fs::write(out_dir.join("initramfs.tar"), &initramfs)?;
     if output_name.is_none() && image_profile() == ImageProfile::Product {
         std::fs::write(out_dir.join(format!("stoatos-{profile}-initramfs.tar")), &initramfs)?;
@@ -1214,6 +1212,7 @@ pub enum ImageProfile {
     All,
     Product,
     Ux,
+    Smp,
 }
 
 static IMAGE_PROFILE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -1223,6 +1222,7 @@ pub fn set_image_profile(profile: ImageProfile) {
         ImageProfile::All => 0,
         ImageProfile::Product => 1,
         ImageProfile::Ux => 2,
+        ImageProfile::Smp => 3,
     }, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -1230,6 +1230,7 @@ fn image_profile() -> ImageProfile {
     match IMAGE_PROFILE.load(std::sync::atomic::Ordering::Relaxed) {
         1 => ImageProfile::Product,
         2 => ImageProfile::Ux,
+        3 => ImageProfile::Smp,
         _ => ImageProfile::All,
     }
 }
@@ -1255,14 +1256,15 @@ const BOOT_SELFTEST_APPS: &[&str] = &[
     "platform-demo",
 ];
 const UX_PROBES: &[&str] = &["memprobe", "gui-bench"];
+const SMP_PROBES: &[&str] = &["smp-test", "smp-mem-test", "smp-exit-test", "smp-exit-child"];
 
 fn image_includes_app(name: &str) -> bool {
+    let product = PRODUCT_APPS.contains(&name) || BOOT_SELFTEST_APPS.contains(&name);
     match image_profile() {
         ImageProfile::All => true,
-        ImageProfile::Product => PRODUCT_APPS.contains(&name) || BOOT_SELFTEST_APPS.contains(&name),
-        ImageProfile::Ux => {
-            PRODUCT_APPS.contains(&name) || BOOT_SELFTEST_APPS.contains(&name) || UX_PROBES.contains(&name)
-        }
+        ImageProfile::Product => product,
+        ImageProfile::Ux => product || UX_PROBES.contains(&name),
+        ImageProfile::Smp => product || SMP_PROBES.contains(&name),
     }
 }
 
