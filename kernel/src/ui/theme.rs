@@ -21,26 +21,29 @@ pub mod palette {
     }
 
     macro_rules! colors {
-        ($($name:ident: $dark:expr, $light:expr);+ $(;)?) => {$ (
+        ($($name:ident, $constant:ident: $dark:expr, $light:expr);+ $(;)?) => {$ (
+            /// Dark-mode token for SDK callers that need a compile-time color.
+            pub const $constant: Color = Color::hex($dark);
+
             pub fn $name() -> Color {
-                Color::hex(if is_light() { $light } else { $dark })
+                if is_light() { Color::hex($light) } else { $constant }
             }
         )+};
     }
 
     colors! {
-        surface: 0x232b27, 0xf1eee5;
-        surface_sunken: 0x18201c, 0xe5e3da;
-        surface_raised: 0x2d3731, 0xfbf8ee;
-        surface_hover: 0x35423a, 0xdce6db;
-        surface_pressed: 0x435248, 0xc8d8cc;
-        border: 0x454f46, 0xb0bcb1;
-        border_strong: 0x657269, 0x778b80;
-        text: 0xf4efe4, 0x1a2d25;
-        text_dim: 0xc2c9bb, 0x3f5148;
-        text_faint: 0x9ea99f, 0x4c6057;
-        danger: 0xf38d80, 0x922e25;
-        success: 0xa7cca7, 0x326d48;
+        surface, SURFACE: 0x232b27, 0xf1eee5;
+        surface_sunken, SURFACE_SUNKEN: 0x18201c, 0xe5e3da;
+        surface_raised, SURFACE_RAISED: 0x2d3731, 0xfbf8ee;
+        surface_hover, SURFACE_HOVER: 0x35423a, 0xdce6db;
+        surface_pressed, SURFACE_PRESSED: 0x435248, 0xc8d8cc;
+        border, BORDER: 0x454f46, 0xb0bcb1;
+        border_strong, BORDER_STRONG: 0x657269, 0x778b80;
+        text, TEXT: 0xf4efe4, 0x1a2d25;
+        text_dim, TEXT_DIM: 0xc2c9bb, 0x3f5148;
+        text_faint, TEXT_FAINT: 0x9ea99f, 0x4c6057;
+        danger, DANGER: 0xf38d80, 0x922e25;
+        success, SUCCESS: 0xa7cca7, 0x326d48;
     }
 
     /// Terminal colours.

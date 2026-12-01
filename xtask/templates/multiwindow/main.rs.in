@@ -51,14 +51,14 @@ fn paint(open: &mut Open, panels: &Panels, theme: &Theme) {
     let Some(panel) = panels.get(id) else { return };
     let size = open.window.size();
     let mut canvas = open.window.canvas();
-    canvas.clear(palette::SURFACE);
-    canvas.draw_text_in(Fonts::HEADING, Rect::new(24, 16, size.w - 48, 30), Align::Left, &format!("Window {}", panel.number), palette::TEXT);
+    canvas.clear(palette::surface());
+    canvas.draw_text_in(Fonts::HEADING, Rect::new(24, 16, size.w - 48, 30), Align::Left, &format!("Window {}", panel.number), palette::text());
     let line = format!("Clicks in this window: {}", panel.clicks);
-    canvas.draw_text_in(Fonts::BODY, Rect::new(24, 56, size.w - 48, 24), Align::Left, &line, palette::TEXT_DIM);
+    canvas.draw_text_in(Fonts::BODY, Rect::new(24, 56, size.w - 48, 24), Align::Left, &line, palette::text_dim());
     widgets::button(&mut canvas, CLICK_BUTTON, "Count a click", ButtonKind::Primary, Interaction::new(false, false), theme);
     widgets::button(&mut canvas, NEW_BUTTON, "New window", ButtonKind::Normal, Interaction::new(false, false), theme);
     let note = if open.focused { "Focused" } else { "Not focused" };
-    canvas.draw_text_in(Fonts::SMALL, Rect::new(24, size.h - 30, size.w - 48, 20), Align::Left, note, palette::TEXT_FAINT);
+    canvas.draw_text_in(Fonts::SMALL, Rect::new(24, size.h - 30, size.w - 48, 20), Align::Left, note, palette::text_faint());
 }
 
 fn main() -> ! {

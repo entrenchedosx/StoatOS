@@ -18,8 +18,8 @@
 | Debug a failed build or guest run | [Debugging workflow](#debugging-workflow); [VALIDATION.md](VALIDATION.md) for evidence conventions |
 
 This is the developer guide. [APPS.md](APPS.md) describes the package format and what the installer guarantees;
-[ABI.md](ABI.md) lists the system calls. Applications are built **on a development computer** with the Rust toolchain
-and a StoatOS checkout. There is no compiler inside StoatOS: nothing here can be done on the device alone.
+[ABI.md](ABI.md) lists the system calls. This Rust workflow uses a development computer and a StoatOS checkout.
+For compilation and debugging in the guest, use the [StoatDev C toolchain](STOATDEV.md).
 
 ## What you need
 
@@ -76,6 +76,8 @@ reports the verifying publisher.
 * Files: `rt::read_file`, `write_file`, `stat`, `read_dir_page`, `mkdir`, `rename`, `remove`. Writing is allowed under
   `/home` and `/tmp`; keep your data in `/home/stoat/AppData/<id>/`. The disk may be full or read-only: handle errors.
 * Logging: `rt::print("...")` goes to the system log (`cat /sys/kmsg` in the Terminal, or the serial log in a QEMU run).
+* The shared `stoat_ui::ui::theme::palette` exposes functions that read the process appearance and constants for
+  dark-theme defaults in compile-time declarations.
 * Events arrive through `window.poll_event()` and `window.wait(ms)`; with several windows poll each one and wait on any
   (an event for any window of the process wakes the wait).
 

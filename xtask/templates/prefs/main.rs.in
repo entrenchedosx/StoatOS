@@ -73,15 +73,15 @@ fn paint(window: &mut Window, prefs: &Prefs, note: &TextField, status: &str) {
     let size = window.size();
     let theme = Theme::from_rgb(prefs.accent_rgb());
     let mut canvas = window.canvas();
-    canvas.clear(palette::SURFACE);
+    canvas.clear(palette::surface());
     canvas.fill_rect(Rect::new(0, 0, size.w, 6), Color::hex(prefs.accent_rgb()));
-    canvas.draw_text_in(Fonts::HEADING, Rect::new(24, 20, size.w - 48, 30), Align::Left, "{{title}}", palette::TEXT);
+    canvas.draw_text_in(Fonts::HEADING, Rect::new(24, 20, size.w - 48, 30), Align::Left, "{{title}}", palette::text());
     let line = format!("Started {} time(s). Accent: {}.", prefs.launches, prefs.accent_name());
-    canvas.draw_text_in(Fonts::BODY, Rect::new(24, 64, size.w - 48, 24), Align::Left, &line, palette::TEXT_DIM);
+    canvas.draw_text_in(Fonts::BODY, Rect::new(24, 64, size.w - 48, 24), Align::Left, &line, palette::text_dim());
     widgets::button(&mut canvas, ACCENT_BUTTON, "Next accent colour", ButtonKind::Primary, Interaction::new(false, false), &theme);
-    canvas.draw_text_in(Fonts::SMALL, Rect::new(24, 164, size.w - 48, 20), Align::Left, "A note to keep (saved when you press Enter):", palette::TEXT_DIM);
+    canvas.draw_text_in(Fonts::SMALL, Rect::new(24, 164, size.w - 48, 20), Align::Left, "A note to keep (saved when you press Enter):", palette::text_dim());
     note.paint(&mut canvas, NOTE_FIELD, "Type a note", &theme);
-    canvas.draw_text_in(Fonts::SMALL, Rect::new(24, size.h - 28, size.w - 48, 20), Align::Left, status, palette::TEXT_FAINT);
+    canvas.draw_text_in(Fonts::SMALL, Rect::new(24, size.h - 28, size.w - 48, 20), Align::Left, status, palette::text_faint());
 }
 
 fn main() -> ! {

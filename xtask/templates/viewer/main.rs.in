@@ -88,21 +88,21 @@ fn paint(window: &mut Window, viewer: &mut Viewer, theme: &Theme) {
     let size = window.size();
     let screen = Rect::new(0, 0, size.w, size.h);
     let mut canvas = window.canvas();
-    canvas.clear(palette::SURFACE);
+    canvas.clear(palette::surface());
     widgets::button(&mut canvas, OPEN_BUTTON, "Open...", ButtonKind::Primary, Interaction::new(false, false), theme);
     let title = viewer.document.as_ref().map_or("No file open (Ctrl+O)", |d| d.name.as_str());
-    canvas.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(OPEN_BUTTON.right() + 12, 6, size.w - 130, 32), Align::Left, title, palette::TEXT);
+    canvas.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(OPEN_BUTTON.right() + 12, 6, size.w - 130, 32), Align::Left, title, palette::text());
     let body = Rect::new(0, TOP_BAR, size.w, size.h - TOP_BAR - STATUS);
-    canvas.fill_rect(body, palette::SURFACE_SUNKEN);
+    canvas.fill_rect(body, palette::surface_sunken());
     let rows = Viewer::rows(size);
     if let Some(doc) = &viewer.document {
         viewer.scroll.clamp(doc.line_count(), rows);
         for (i, line) in doc.visible(viewer.scroll.top, rows).iter().enumerate() {
             let y = TOP_BAR + i as i32 * LINE_H;
-            canvas.draw_text(Fonts::MONO, Point::new(10, y + 2), line, palette::TEXT);
+            canvas.draw_text(Fonts::MONO, Point::new(10, y + 2), line, palette::text());
         }
     } else {
-        canvas.draw_text_in(Fonts::BODY, body.inset(16), Align::Left, "Press Ctrl+O or click Open to choose a file.", palette::TEXT_DIM);
+        canvas.draw_text_in(Fonts::BODY, body.inset(16), Align::Left, "Press Ctrl+O or click Open to choose a file.", palette::text_dim());
     }
     let status = match (&viewer.error, &viewer.document) {
         (Some(error), _) => error.clone(),
@@ -112,7 +112,7 @@ fn paint(window: &mut Window, viewer: &mut Viewer, theme: &Theme) {
         }
         _ => String::from("Ready"),
     };
-    let color = if viewer.error.is_some() { palette::DANGER } else { palette::TEXT_DIM };
+    let color = if viewer.error.is_some() { palette::danger() } else { palette::text_dim() };
     canvas.draw_text_in(Fonts::SMALL, Rect::new(10, size.h - STATUS, size.w - 20, STATUS), Align::Left, &status, color);
     if let Some(modal) = viewer.picker.as_mut() {
         modal.paint(&mut canvas, screen, theme);
