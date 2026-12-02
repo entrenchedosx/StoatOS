@@ -212,7 +212,7 @@ impl App for About {
         let header = Rect::new(0, 0, area.w, HEADER_H);
         canvas.fill_rect_paint(header, stoat_gfx::canvas::Paint::Vertical(palette::surface_raised(), palette::surface()));
         let logo = Rect::new(28, 24, 80, 80);
-        canvas.fill_rounded_rect(logo.translate(0, 4).outset(2), 24, Color::BLACK.with_alpha(70));
+        canvas.fill_rounded_rect(logo.translate(0, 4).outset(2), logo.h / 2, Color::BLACK.with_alpha(70));
         icons::draw_logo(canvas, logo, ctx.theme);
         canvas.draw_text(Fonts::DISPLAY, Point::new(128, 20), "StoatOS", palette::text());
         canvas.draw_text(Fonts::LARGE, Point::new(130, 72), &format!("Version {}", sysinfo::Build::VERSION), palette::text_dim());

@@ -17,7 +17,7 @@ use crate::apps::{App, AppCtx, AppEvent, AppKind, PaintCtx, Request};
 use crate::desktop::settings::Settings;
 use crate::ui::glass::{self, Blend, Material, Touch};
 use crate::ui::icons::{self, Glyph};
-use crate::ui::theme::{Fonts, Theme, metrics, palette};
+use crate::ui::theme::{Fonts, Theme, chrome, metrics, palette};
 
 pub type WindowId = u32;
 
@@ -955,9 +955,9 @@ struct ChromeState<'a> {
 /// The colour of a window control when its window is active.
 fn control_color(button: TitleButton) -> Color {
     match button {
-        TitleButton::Close => Color::hex(0xFF5F57),
-        TitleButton::Maximize => Color::hex(0x2ACB42),
-        TitleButton::Minimize => Color::hex(0xFEBC2E),
+        TitleButton::Close => chrome::CONTROL_CLOSE,
+        TitleButton::Maximize => chrome::CONTROL_MAXIMIZE,
+        TitleButton::Minimize => chrome::CONTROL_MINIMIZE,
     }
 }
 
@@ -972,7 +972,7 @@ fn draw_chrome(c: &mut Canvas, w: &ChromeState<'_>, theme: &Theme) {
         // A maximised window is copied to the screen as it is, with nothing
         // behind it, so its bar needs a body of its own; any other window's bar
         // is a sheen over the glass the compositor draws behind it.
-        view.clear(if w.maximized { Color::hex(0x242A34) } else { Color::TRANSPARENT });
+        view.clear(if w.maximized { chrome::TITLEBAR_MAXIMIZED } else { Color::TRANSPARENT });
         let (top, bottom) = if focused { (34, 10) } else { (16, 5) };
         view.fill_rect_paint(bar, Paint::Vertical(Color::WHITE.with_alpha(top), Color::WHITE.with_alpha(bottom)));
     }
@@ -994,7 +994,7 @@ fn draw_chrome(c: &mut Canvas, w: &ChromeState<'_>, theme: &Theme) {
         let hovered = w.hover == Some(button);
         let pressed = w.pressed == Some(button) && hovered;
         let center = rect.center();
-        let base = if focused || group_hover { control_color(button) } else { Color::hex(0x7D8594) };
+        let base = if focused || group_hover { control_color(button) } else { chrome::CONTROL_INACTIVE };
         let base = if pressed {
             base.darken(46)
         } else if hovered {

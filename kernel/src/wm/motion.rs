@@ -23,19 +23,10 @@
 //! live transition also stops immediately.
 
 use stoat_gfx::geom::Rect;
-use stoat_gfx::spring::{ONE, Spring, fx, lerp};
+use stoat_gfx::spring::{ONE, Spring, SpringCfg, fx, lerp};
 
 /// Spring constants, owned by the shared motion vocabulary.
 pub use crate::ui::motion::window as cfg;
-
-/// Scale a window starts opening from.
-const OPEN_SCALE: i32 = ONE * 92 / 100;
-/// How far a window rises while opening, in pixels.
-const OPEN_RISE: i32 = 14;
-/// Scale a window closes down to.
-const CLOSE_SCALE: i32 = ONE * 95 / 100;
-/// Fraction of the minimised window's size that is left at the dock.
-const MINIMIZED_SIZE: i32 = 40;
 
 /// The animation state of one window.
 #[derive(Clone, Debug)]
@@ -57,6 +48,8 @@ pub struct WindowAnim {
     /// (maximise, snap and restore move the frame in one step; this walks the
     /// picture there).
     pub geo: Spring,
+    /// Which shared geometry token the current `geo` transition uses.
+    geo_cfg: SpringCfg,
     /// Where the window was before the last geometry change.
     pub from: Rect,
     /// The dock button a minimising window collapses into, centre and size.
@@ -79,6 +72,7 @@ impl WindowAnim {
             lift: Spring::at(0),
             morph: Spring::at(ONE),
             geo: Spring::at(ONE),
+            geo_cfg: cfg::GEOMETRY,
             from: frame,
             dock: Rect::new(0, 0, 0, 0),
             velocity: (0, 0),
@@ -96,8 +90,8 @@ impl WindowAnim {
             self.morph.snap(ONE);
             return;
         }
-        self.scale = Spring::from_to(OPEN_SCALE, ONE);
-        self.rise = Spring::from_to(fx(OPEN_RISE), 0);
+        self.scale = Spring::from_to(cfg::OPEN_SCALE, ONE);
+        self.rise = Spring::from_to(fx(cfg::OPEN_RISE), 0);
         self.fade = Spring::from_to(0, ONE);
     }
 
@@ -117,10 +111,12 @@ impl WindowAnim {
 
     /// Starts the closing motion from wherever the window is now.
     pub fn close(&mut self, reduced: bool) {
-        self.scale.set_target(CLOSE_SCALE);
-        self.rise.set_target(fx(6));
+        self.scale.set_target(cfg::CLOSE_SCALE);
+        self.rise.set_target(fx(cfg::CLOSE_RISE));
         self.fade.set_target(0);
         if reduced {
+            self.scale.snap(cfg::CLOSE_SCALE);
+            self.rise.snap(fx(cfg::CLOSE_RISE));
             self.fade.snap(0);
         }
     }
@@ -137,8 +133,10 @@ impl WindowAnim {
         }
     }
 
-    /// The frame changed in one step from `old`: animate the picture across.
-    pub fn move_from(&mut self, old: Rect, current_visual: Rect, reduced: bool) {
+    /// The frame changed in one step from `old`: animate the picture across
+    /// with the shared geometry token for a maximise, restore or snap.
+    pub fn move_from_with(&mut self, old: Rect, current_visual: Rect, reduced: bool, token: SpringCfg) {
+        self.geo_cfg = token;
         if reduced {
             self.geo.snap(ONE);
             return;
@@ -180,7 +178,7 @@ impl WindowAnim {
         moving |= self.focus.step(&cfg::FOCUS, dt);
         moving |= self.lift.step(&cfg::LIFT, dt);
         moving |= self.morph.step(&cfg::MINIMIZE, dt);
-        moving |= self.geo.step(&cfg::GEOMETRY, dt);
+        moving |= self.geo.step(&self.geo_cfg, dt);
         // The light tilt relaxes on its own when the window stops.
         if self.velocity != (0, 0) {
             self.velocity = (self.velocity.0 * 7 / 8, self.velocity.1 * 7 / 8);
@@ -218,7 +216,7 @@ impl WindowAnim {
             return risen;
         }
         // Minimising: travel to a small rectangle at the dock button.
-        let size = (self.dock.w.max(MINIMIZED_SIZE), self.dock.h.max(MINIMIZED_SIZE));
+        let size = (self.dock.w.max(cfg::MINIMIZED_SIZE), self.dock.h.max(cfg::MINIMIZED_SIZE));
         let dock = Rect::new(self.dock.center().x - size.0 / 2, self.dock.center().y - size.1 / 2, size.0, size.1);
         lerp_rect(dock, risen, self.morph.value.clamp(0, ONE))
     }
@@ -390,17 +388,17 @@ mod tests {
         let new = Rect::new(0, 30, 1280, 700);
         let mut a = WindowAnim::at_rest(FRAME);
         a.step(0);
-        a.move_from(FRAME, FRAME, false);
+        a.move_from_with(FRAME, FRAME, false, cfg::GEOMETRY);
         assert_eq!(a.visual(new), FRAME, "starts where the window was");
         run(&mut a, 0, 3000, 16);
         assert_eq!(a.visual(new), new);
         // Interrupted: starts from the current picture, not the previous frame.
         let mut b = WindowAnim::at_rest(FRAME);
         b.step(0);
-        b.move_from(FRAME, FRAME, false);
+        b.move_from_with(FRAME, FRAME, false, cfg::GEOMETRY);
         run(&mut b, 0, 80, 16);
         let current = b.visual(new);
-        b.move_from(new, current, false);
+        b.move_from_with(new, current, false, cfg::GEOMETRY);
         assert_eq!(b.visual(FRAME), current);
     }
 
@@ -416,5 +414,75 @@ mod tests {
         b.step(0);
         b.step(10_000_000);
         assert!(b.opacity() <= ONE);
+    }
+
+    fn settle_in_frames(a: &mut WindowAnim, limit: u32) -> u32 {
+        let mut now = 0;
+        for frame in 1..=limit {
+            now += 16;
+            if !a.step(now) {
+                return frame;
+            }
+        }
+        limit + 1
+    }
+
+    #[test]
+    fn every_window_lifecycle_transition_settles_inside_its_budget() {
+        use crate::ui::motion::{
+            WINDOW_CLOSE_BUDGET_FRAMES, WINDOW_MAXIMIZE_BUDGET_FRAMES, WINDOW_MINIMIZE_BUDGET_FRAMES, WINDOW_OPEN_BUDGET_FRAMES,
+            WINDOW_RESTORE_BUDGET_FRAMES,
+        };
+
+        let mut open = WindowAnim::at_rest(FRAME);
+        open.open(false);
+        assert!(settle_in_frames(&mut open, WINDOW_OPEN_BUDGET_FRAMES) <= WINDOW_OPEN_BUDGET_FRAMES);
+
+        let mut close = WindowAnim::at_rest(FRAME);
+        close.step(0);
+        close.close(false);
+        assert!(settle_in_frames(&mut close, WINDOW_CLOSE_BUDGET_FRAMES) <= WINDOW_CLOSE_BUDGET_FRAMES);
+
+        let dock = Rect::new(500, 740, 44, 44);
+        let mut minimize = WindowAnim::at_rest(FRAME);
+        minimize.step(0);
+        minimize.set_minimized(true, dock, false);
+        assert!(settle_in_frames(&mut minimize, WINDOW_MINIMIZE_BUDGET_FRAMES) <= WINDOW_MINIMIZE_BUDGET_FRAMES);
+        minimize.set_minimized(false, dock, false);
+        assert!(settle_in_frames(&mut minimize, WINDOW_RESTORE_BUDGET_FRAMES) <= WINDOW_RESTORE_BUDGET_FRAMES);
+
+        let mut maximize = WindowAnim::at_rest(FRAME);
+        maximize.step(0);
+        maximize.move_from_with(FRAME, FRAME, false, cfg::MAXIMIZE);
+        assert!(settle_in_frames(&mut maximize, WINDOW_MAXIMIZE_BUDGET_FRAMES) <= WINDOW_MAXIMIZE_BUDGET_FRAMES);
+        maximize.move_from_with(Rect::new(0, 30, 1280, 700), FRAME, false, cfg::RESTORE);
+        assert!(settle_in_frames(&mut maximize, WINDOW_RESTORE_BUDGET_FRAMES) <= WINDOW_RESTORE_BUDGET_FRAMES);
+    }
+
+    #[test]
+    fn reduced_motion_settles_every_lifecycle_transition_without_a_frame() {
+        let mut a = WindowAnim::at_rest(FRAME);
+        a.open(true);
+        assert!(a.is_identity());
+        a.set_focused(true, true);
+        assert_eq!(a.focus.value, ONE);
+        a.set_focused(false, true);
+        assert_eq!(a.focus.value, 0);
+        a.set_carried(true, true);
+        assert_eq!(a.lift.value, ONE);
+        a.set_carried(false, true);
+        assert_eq!(a.lift.value, 0);
+        let dock = Rect::new(500, 740, 44, 44);
+        a.set_minimized(true, dock, true);
+        assert_eq!(a.morph.value, 0);
+        a.set_minimized(false, dock, true);
+        assert_eq!(a.morph.value, ONE);
+        a.move_from_with(FRAME, FRAME, true, cfg::MAXIMIZE);
+        assert_eq!(a.geo.value, ONE);
+        a.move_from_with(Rect::new(0, 30, 1280, 700), FRAME, true, cfg::RESTORE);
+        assert_eq!(a.geo.value, ONE);
+        a.close(true);
+        assert!(a.closed());
+        assert!(!a.step(0), "a reduced lifecycle must not need another frame");
     }
 }

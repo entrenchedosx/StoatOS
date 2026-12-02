@@ -24,7 +24,7 @@ use stoat_input::{Button, Key, PointerKind};
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
 use crate::installer::{self, TargetInfo};
-use crate::ui::theme::{Fonts, palette};
+use crate::ui::theme::{Fonts, metrics, palette};
 use crate::ui::widgets::{self, ButtonKind, Interaction};
 
 /// One progress step. Large enough to finish quickly, small enough that the
@@ -443,8 +443,8 @@ impl OsInstaller {
         if enabled {
             widgets::button(canvas, rect, label, ButtonKind::Primary, Interaction::new(hover, false), ctx.theme);
         } else {
-            canvas.fill_rounded_rect(rect, 8, palette::surface_raised());
-            canvas.stroke_rounded_rect(rect, 8, 1, palette::border());
+            canvas.fill_rounded_rect(rect, metrics::RADIUS_MD, palette::surface_raised());
+            canvas.stroke_rounded_rect(rect, metrics::RADIUS_MD, 1, palette::border());
             canvas.draw_text_in(Fonts::BODY, rect, Align::Center, label, palette::text_faint());
         }
     }
@@ -605,7 +605,11 @@ impl App for OsInstaller {
                 for (index, (edition, description)) in options.iter().enumerate() {
                     let rect = self.edition_rect(index, size);
                     let selected = self.edition == *edition;
-                    canvas.fill_rounded_rect(rect, 10, if selected { palette::surface_pressed() } else { palette::surface_raised() });
+                    canvas.fill_rounded_rect(
+                        rect,
+                        metrics::RADIUS_LG,
+                        if selected { palette::surface_pressed() } else { palette::surface_raised() },
+                    );
                     canvas.stroke_rounded_rect(
                         rect,
                         10,
@@ -694,9 +698,9 @@ impl App for OsInstaller {
                     y += 20;
                 }
                 let check = self.confirm_rect(size);
-                canvas.stroke_rounded_rect(check, 3, 1, palette::border_strong());
+                canvas.stroke_rounded_rect(check, metrics::RADIUS_XS, 1, palette::border_strong());
                 if self.armed {
-                    canvas.fill_rounded_rect(check.inset(4), 2, ctx.theme.accent);
+                    canvas.fill_rounded_rect(check.inset(4), metrics::RADIUS_XS, ctx.theme.accent);
                 }
                 canvas.draw_text(
                     Fonts::SMALL,
@@ -723,7 +727,7 @@ impl App for OsInstaller {
                 canvas.draw_text(Fonts::SMALL, Point::new(24, y), &format!("{phase} the system image"), palette::text_dim());
                 y += 24;
                 let bar = Rect::new(24, y, size.w - 48, 16);
-                canvas.fill_rounded_rect(bar, 8, palette::surface_raised());
+                canvas.fill_rounded_rect(bar, metrics::RADIUS_MD, palette::surface_raised());
                 let fill = (bar.w as i64 * percent as i64 / 100) as i32;
                 if fill > 0 {
                     canvas.fill_rounded_rect(Rect::new(bar.x, bar.y, fill, bar.h), 8, ctx.theme.accent);

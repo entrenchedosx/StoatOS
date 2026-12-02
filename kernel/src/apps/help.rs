@@ -43,6 +43,7 @@ Use the search box on the left to find a topic. Every shortcut listed in this he
 - Super+Left / Super+Right: snap the window to the left or right half.\n\
 - Super+Up / Super+Down: make the window larger or smaller.\n\
 - Ctrl+Alt+T: open a new Terminal.\n\
+- F1: open this shortcut reference at any time.\n\
 - Drag a window by its title bar; drag it to the screen edge to snap it.\n\
 - Right-click the desktop for the desktop menu.\n\
 Dock: the launcher button is on the left, then pinned applications, then one button per open window. Right-click a pinned application and choose Unpin from dock. In the launcher, right-click an entry or press Ctrl+P to pin or unpin it. Pins are saved and survive a restart; the pin of an uninstalled application disappears on its own.",
@@ -361,7 +362,13 @@ impl App for Help {
         // Body.
         let body = self.body_rect();
         let Some(&topic) = self.matches.get(self.selected) else {
-            canvas.draw_text_in(Fonts::BODY, body, Align::Left, "Nothing matches your search. Press Esc to clear it.", palette::text_dim());
+            widgets::empty_state(
+                canvas,
+                body,
+                "Nothing matches your search",
+                "Try a shorter word, or press Esc to show every topic.",
+                theme,
+            );
             return;
         };
         canvas.draw_text(Fonts::TITLE, Point::new(body.x, body.y), TOPICS[topic].0, palette::text());

@@ -24,7 +24,7 @@ use stoat_gfx::geom::{Point, Rect, Size};
 use stoat_input::{Button, Key, PointerKind};
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
-use crate::ui::theme::{Fonts, palette};
+use crate::ui::theme::{Fonts, metrics, palette};
 use crate::ui::widgets::{self, ButtonKind, Interaction};
 
 /// The tools this build of the operating system knows how to present. An entry
@@ -259,9 +259,9 @@ impl App for SecurityTools {
             let entry = &KNOWN[row.known];
             let rect = self.row_rect(index);
             let selected = index == self.selected;
-            canvas.fill_rounded_rect(rect, 8, if selected { ctx.theme.accent_lo } else { palette::surface_raised() });
+            canvas.fill_rounded_rect(rect, metrics::RADIUS_MD, if selected { ctx.theme.accent_lo } else { palette::surface_raised() });
             if selected {
-                canvas.stroke_rounded_rect(rect, 8, 1, ctx.theme.accent);
+                canvas.stroke_rounded_rect(rect, metrics::RADIUS_MD, 1, ctx.theme.accent);
             }
             canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(rect.x + 12, rect.y + 6), entry.name, palette::text());
             let status = if row.installed { format!("version {}", row.version) } else { String::from("Not installed") };
@@ -275,7 +275,7 @@ impl App for SecurityTools {
 
         // Detail panel.
         let panel = Rect::new(332, 74, size.w - 348, size.h - 146);
-        canvas.fill_rounded_rect(panel, 10, palette::surface_raised());
+        canvas.fill_rounded_rect(panel, metrics::RADIUS_LG, palette::surface_raised());
         if let Some(row) = self.selected_row() {
             let entry = &KNOWN[row.known];
             let mut y = panel.y + 14;
@@ -318,8 +318,8 @@ impl App for SecurityTools {
         if can_launch {
             widgets::button(canvas, self.launch_rect(), "Open", ButtonKind::Primary, Interaction::new(self.hover_launch, false), ctx.theme);
         } else {
-            canvas.fill_rounded_rect(self.launch_rect(), 8, palette::surface_raised());
-            canvas.stroke_rounded_rect(self.launch_rect(), 8, 1, palette::border());
+            canvas.fill_rounded_rect(self.launch_rect(), metrics::RADIUS_MD, palette::surface_raised());
+            canvas.stroke_rounded_rect(self.launch_rect(), metrics::RADIUS_MD, 1, palette::border());
             canvas.draw_text_in(Fonts::BODY, self.launch_rect(), Align::Center, "Open", palette::text_faint());
         }
     }

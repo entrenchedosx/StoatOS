@@ -777,7 +777,13 @@ impl App for Processes {
             }
         }
         if self.rows.is_empty() {
-            canvas.draw_text_in(Fonts::BODY, lay.list, Align::Center, "No programs are running", palette::text_dim());
+            crate::ui::widgets::empty_state(
+                canvas,
+                lay.list,
+                "No programs are running",
+                "Open an app from the dock or launcher to see it here.",
+                ctx.theme,
+            );
         }
 
         self.end.paint(canvas, lay.end, ctx.theme, false);

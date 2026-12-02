@@ -1322,7 +1322,7 @@ impl App for Terminal {
         // Find bar.
         if let Some(find) = &self.find {
             let bar = Rect::new(PADDING, 4, self.size.w - 2 * PADDING - SCROLLBAR_W, line_h + 8);
-            canvas.fill_rounded_rect(bar, metrics::CONTROL_RADIUS, Color::rgb(34, 44, 58));
+            canvas.fill_rounded_rect(bar, metrics::CONTROL_RADIUS, palette::surface_hover());
             canvas.stroke_rounded_rect(bar, metrics::CONTROL_RADIUS, 1, ctx.theme.accent);
             let status = if find.query.is_empty() {
                 String::from("type to search")
@@ -1333,7 +1333,7 @@ impl App for Terminal {
             };
             let text = alloc::format!("Find: {}_   {status}   Enter next, Shift+Enter previous, Esc close", find.query);
             let baseline = bar.y + 4 + (line_h + face.cap_height()) / 2;
-            canvas.draw_text_grid(face, bar.x + 8, baseline, &text, palette::TERM_TEXT);
+            canvas.draw_text_grid(face, bar.x + 8, baseline, &text, palette::text());
         }
         self.menu.paint(canvas, ctx.theme);
     }

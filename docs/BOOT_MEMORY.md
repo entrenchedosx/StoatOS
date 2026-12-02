@@ -477,3 +477,22 @@ initramfs to **2822 KiB** (was 2795 KiB) against `MODULE_BUDGET_KIB` **2856
 KiB**: **34 KiB** of headroom. The feature adds no boot module and does not
 change the 512 MiB `--package` image, which already carried the packages the
 catalogue lists.
+
+## Phase 58: Window lifecycle motion, shared identity and discoverability
+
+The product image is **2837 KiB** against `MODULE_BUDGET_KIB` **2856 KiB**:
+**19 KiB** of headroom, payload **5921 KiB**. The lifecycle and identity work
+grew the app binaries, so the archive paid for it rather than spending the
+remaining budget:
+
+* the stale `Documents/status.txt` was removed (it still described Ring 3 and
+  storage as unimplemented);
+* directory members are no longer stored explicitly, because the kernel's tar
+  unpacker creates every parent through `create_dir_all` before writing a file;
+  this removes one 512-byte header per directory;
+* seed files at or above 256 bytes are packed with the existing `.z` convention
+  when it saves at least 64 bytes, so `Welcome.txt`, the shortcut sheet and the
+  third-party notice all inflate to their original paths at boot.
+
+`cargo xtask image` rebuilds and verifies the archive round-trip, including the
+compressed seed files. The 128 MiB budget and `MODULE_BUDGET_KIB` are unchanged.

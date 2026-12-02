@@ -63,6 +63,7 @@ pub mod palette {
         warning, WARNING: 0xe3b341, 0x8a5c00;
         selection, SELECTION: 0x6aa9da, 0x3d7fae;
         selection_hi, SELECTION_HI: 0x8ccbfa, 0x1f5d86;
+        knob, KNOB: 0xe4e7ec, 0xffffff;
     }
 
     /// Terminal colours.
@@ -72,6 +73,39 @@ pub mod palette {
     pub const TERM_DIM: Color = Color::hex(0xb5c4b6);
     pub const TERM_ERROR: Color = Color::hex(0xf38d80);
     pub const TERM_OK: Color = Color::hex(0xa7cca7);
+}
+
+/// Window controls and boot surfaces. These are shared chrome, not a private
+/// palette: every window draws the same controls and every boot screen uses the
+/// same ink and ground as the desktop.
+pub mod chrome {
+    use stoat_gfx::color::Color;
+
+    pub const TITLEBAR_MAXIMIZED: Color = Color::hex(0x242A34);
+    pub const CONTROL_CLOSE: Color = Color::hex(0xFF5F57);
+    pub const CONTROL_MAXIMIZE: Color = Color::hex(0x2ACB42);
+    pub const CONTROL_MINIMIZE: Color = Color::hex(0xFEBC2E);
+    pub const CONTROL_INACTIVE: Color = Color::hex(0x7D8594);
+
+    pub const BOOT_GROUND: Color = Color::hex(0x17241e);
+    pub const BOOT_INK: Color = Color::hex(0xf3eee0);
+    pub const PANIC_GROUND: Color = Color::hex(0x120A0C);
+    pub const PANIC_ACCENT: Color = Color::hex(0xF5A524);
+    pub const PANIC_INK: Color = Color::hex(0xE8E9EC);
+    pub const PANIC_DIM: Color = Color::hex(0x9AA0AB);
+}
+
+/// Syntax roles shared by code-editing surfaces. These are semantic colours,
+/// not a second app palette: a keyword reads the same in every editor.
+#[allow(dead_code)] // Part of the shared SDK surface; only editors consume it.
+pub mod syntax {
+    use stoat_gfx::color::Color;
+
+    pub const COMMENT: Color = Color::hex(0x7E8B9E);
+    pub const STRING: Color = Color::hex(0x9BD17F);
+    pub const NUMBER: Color = Color::hex(0xE0A458);
+    pub const KEYWORD: Color = Color::hex(0x8CB4F0);
+    pub const PREPROCESSOR: Color = Color::hex(0xC792EA);
 }
 
 /// Accent colour presets offered by Stoat Settings.
@@ -84,6 +118,10 @@ pub const ACCENT_PRESETS: [(&str, u32); 7] = [
     ("Mist", 0xa2bedc),
     ("Heather", 0xb9accd),
 ];
+
+/// The accent used before the user chooses one, and by surfaces that need a
+/// compile-time accent colour.
+pub const DEFAULT_ACCENT: Color = Color::hex(ACCENT_PRESETS[0].1);
 
 /// The current theme: fixed palette plus the user's accent.
 #[derive(Clone, Copy, Debug)]
@@ -108,7 +146,7 @@ impl Theme {
 
 impl Default for Theme {
     fn default() -> Self {
-        Self::from_rgb(ACCENT_PRESETS[0].1)
+        Self::new(DEFAULT_ACCENT)
     }
 }
 
@@ -164,6 +202,7 @@ pub mod metrics {
     pub const RADIUS_MD: i32 = 8;
     pub const RADIUS_LG: i32 = 10;
     pub const RADIUS_XL: i32 = 12;
+    pub const RADIUS_ICON: i32 = 11;
     pub const RADIUS_OVERLAY: i32 = 14;
     pub const RADIUS_PILL: i32 = 22;
 

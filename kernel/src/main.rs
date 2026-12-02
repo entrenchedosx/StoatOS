@@ -188,18 +188,18 @@ pub extern "C" fn kernel_main() -> ! {
     panic_screen::install(fb);
     log::info!("display", "{}x{} {} bpp framebuffer, write-combined", fb.width, fb.height, fb.bits_per_pixel);
     {
-        use stoat_gfx::{Color, Point};
-        use ui::theme::{Fonts, Theme};
+        use stoat_gfx::Point;
+        use ui::theme::{Fonts, Theme, chrome};
 
         let size = display.size();
         let bounds = Rect::new(0, 0, size.w, size.h);
         let mut canvas = display.canvas();
-        canvas.clear(Color::hex(0x17241e));
+        canvas.clear(chrome::BOOT_GROUND);
         let mark = Rect::new((size.w - 56) / 2, (size.h - 100) / 2, 56, 56);
         ui::icons::draw_logo(&mut canvas, mark, &Theme::default());
         let name = "StoatOS";
         let name_width = Fonts::HEADING.text_width(name);
-        canvas.draw_text(Fonts::HEADING, Point::new((size.w - name_width) / 2, mark.bottom() + 12), name, Color::hex(0xf3eee0));
+        canvas.draw_text(Fonts::HEADING, Point::new((size.w - name_width) / 2, mark.bottom() + 12), name, chrome::BOOT_INK);
         display.present(&[bounds]);
     }
 

@@ -562,7 +562,11 @@ impl Taskbar {
         match slot {
             Slot::Launcher => {
                 if state.launcher_open || state.hover == Some(TaskbarHit::Launcher) {
-                    c.fill_rounded_rect(cell.inset(1), 11, Color::WHITE.with_alpha(if state.launcher_open { 40 } else { 24 }));
+                    c.fill_rounded_rect(
+                        cell.inset(1),
+                        metrics::RADIUS_ICON,
+                        Color::WHITE.with_alpha(if state.launcher_open { 40 } else { 24 }),
+                    );
                 }
                 icons::draw_logo(c, icon.inset(1), theme);
             }
@@ -570,7 +574,7 @@ impl Taskbar {
                 let Some(pin) = self.pins.get(i) else { return };
                 let hovered = state.hover == Some(TaskbarHit::Pin(i));
                 if hovered {
-                    c.fill_rounded_rect(cell.inset(1), 11, Color::WHITE.with_alpha(20));
+                    c.fill_rounded_rect(cell.inset(1), metrics::RADIUS_ICON, Color::WHITE.with_alpha(20));
                 }
                 match (&pin.kind, &pin.icon) {
                     (Some(kind), _) => icons::draw_app_icon(c, kind.icon(), icon, theme),
@@ -600,7 +604,7 @@ impl Taskbar {
                 } else {
                     Color::WHITE.with_alpha(10)
                 };
-                c.fill_rounded_rect(cell, 11, fill);
+                c.fill_rounded_rect(cell, metrics::RADIUS_ICON, fill);
                 if w.is_minimized() {
                     // A minimised window is drawn dimmer: it is on its way back.
                     icons::draw_app_icon(c, w.kind.icon(), icon, theme);

@@ -8,11 +8,10 @@
 //! window rather than pretending to be an editor or an About page.
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
-use crate::ui::theme::Fonts;
+use crate::ui::theme::palette;
+use crate::ui::widgets;
 use alloc::string::String;
 use stoat_gfx::canvas::Canvas;
-use stoat_gfx::color::Color;
-use stoat_gfx::geom::Point;
 
 pub struct ExternalHost;
 
@@ -33,9 +32,14 @@ impl App for ExternalHost {
 
     fn on_event(&mut self, _event: &AppEvent, _ctx: &mut AppCtx) {}
 
-    fn paint(&mut self, canvas: &mut Canvas<'_>, _ctx: &PaintCtx) {
-        canvas.fill_rect(canvas.bounds(), Color::hex(0x14181F));
-        canvas.draw_text(&Fonts::HEADING, Point::new(28, 40), "External application", Color::WHITE);
-        canvas.draw_text(&Fonts::BODY, Point::new(28, 80), "This window is owned by a Ring 3 process.", Color::hex(0xD8DDE6));
+    fn paint(&mut self, canvas: &mut Canvas<'_>, ctx: &PaintCtx) {
+        canvas.clear(palette::surface());
+        widgets::empty_state(
+            canvas,
+            canvas.bounds(),
+            "Drawn by an application",
+            "This window is owned by a Ring 3 process; its app supplies the content.",
+            ctx.theme,
+        );
     }
 }

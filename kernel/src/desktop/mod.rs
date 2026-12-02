@@ -34,7 +34,7 @@ use crate::ui::cursor::{CursorKind, Cursors};
 use crate::ui::glass::{self};
 use crate::ui::menu::{ContextMenu, MenuEvent, MenuItem};
 use crate::ui::motion::{self, OVERLAY_OPEN, OVERLAY_SHADOW, TOOLTIP_DELAY_MS};
-use crate::ui::theme::{Fonts, Theme, palette};
+use crate::ui::theme::{Fonts, Theme, metrics, palette};
 use crate::ui::wallpaper;
 use crate::ui::widgets;
 use crate::wm::window::SnapSide;
@@ -435,7 +435,7 @@ impl Desktop {
             let hit = self.taskbar.hit_test(p, self.wm.windows())?;
             let anchor = self.taskbar.rect_of(hit, self.wm.windows());
             let label = match hit {
-                TaskbarHit::Launcher => String::from("Apps"),
+                TaskbarHit::Launcher => String::from("Apps · Super"),
                 TaskbarHit::Pin(i) => format!("Open {}", self.taskbar.pins().get(i)?.name),
                 TaskbarHit::Window(id) => {
                     let window = self.wm.windows().iter().find(|w| w.id == id)?;
@@ -445,7 +445,7 @@ impl Desktop {
                         format!("Switch to {}", window.title)
                     }
                 }
-                TaskbarHit::Tray => String::from("Time (UTC). Click to open Settings"),
+                TaskbarHit::Tray => String::from("Time (UTC) · F1 for shortcuts"),
                 TaskbarHit::Volume => {
                     let info = crate::audio::info();
                     if info.muted {
@@ -663,6 +663,10 @@ impl Desktop {
         if ev.pressed && !ev.repeat {
             let m = ev.modifiers;
             match ev.key {
+                Key::F1 => {
+                    self.open_app(AppKind::Help, Some("shortcuts"), now_ms);
+                    return;
+                }
                 Key::Tab if m.alt() => {
                     self.wm.cycle_focus(m.shift(), &mut env!(self, now_ms));
                     return;
@@ -1143,6 +1147,7 @@ impl Desktop {
             MenuItem::new("Refresh", ""),
             icons,
             MenuItem::new("Change wallpaper", ""),
+            MenuItem::new("Keyboard shortcuts", "F1").separated(),
             MenuItem::new("Open Terminal", "").separated(),
             MenuItem::new("Open Settings", ""),
         ]);
@@ -1246,8 +1251,9 @@ impl Desktop {
                 self.settings.wallpaper = styles[(current + 1) % styles.len()];
                 self.apply_settings(now_ms);
             }
-            4 => self.open_app(AppKind::Terminal, None, now_ms),
-            5 => self.open_app(AppKind::Settings, None, now_ms),
+            4 => self.open_app(AppKind::Help, Some("shortcuts"), now_ms),
+            5 => self.open_app(AppKind::Terminal, None, now_ms),
+            6 => self.open_app(AppKind::Settings, None, now_ms),
             _ => {}
         }
     }
@@ -1727,9 +1733,14 @@ impl Desktop {
             c.stroke_rect(rect, 2, self.theme.accent);
         }
         if let Some((card, label)) = self.drag_preview_rect() {
-            c.fill_rounded_rect(card.translate(0, 2), 8, stoat_gfx::color::Color::BLACK.with_alpha(90));
-            c.fill_rounded_rect(card, 8, palette::surface_raised());
-            c.stroke_rounded_rect(card, 8, 1, if self.wm.drag_highlight().is_some() { self.theme.accent } else { palette::danger() });
+            c.fill_rounded_rect(card.translate(0, 2), metrics::RADIUS_MD, stoat_gfx::color::Color::BLACK.with_alpha(90));
+            c.fill_rounded_rect(card, metrics::RADIUS_MD, palette::surface_raised());
+            c.stroke_rounded_rect(
+                card,
+                metrics::RADIUS_MD,
+                1,
+                if self.wm.drag_highlight().is_some() { self.theme.accent } else { palette::danger() },
+            );
             c.draw_text_in(Fonts::SMALL, card.inset_xy(10, 0), Align::Left, &label, palette::text());
         }
 

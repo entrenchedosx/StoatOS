@@ -15,7 +15,7 @@ use stoat_util::calc;
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
 use crate::clipboard;
-use crate::ui::theme::{Fonts, palette};
+use crate::ui::theme::{Fonts, metrics, palette};
 use crate::ui::widgets::{self, ButtonKind, Interaction};
 
 const PAD: i32 = 14;
@@ -190,8 +190,8 @@ impl App for Calculator {
         let theme = ctx.theme;
         canvas.clear(palette::surface());
         let display = Rect::new(PAD, PAD, self.size.w - 2 * PAD, DISPLAY_H - PAD);
-        canvas.fill_rounded_rect(display, 8, palette::surface_sunken());
-        canvas.stroke_rounded_rect(display, 8, 1, palette::border());
+        canvas.fill_rounded_rect(display, metrics::RADIUS_MD, palette::surface_sunken());
+        canvas.stroke_rounded_rect(display, metrics::RADIUS_MD, 1, palette::border());
         // The expression, right-aligned, showing its end when it is long.
         let shown: String = {
             let chars: alloc::vec::Vec<char> = self.text.chars().collect();

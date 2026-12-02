@@ -25,7 +25,7 @@ use crate::fs::UserFs;
 use crate::ui::cursor::CursorKind;
 use crate::ui::icons::{self, Glyph};
 use crate::ui::menu::{ContextMenu, MenuEvent, MenuItem};
-use crate::ui::theme::{Fonts, palette};
+use crate::ui::theme::{Fonts, metrics, palette};
 use crate::ui::widgets::{self, ButtonKind, Interaction};
 
 /// The archive extractor writes through the same VFS facade as Files. The impl
@@ -147,11 +147,7 @@ impl Archive {
             Ok(bytes) => match Zip::open(bytes) {
                 Ok(zip) => {
                     archive.entry_bytes = zip.entries().iter().map(|entry| entry.size).sum();
-                    archive.status = format!(
-                        "{} · {}",
-                        human::count(zip.entries().len(), "entry"),
-                        human::bytes(archive.entry_bytes)
-                    );
+                    archive.status = format!("{} · {}", human::count(zip.entries().len(), "entry"), human::bytes(archive.entry_bytes));
                     crate::log::info!(
                         "archive",
                         "opened {path} ({} entries, {} bytes, {} unsafe)",
@@ -161,10 +157,7 @@ impl Archive {
                     );
                     if zip.unsafe_entries() > 0 {
                         archive.tone = Tone::Error;
-                        archive.status = format!(
-                            "{} entry(s) would be refused: unsafe paths or size limits",
-                            zip.unsafe_entries()
-                        );
+                        archive.status = format!("{} entry(s) would be refused: unsafe paths or size limits", zip.unsafe_entries());
                     }
                     archive.zip = Some(zip);
                 }
@@ -314,9 +307,7 @@ impl Archive {
             }
             Err(error) => {
                 let message = match error {
-                    zip::ZipError::WouldOverwrite => {
-                        String::from("Nothing was extracted: at least one file already exists in that folder")
-                    }
+                    zip::ZipError::WouldOverwrite => String::from("Nothing was extracted: at least one file already exists in that folder"),
                     zip::ZipError::UnsafeEntry => {
                         String::from("Nothing was extracted: the archive contains an unsafe path or an entry over the size limit")
                     }
@@ -332,11 +323,7 @@ impl Archive {
 
     fn open_menu(&mut self, point: Point) {
         let valid = self.zip.is_some();
-        let extract = if valid {
-            MenuItem::new("Extract all", "Enter")
-        } else {
-            MenuItem::new("Extract all", "Enter").disabled()
-        };
+        let extract = if valid { MenuItem::new("Extract all", "Enter") } else { MenuItem::new("Extract all", "Enter").disabled() };
         let items = Vec::from([extract, MenuItem::new("Close", "")]);
         self.menu.open(items, point, Rect::new(0, 0, self.size.w, self.size.h));
         crate::log::info!("archive", "context menu opened at ({},{})", point.x, point.y);
@@ -491,7 +478,8 @@ impl Archive {
             }
             PointerKind::Scroll(notches) => {
                 let delta = notches as i32 * 2;
-                self.scroll = if delta >= 0 { self.scroll.saturating_sub(delta as usize) } else { self.scroll.saturating_add((-delta) as usize) };
+                self.scroll =
+                    if delta >= 0 { self.scroll.saturating_sub(delta as usize) } else { self.scroll.saturating_add((-delta) as usize) };
                 self.clamp_scroll();
             }
             _ => {}
@@ -506,10 +494,7 @@ fn default_destination(path: &str) -> String {
     let Some((parent, name)) = path::split_parent(path) else {
         return String::from("/home/stoat");
     };
-    let stem = name
-        .strip_suffix(".zip")
-        .or_else(|| name.strip_suffix(".ZIP"))
-        .unwrap_or(name);
+    let stem = name.strip_suffix(".zip").or_else(|| name.strip_suffix(".ZIP")).unwrap_or(name);
     path::join(parent, stem)
 }
 
@@ -523,11 +508,7 @@ impl App for Archive {
     }
 
     fn cursor_at(&self, point: Point) -> CursorKind {
-        if matches!(self.target_at(point), Some(Target::Destination)) {
-            CursorKind::IBeam
-        } else {
-            CursorKind::Arrow
-        }
+        if matches!(self.target_at(point), Some(Target::Destination)) { CursorKind::IBeam } else { CursorKind::Arrow }
     }
 
     fn on_event(&mut self, event: &AppEvent, ctx: &mut AppCtx) {
@@ -602,9 +583,9 @@ impl App for Archive {
                     continue;
                 }
                 if self.selected == Some(index) {
-                    view.fill_rounded_rect(row, 5, palette::surface_hover());
+                    view.fill_rounded_rect(row, metrics::RADIUS_SM, palette::surface_hover());
                 } else if self.hover == Some(Target::Row(index)) {
-                    view.fill_rounded_rect(row, 5, palette::surface_raised());
+                    view.fill_rounded_rect(row, metrics::RADIUS_SM, palette::surface_raised());
                 }
                 let icon = if entry.kind == stoat_vfs::NodeKind::Directory { Glyph::Folder } else { Glyph::File };
                 icons::draw_glyph(
@@ -615,18 +596,8 @@ impl App for Archive {
                     theme,
                 );
                 let name_color = if entry.safe { palette::text() } else { palette::danger() };
-                let name = if let Some(problem) = entry.problem {
-                    format!("{}  ({problem})", entry.name)
-                } else {
-                    entry.name.clone()
-                };
-                view.draw_text_in(
-                    Fonts::BODY,
-                    Rect::new(row.x + 36, row.y, row.w - 36 - 230, row.h),
-                    Align::Left,
-                    &name,
-                    name_color,
-                );
+                let name = if let Some(problem) = entry.problem { format!("{}  ({problem})", entry.name) } else { entry.name.clone() };
+                view.draw_text_in(Fonts::BODY, Rect::new(row.x + 36, row.y, row.w - 36 - 230, row.h), Align::Left, &name, name_color);
                 let method = entry.method_name();
                 view.draw_text_in(
                     Fonts::SMALL,
@@ -663,7 +634,7 @@ impl App for Archive {
             );
             if self.focus == Focus::Destination && self.destination_selected {
                 let inner = self.destination_rect().inset_xy(8, 5);
-                canvas.fill_rounded_rect(inner, 3, theme.accent.with_alpha(65));
+                canvas.fill_rounded_rect(inner, metrics::RADIUS_XS, theme.accent.with_alpha(65));
             }
             let st = Interaction::new(self.hover == Some(Target::Extract), self.pressed == Some(Target::Extract));
             widgets::button(canvas, self.button_rect(), "Extract", ButtonKind::Primary, st, theme);

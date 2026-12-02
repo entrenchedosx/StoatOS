@@ -30,7 +30,7 @@ use stoat_util::textbuf::{Pos, TextBuffer, TextHistory};
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
 use crate::process;
-use crate::ui::theme::Fonts;
+use crate::ui::theme::{DEFAULT_ACCENT, Fonts, palette, syntax};
 
 const HOME: &str = "/home/stoat";
 const DEFAULT_PROJECT: &str = "/home/stoat/Projects";
@@ -49,24 +49,24 @@ const OUTPUT_H: i32 = 132;
 const ROW_H: i32 = 19;
 const PROMPT_H: i32 = 30;
 
-const BG: Color = Color::hex(0x14181F);
-const PANEL: Color = Color::hex(0x1B2029);
-const PANEL_ALT: Color = Color::hex(0x171C23);
-const GUTTER: Color = Color::hex(0x171B22);
-const LINE_HL: Color = Color::hex(0x1E242E);
-const BORDER: Color = Color::hex(0x343B46);
-const TEXT: Color = Color::hex(0xD8DDE6);
-const DIM: Color = Color::hex(0x989FAB);
-const FAINT: Color = Color::hex(0x687080);
-const ACCENT: Color = Color::hex(0xF5A524);
-const SELECT: Color = Color::hex(0x33405A);
-const COMMENT: Color = Color::hex(0x7E8B9E);
-const STRING: Color = Color::hex(0x9BD17F);
-const NUMBER: Color = Color::hex(0xE0A458);
-const KEYWORD: Color = Color::hex(0x8CB4F0);
-const PREPROC: Color = Color::hex(0xC792EA);
-const OK: Color = Color::hex(0x7EE787);
-const ERROR: Color = Color::hex(0xFF7B72);
+const BG: Color = palette::SURFACE_SUNKEN;
+const PANEL: Color = palette::SURFACE;
+const PANEL_ALT: Color = palette::SURFACE_SUNKEN;
+const GUTTER: Color = palette::SURFACE_SUNKEN;
+const LINE_HL: Color = palette::SURFACE_HOVER;
+const BORDER: Color = palette::BORDER;
+const TEXT: Color = palette::TEXT;
+const DIM: Color = palette::TEXT_DIM;
+const FAINT: Color = palette::TEXT_FAINT;
+const ACCENT: Color = DEFAULT_ACCENT;
+const SELECT: Color = palette::SELECTION;
+const COMMENT: Color = syntax::COMMENT;
+const STRING: Color = syntax::STRING;
+const NUMBER: Color = syntax::NUMBER;
+const KEYWORD: Color = syntax::KEYWORD;
+const PREPROC: Color = syntax::PREPROCESSOR;
+const OK: Color = palette::SUCCESS;
+const ERROR: Color = palette::DANGER;
 
 const KEYWORDS: &[&str] = &[
     "auto",
@@ -1505,8 +1505,8 @@ impl StoatCode {
         for (index, rect) in buttons.iter().enumerate() {
             let active = (index == 4 && self.build.running) || (index == 5 && self.show_output);
             let fill = if active { theme.accent_lo } else { PANEL };
-            canvas.fill_rounded_rect(*rect, 5, fill);
-            canvas.stroke_rounded_rect(*rect, 5, 1, BORDER);
+            canvas.fill_rounded_rect(*rect, crate::ui::theme::metrics::RADIUS_SM, fill);
+            canvas.stroke_rounded_rect(*rect, crate::ui::theme::metrics::RADIUS_SM, 1, BORDER);
             let label = if index == 4 && self.build.running { "Stop" } else { labels[index] };
             canvas.draw_text_in(&Fonts::SMALL, *rect, stoat_gfx::font::Align::Center, label, TEXT);
         }

@@ -6,7 +6,6 @@
 //! layout is supported; on other layouts the report stays on the serial console.
 
 use stoat_gfx::canvas::Canvas;
-use stoat_gfx::color::Color;
 use stoat_gfx::fonts::{INTER_SEMIBOLD_28, MONO_BOLD_14, MONO_REGULAR_13};
 use stoat_gfx::geom::{Point, Rect};
 use stoat_gfx::pixel::PixelFormat;
@@ -15,6 +14,7 @@ use crate::boot::FramebufferInfo;
 use crate::drivers::framebuffer::pixel_format;
 use crate::fatal::{self, Report};
 use crate::sync::Once;
+use crate::ui::theme::chrome;
 
 static FRAMEBUFFER: Once<FramebufferInfo> = Once::new();
 
@@ -33,10 +33,10 @@ fn draw(report: &Report) {
     let pixels = unsafe { core::slice::from_raw_parts_mut(info.address as *mut u32, stride * info.height) };
     let mut canvas = Canvas::new(pixels, info.width as i32, info.height as i32, stride);
 
-    let background = Color::hex(0x120A0C);
-    let amber = Color::hex(0xF5A524);
-    let text = Color::hex(0xE8E9EC);
-    let dim = Color::hex(0x9AA0AB);
+    let background = chrome::PANIC_GROUND;
+    let amber = chrome::PANIC_ACCENT;
+    let text = chrome::PANIC_INK;
+    let dim = chrome::PANIC_DIM;
 
     canvas.clear(background);
     canvas.fill_rect(Rect::new(0, 0, info.width as i32, 6), amber);

@@ -3229,12 +3229,12 @@ impl Files {
             y += ROW_H;
         }
         if self.entries.is_empty() && !skipped_naming {
-            view.draw_text_in(
-                Fonts::BODY,
-                Rect::new(list.x, layout.rows_area.y + 16, list.w, 24),
-                Align::Center,
+            widgets::empty_state(
+                &mut view,
+                layout.rows_area,
                 "This folder is empty",
-                palette::text_faint(),
+                "Drop files here, or make a folder with Ctrl+N.",
+                theme,
             );
         }
         if let Some((start, len)) = self.thumb(layout) {

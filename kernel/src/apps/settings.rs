@@ -289,7 +289,7 @@ impl App for SettingsApp {
         canvas.draw_text(Fonts::LABEL, Point::new(metrics::PAGE_MARGIN, Layout::ACCENT_LABEL), "Accent color", palette::text_dim());
         for (i, (name, rgb)) in ACCENT_PRESETS.iter().enumerate() {
             let selected = settings.accent == i;
-            widgets::swatch(canvas, layout.swatches[i], Color::hex(*rgb), selected, self.hover == Some(Target::Accent(i)));
+            widgets::swatch(canvas, layout.swatches[i], Theme::from_rgb(*rgb).accent, selected, self.hover == Some(Target::Accent(i)));
             if selected {
                 canvas.draw_text(Fonts::SMALL, Point::new(metrics::PAGE_MARGIN + 7 * 46 + 8, 84), name, palette::text());
             }
@@ -392,7 +392,7 @@ impl App for SettingsApp {
                 Target::Light | Target::Slider | Target::ReduceMotion | Target::DesktopIcons | Target::Clock24h => rect.h / 2,
                 Target::Wallpaper(_) | Target::Glass(_) => metrics::RADIUS_MD,
             };
-            canvas.stroke_rounded_rect(rect.outset(2), radius + 2, 2, theme.accent.with_alpha(190));
+            widgets::focus_ring(canvas, rect, radius, theme);
         }
 
         // Say what is true of this boot: /home is only kept when the data disk

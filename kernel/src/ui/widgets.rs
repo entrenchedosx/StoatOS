@@ -181,6 +181,26 @@ pub fn separator(c: &mut Canvas, x: i32, y: i32, len: i32) {
     c.hline(x, y, len, Color::WHITE.with_alpha(18));
 }
 
+/// Draws the shared keyboard focus ring. Apps use this instead of inventing a
+/// per-surface outline, so focus looks the same wherever Tab can reach.
+pub fn focus_ring(c: &mut Canvas, rect: Rect, radius: i32, theme: &Theme) {
+    c.stroke_rounded_rect(rect.outset(2), radius + 2, 2, theme.accent.with_alpha(190));
+}
+
+/// Draws an intentional empty/loading/error state in the shared language: a
+/// quiet raised card, an accent rule, a short title and one line of guidance.
+/// This is deliberately a text-first surface, not a blank page or a fabricated
+/// illustration.
+pub fn empty_state(c: &mut Canvas, rect: Rect, title: &str, body: &str, theme: &Theme) {
+    let width = rect.w.min(380).max(180);
+    let card = Rect::new(rect.x + (rect.w - width) / 2, rect.y + (rect.h - 112) / 2, width, 112);
+    c.fill_rounded_rect(card, metrics::RADIUS_LG, palette::surface_raised().with_alpha(220));
+    c.stroke_rounded_rect(card, metrics::RADIUS_LG, 1, palette::border().with_alpha(180));
+    c.fill_rounded_rect(Rect::new(card.x + 20, card.y + 22, 28, 3), 1, theme.accent);
+    c.draw_text_in(Fonts::LABEL, Rect::new(card.x + 20, card.y + 40, card.w - 40, 22), Align::Left, title, palette::text());
+    c.draw_text_in(Fonts::SMALL, Rect::new(card.x + 20, card.y + 68, card.w - 40, 28), Align::Left, body, palette::text_dim());
+}
+
 /// Draws a labelled colour swatch (accent chooser).
 pub fn swatch(c: &mut Canvas, rect: Rect, color: Color, selected: bool, hover: bool) {
     let r = rect.w.min(rect.h) / 2;
@@ -209,6 +229,6 @@ pub fn toggle(c: &mut Canvas, rect: Rect, on: bool, hover: bool, theme: &Theme) 
     let cx = if on { rect.right() - rect.h / 2 } else { rect.x + rect.h / 2 };
     let cy = rect.y + rect.h / 2;
     c.fill_circle(cx, cy + 1, knob_r + 1, Color::BLACK.with_alpha(70));
-    c.fill_circle(cx, cy, knob_r, if on { Color::WHITE } else { Color::hex(0xE4E7EC) });
+    c.fill_circle(cx, cy, knob_r, if on { Color::WHITE } else { palette::knob() });
     c.fill_rect(Rect::new(cx - knob_r / 2, cy - knob_r + 1, knob_r, 1), Color::WHITE.with_alpha(180));
 }

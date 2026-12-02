@@ -2896,6 +2896,39 @@ external SVG documents, SVG text/CSS/gradients/filters/`<use>`/animation, media,
 was not profiled separately; the gate counts items and pixels, not GPU or CPU time. YouTube, ChatGPT, itch.io
 games and BrowserBench/WebGL were not run. CPU/RSS sampling and real hardware were not used.
 
+## Phase 58 Window lifecycle motion, shared identity and discoverability (2 December 2026)
+
+QEMU 11.1/OVMF, TCG, Windows 11, 512 MiB guest, 1280x800 display. This pass completes the shared motion vocabulary
+for the whole window lifecycle, moves the remaining shell/app surfaces onto the shared identity tokens, and makes the
+shortcut reference and empty/focus states reachable. It does not add a new boot module.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Build | PASS | `cargo xtask build`; `build/final-build.log` |
+| Host tests | **67/67 kernel, 156/156 gfx, 71/71 client apps, 46/46 xtask, 7/7 other** | `cargo xtask test`; `build/final-test.log` |
+| UX gate | **389 checks, 0 failed** | `cargo xtask ux --tcg --mem 512`; `build/final-ux.log`, run 16 (`build/validation/debug-tcg-512m-ux-disk128m-run16`) |
+| App-platform gate | **68 checks, 0 failed** | `cargo xtask apps --tcg --mem 512`; `build/final-apps.log` |
+| Visual gate | **5 checks, 0 failed** | `cargo xtask visual --tcg --resolution 1280x800`; `build/final-visual.log` |
+| Image gate | **PASS, 2837 KiB** | `cargo xtask image`; `build/final-image.log`; budget 2856 KiB (19 KiB headroom), boot payload 5921 KiB |
+| Branding | **0 findings / 6,876 files** | `python scripts/check_branding.py`; `build/final-branding.log` |
+| Rustfmt | PASS | `rustfmt --check --edition 2024` on every changed `.rs` file |
+| Window lifecycle motion | PASS | `C6a the maximise transition runs through the shared motion model`; `G1b reduced motion settles the window lifecycle without animation frames` in `build/final-ux.log`; all lifecycle transitions are covered by `wm::motion` tests |
+| App-switch overlay | PASS, captured | `04-19-app-switch.png` shows three live cards while Alt is held; `03-...` app-switch checks passed |
+| Open / close / maximize / minimize / restore | PASS, captured | `04-27-window-opening.png`, `04-26-window-closing.png` (receding ghost), `04-20-window-maximized.png`, `04-21-show-desktop-minimized.png`, `04-22-show-desktop-restored.png` |
+| Reduced motion lifecycle | PASS, captured | `04-23-reduced-maximized.png`, `04-24-reduced-minimized.png`, `04-25-reduced-restored.png`; the reduced segment contains no `motion settled after` line |
+| Shortcut reference | PASS, captured | `G7 F1 opens the Desktop shortcuts reference`; `04-28-shortcut-reference.png` shows Help filtered to Desktop shortcuts with F1 documented in the body |
+| Focus indication | PASS, captured | `04-11-settings-keyboard.png` shows the accent two-pixel focus ring around the Reduce animations toggle |
+| Shared empty state | PASS, captured | `04-29-image-empty.png` shows the raised card, accent rule, title and guidance; Files, Processes, Help, Code compatibility and the external placeholder use the same `widgets::empty_state` |
+| Token ownership | PASS | Window open/close/focus/lift/minimise/restore/maximise use `ui::motion::window` through `wm::motion::WindowAnim`; `wm::WindowManager::place_with` selects `MAXIMIZE`/`RESTORE` from the old and new state |
+| No ad-hoc motion in shell/apps | **0** | grep for `Duration::from_millis`/`from_micros` in `kernel/src/{desktop,wm,apps}` and `crates/stoat-client-apps/src/apps`, excluding the CSS engine, finds none |
+| No bespoke colours in product chrome/app surfaces | **0** | grep for `Color::hex`/`Color::rgb` outside `ui::theme`, icon art, wallpaper scenes, glass material, cursor art, the diagnostic Glass Lab, the browser CSS/SVG engine, PDF colour conversion and tests finds none |
+| No hardcoded radii in shell/apps | **0** | grep for numeric radii passed to `fill/stroke_rounded_rect` outside `theme::metrics` finds none |
+| No hardcoded type sizes in shell/apps | **0** | grep for `FontFace`/`font_size:` outside `theme::Fonts`, the browser engine and PDF finds none |
+| Initramfs reclaim | **8 KiB reclaimed** | stale `status.txt` removed; implicit tar directories; seed text packed with `.z`; final product 2837 KiB (19 KiB headroom) |
+
+Not measured in this phase: hardware acceleration, real hardware, or frame timing on a GPU. The motion evidence is the
+shared model, QEMU captures and the 60 Hz frame-budget tests, not a frame profiler.
+
 ## Phase 55 Stoat Browser genuine JavaScript execution (27 November 2026)
 
 QEMU 11.1/OVMF, TCG, Windows 11, 1024 MiB guest, 128 MiB writable data disk, 1280x800 display. The

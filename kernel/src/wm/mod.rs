@@ -20,7 +20,7 @@ use stoat_input::{Button, KeyEvent, PointerEvent, PointerKind};
 use crate::apps::{App, AppEvent, AppKind, Request};
 use crate::desktop::settings::Settings;
 use crate::ui::cursor::CursorKind;
-use crate::ui::theme::Theme;
+use crate::ui::theme::{Theme, metrics};
 use stoat_gfx::spring::ONE;
 use window::{
     Edges, Ghost, Hit, MAX_TOTAL_GLASS_CACHE_BYTES, SnapSide, TITLE_HEIGHT, TitleButton, Window, WindowId, WindowState, glass_depends_on,
@@ -580,13 +580,19 @@ impl WindowManager {
         let reduced = self.reduce_motion;
         let window = &mut self.windows[index];
         let old_extent = window.paint_extent();
+        let old_state = window.state;
         let (old_frame, shown) = (window.frame, window.visual_frame());
         let resized = window.set_frame(frame);
         if window.frame != frame {
             return false;
         }
         if animate && old_frame != frame {
-            window.anim.move_from(old_frame, shown, reduced);
+            let token = match (old_state, state) {
+                (_, WindowState::Maximized) => motion::cfg::MAXIMIZE,
+                (WindowState::Maximized | WindowState::Minimized, WindowState::Normal) => motion::cfg::RESTORE,
+                _ => motion::cfg::GEOMETRY,
+            };
+            window.anim.move_from_with(old_frame, shown, reduced, token);
         } else {
             window.anim.geo.snap(ONE);
         }
@@ -1806,7 +1812,7 @@ impl WindowManager {
             let call_started = crate::time::tsc_now();
             let area = Rect::new(rect.x + 6, rect.y + 6, rect.w - 12, rect.h - 12);
             crate::ui::glass::frost_faded(canvas, area, 14, crate::ui::glass::Material::Clear, 200);
-            canvas.stroke_rounded_rect(area, 14, 2, theme.accent.with_alpha(150));
+            canvas.stroke_rounded_rect(area, metrics::RADIUS_OVERLAY, 2, theme.accent.with_alpha(150));
             crate::ui::glass::light(canvas, area, 14, crate::ui::glass::Material::Clear, crate::ui::glass::Touch::default());
             crate::latency::note_paint(crate::latency::PAINT_WM_SNAP, crate::time::tsc_now().saturating_sub(call_started) / per_us);
             crate::latency::note_wm_extra(crate::latency::WM_EXTRA_SNAP, rect.intersection(&clip).area() as u64);

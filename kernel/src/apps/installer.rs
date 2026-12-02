@@ -21,7 +21,7 @@ use stoat_input::{Button, Key, PointerKind};
 use stoat_pkg::{InstallError, Installed, Replace};
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
-use crate::ui::theme::{Fonts, palette};
+use crate::ui::theme::{Fonts, metrics, palette};
 use crate::ui::widgets::{self, ButtonKind, Interaction};
 
 const ROW_H: i32 = 54;
@@ -476,7 +476,7 @@ impl App for Installer {
                     if row.bottom() > size.h - 60 {
                         break;
                     }
-                    canvas.fill_rounded_rect(row, 8, palette::surface_raised());
+                    canvas.fill_rounded_rect(row, metrics::RADIUS_MD, palette::surface_raised());
                     canvas.draw_text(
                         Fonts::BODY_MEDIUM,
                         Point::new(row.x + 14, row.y + 7),
@@ -532,9 +532,9 @@ impl App for Installer {
                         if row.bottom() > size.h - 60 {
                             break;
                         }
-                        canvas.fill_rounded_rect(row, 8, palette::surface_raised());
+                        canvas.fill_rounded_rect(row, metrics::RADIUS_MD, palette::surface_raised());
                         if self.focus == index {
-                            canvas.stroke_rounded_rect(row, 8, 1, ctx.theme.accent);
+                            canvas.stroke_rounded_rect(row, metrics::RADIUS_MD, 1, ctx.theme.accent);
                         }
                         canvas.draw_text(
                             Fonts::BODY_MEDIUM,
@@ -561,7 +561,7 @@ impl App for Installer {
                     }
                 }
                 let purge = self.purge_rect(size);
-                canvas.stroke_rounded_rect(purge, 3, 1, palette::border_strong());
+                canvas.stroke_rounded_rect(purge, metrics::RADIUS_XS, 1, palette::border_strong());
                 if self.purge {
                     canvas.fill_rounded_rect(purge.inset(4), 2, theme.accent);
                 }

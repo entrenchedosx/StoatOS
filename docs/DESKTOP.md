@@ -122,7 +122,7 @@ palette. This is intentionally a token module, not a UI framework.
 | `DOCK_FOLLOW` / `DOCK_BOUNCE` | Dock magnification and launch acknowledgement. |
 | `TOOLTIP_DELAY_MS` | Hover delay before a tooltip is revealed. |
 | `TOAST_SLIDE_MS` | Notification card slide. |
-| `window::{OPEN, APPEAR, CLOSE, FOCUS, LIFT, MINIMIZE, GEOMETRY}` | Window chrome; consumed by `wm/motion.rs`, which keeps the dedicated `WindowAnim` model and re-exports these as `wm::motion::cfg`. |
+| `window::{OPEN, APPEAR, CLOSE, FOCUS, LIFT, MINIMIZE, GEOMETRY, MAXIMIZE, RESTORE}` | Window chrome; consumed by `wm/motion.rs`, which keeps the dedicated `WindowAnim` model and re-exports these as `wm::motion::cfg`. `WINDOW_*_BUDGET_FRAMES` bound the same lifecycle at 60 Hz. |
 
 `enter(reduced)` starts an entering spring and `retarget(spring, target,
 reduced)` changes one mid-flight. They are the only supported ways to start or
@@ -139,6 +139,34 @@ closing, focusing, lifted, minimised and geometry-animating window and closing
 ghost. Turning it off restores normal springs. New motion code must use
 `motion::enter`/`motion::retarget` (or the window manager's `WindowAnim`) and
 must not advance a frame after the setting changes merely to reach rest.
+
+The window manager selects `MAXIMIZE` or `RESTORE` from the old and new
+`WindowState` in `place_with`; the same tokens govern a title-bar double-click,
+a Super+Up/Super+Down shortcut, a snap and a taskbar action. Close, minimize and
+show-desktop leave a receding glass ghost animated by `CLOSE`/`MINIMIZE`, so the
+destination of a disappearing window stays legible. The reduced-motion QEMU
+check maximises, restores and minimises a live Settings window and asserts that
+no window animation frame ran.
+
+### Identity, empty states and discoverability
+
+Boot, the desktop shell, window chrome, the launcher, the dock and every
+bundled application use `theme::chrome`, `theme::syntax`, `palette`, `Fonts`,
+`metrics`, `surfaces` and the user's accent. `chrome` owns the window-control
+colours and the boot/panic ink; `syntax` owns semantic code colours. A surface
+that needs a new colour, radius or type size adds a token here instead of a
+private constant.
+
+Empty, loading and error surfaces use `widgets::empty_state` (a raised card, an
+accent rule, a short title and one line of guidance) instead of a blank region.
+Files, Processes, Help, the Image/PDF viewer, Code's compatibility page and the
+external-app placeholder share it. Keyboard focus uses `widgets::focus_ring`,
+which draws the two-pixel accent ring at the control's radius.
+
+F1 opens Help filtered to **Desktop shortcuts** from any desktop state; the
+desktop context menu contains the same **Keyboard shortcuts** entry, and Help's
+shortcut topic names F1. The desktop-menu entry, the F1 route and the visible
+focus ring are part of the `cargo xtask ux` gate.
 
 ### Responsiveness budgets
 

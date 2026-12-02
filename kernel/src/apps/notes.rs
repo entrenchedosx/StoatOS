@@ -1817,7 +1817,7 @@ impl Notes {
                     let (from, to) = (from.max(draw.start), to.min(draw.end.min(len)));
                     if from < to {
                         let rect = Rect::new(x_of(from).max(gutter + 1), y, (to - from) as i32 * cell, line_h);
-                        view.fill_rect(rect, Color::rgb(227, 179, 65).with_alpha(80));
+                        view.fill_rect(rect, palette::warning().with_alpha(80));
                     }
                 }
             }

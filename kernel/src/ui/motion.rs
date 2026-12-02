@@ -50,7 +50,18 @@ pub const OVERLAY_SHADOW: i32 = crate::ui::theme::elevation::OVERLAY_SHADOW;
 
 /// Window motion tokens, used by [`crate::wm::motion::WindowAnim`].
 pub mod window {
-    use stoat_gfx::spring::SpringCfg;
+    use stoat_gfx::spring::{ONE, SpringCfg};
+
+    /// Scale a window starts opening from.
+    pub const OPEN_SCALE: i32 = ONE * 92 / 100;
+    /// How far a window rises while opening, in pixels.
+    pub const OPEN_RISE: i32 = 14;
+    /// Scale a window closes down to.
+    pub const CLOSE_SCALE: i32 = ONE * 95 / 100;
+    /// How far a closing window sinks, in pixels.
+    pub const CLOSE_RISE: i32 = 6;
+    /// Fraction of the minimised window's size left at the dock.
+    pub const MINIMIZED_SIZE: i32 = 40;
 
     /// Scale and rise of a window that is opening (slightly bouncy).
     pub const OPEN: SpringCfg = SpringCfg::new(320, 205);
@@ -66,6 +77,10 @@ pub mod window {
     pub const MINIMIZE: SpringCfg = SpringCfg::new(420, 235);
     /// Maximise, snap and restore.
     pub const GEOMETRY: SpringCfg = SpringCfg::new(340, 235);
+    /// Maximising: slightly quicker than a restore, so the screen settles first.
+    pub const MAXIMIZE: SpringCfg = SpringCfg::new(300, 240);
+    /// Restoring a maximised or snapped window.
+    pub const RESTORE: SpringCfg = SpringCfg::new(340, 235);
 }
 
 /// The frame quantum the budget tests use (60 Hz), in milliseconds.
@@ -90,6 +105,15 @@ pub const WINDOW_OPEN_BUDGET_FRAMES: u32 = 60;
 /// Maximum frames a window close may take to settle.
 #[allow(dead_code)]
 pub const WINDOW_CLOSE_BUDGET_FRAMES: u32 = 40;
+/// Maximum frames a window minimise may take to settle.
+#[allow(dead_code)]
+pub const WINDOW_MINIMIZE_BUDGET_FRAMES: u32 = 48;
+/// Maximum frames a window maximise may take to settle.
+#[allow(dead_code)]
+pub const WINDOW_MAXIMIZE_BUDGET_FRAMES: u32 = 48;
+/// Maximum frames a window restore may take to settle.
+#[allow(dead_code)]
+pub const WINDOW_RESTORE_BUDGET_FRAMES: u32 = 48;
 
 /// Starts an entering surface. With reduced motion it is already settled.
 pub fn enter(reduced: bool) -> Spring {
@@ -134,6 +158,12 @@ mod tests {
         assert!(settle_frames(&mut open, &window::OPEN, WINDOW_OPEN_BUDGET_FRAMES) <= WINDOW_OPEN_BUDGET_FRAMES);
         let mut close = Spring::from_to(ONE, 0);
         assert!(settle_frames(&mut close, &window::CLOSE, WINDOW_CLOSE_BUDGET_FRAMES) <= WINDOW_CLOSE_BUDGET_FRAMES);
+        let mut minimize = Spring::from_to(ONE, 0);
+        assert!(settle_frames(&mut minimize, &window::MINIMIZE, WINDOW_MINIMIZE_BUDGET_FRAMES) <= WINDOW_MINIMIZE_BUDGET_FRAMES);
+        let mut maximize = Spring::from_to(0, ONE);
+        assert!(settle_frames(&mut maximize, &window::MAXIMIZE, WINDOW_MAXIMIZE_BUDGET_FRAMES) <= WINDOW_MAXIMIZE_BUDGET_FRAMES);
+        let mut restore = Spring::from_to(0, ONE);
+        assert!(settle_frames(&mut restore, &window::RESTORE, WINDOW_RESTORE_BUDGET_FRAMES) <= WINDOW_RESTORE_BUDGET_FRAMES);
         assert_eq!(overlay.value, ONE);
         assert_eq!(tooltip.value, ONE);
         assert_eq!(focus.value, ONE);

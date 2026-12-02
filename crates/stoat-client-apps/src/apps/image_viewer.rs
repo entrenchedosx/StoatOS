@@ -377,11 +377,7 @@ impl ImageViewer {
         let base = self.effective_zoom().max(1);
         let percent = if direction > 0 { base * 125 / 100 } else { base * 80 / 100 };
         self.fit = false;
-        self.zoom = if self.kind == AppKind::PdfViewer {
-            percent.clamp(25, MAX_PDF_ZOOM)
-        } else {
-            percent.clamp(MIN_ZOOM, MAX_ZOOM)
-        };
+        self.zoom = if self.kind == AppKind::PdfViewer { percent.clamp(25, MAX_PDF_ZOOM) } else { percent.clamp(MIN_ZOOM, MAX_ZOOM) };
         if self.kind == AppKind::PdfViewer {
             self.render_pdf();
         }
@@ -504,7 +500,15 @@ impl ImageViewer {
                 self.pdf_render = Some(rendered.surface);
                 self.pdf_warnings = warnings;
                 self.error = None;
-                crate::log::info!("pdf", "rendered path={} page={} scale={} pixels={}x{}", path, page + 1, round_i(scale * 100.0), width, height);
+                crate::log::info!(
+                    "pdf",
+                    "rendered path={} page={} scale={} pixels={}x{}",
+                    path,
+                    page + 1,
+                    round_i(scale * 100.0),
+                    width,
+                    height
+                );
             }
             Err(reason) => {
                 self.pdf_render = None;
@@ -559,7 +563,13 @@ impl ImageViewer {
         let Some(path) = self.current_path() else { return };
         let Some(pdf) = &self.pdf else { return };
         let dest = self.pdf_destination();
-        let mode = if self.fit { "fit" } else if self.zoom == 100 { "actual" } else { "zoom" };
+        let mode = if self.fit {
+            "fit"
+        } else if self.zoom == 100 {
+            "actual"
+        } else {
+            "zoom"
+        };
         let (width, height) = self.pdf_render.as_ref().map_or((0, 0), |surface| (surface.width(), surface.height()));
         let line = format!(
             "pdf: state path={} page={} pages={} mode={} zoom={} scale={} dest={},{},{},{} pixels={}x{} scroll={}",
@@ -659,7 +669,11 @@ impl App for ImageViewer {
                 Fonts::SMALL,
                 Rect::new((self.size.w - box_w) / 2, message_y + 26, box_w, 20),
                 Align::Center,
-                if self.kind == AppKind::PdfViewer { "Open another document from Files." } else { "Choose another picture with Previous or Next." },
+                if self.kind == AppKind::PdfViewer {
+                    "Open another document from Files."
+                } else {
+                    "Choose another picture with Previous or Next."
+                },
                 palette::text_dim(),
             );
         } else if let Some(image) = &self.image {
@@ -680,22 +694,16 @@ impl App for ImageViewer {
                     view.draw_text_in(Fonts::CAPTION, strip.inset(4), Align::Left, warning, palette::danger());
                 }
             } else {
-                canvas.draw_text_in(
-                    Fonts::BODY,
-                    Rect::new(0, layout.view.y + layout.view.h / 2 - 10, self.size.w, 24),
-                    Align::Center,
-                    "Open a PDF document from Files or the launcher.",
-                    palette::text_dim(),
+                widgets::empty_state(
+                    canvas,
+                    layout.view,
+                    "No PDF open",
+                    "Choose a PDF in Files, or launch the reader from the launcher.",
+                    ctx.theme,
                 );
             }
         } else {
-            canvas.draw_text_in(
-                Fonts::BODY,
-                Rect::new(0, layout.view.y + layout.view.h / 2 - 10, self.size.w, 24),
-                Align::Center,
-                "Open a PNG, JPEG or BMP picture from Files.",
-                palette::text_dim(),
-            );
+            widgets::empty_state(canvas, layout.view, "No picture open", "Choose a PNG, JPEG or BMP in Files to view it here.", ctx.theme);
         }
 
         canvas.fill_rect(layout.status, palette::surface_raised());

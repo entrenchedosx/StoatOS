@@ -51,7 +51,7 @@ pub fn crc32(data: &[u8]) -> u32 {
 /// Programs at least this large are stored zlib-compressed in the initramfs (as `<name>.z`) and
 /// inflated by the kernel one at a time when it unpacks the archive. This keeps the boot module
 /// small enough for a 128 MiB guest (docs/BOOT_MEMORY.md).
-const COMPRESS_FROM_BYTES: usize = 8 * 1024;
+const COMPRESS_FROM_BYTES: usize = 1024;
 
 fn deflate(data: &[u8]) -> Vec<u8> {
     use std::io::Write;
@@ -70,7 +70,6 @@ pub fn packed_len(path: &str, data: &[u8]) -> usize {
 pub fn build_initramfs(dir: &Path, apps: &[(String, Vec<u8>)], extra_files: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
     let mut builder = tar::Builder::new();
     walk(dir, dir, &mut builder)?;
-    builder.add_dir("/bin", 0o755).map_err(|e| format!("/bin: {e}"))?;
     for (path, data) in apps {
         if path.ends_with(".elf") && data.len() >= COMPRESS_FROM_BYTES {
             builder.add_file(&format!("{path}{}", tar::COMPRESSED_SUFFIX), 0o755, &deflate(data)).map_err(|e| format!("{path}: {e}"))?;
@@ -216,7 +215,6 @@ impl stoat_vfs::snapshot::BlockDevice for FileDisk {
     }
 }
 
-
 fn walk(root: &Path, dir: &Path, builder: &mut tar::Builder) -> Result<()> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<std::io::Result<_>>()?;
     entries.sort_by_key(|e| e.file_name());
@@ -225,11 +223,19 @@ fn walk(root: &Path, dir: &Path, builder: &mut tar::Builder) -> Result<()> {
         let rel = path.strip_prefix(root)?.to_string_lossy().replace('\\', "/");
         let archive_path = format!("/{rel}");
         if path.is_dir() {
-            builder.add_dir(&archive_path, 0o755).map_err(|e| format!("{archive_path}: {e}"))?;
+            // Directories are implied by their members: the kernel's unpacker
+            // creates every parent before writing a file. Omitting them keeps
+            // a 512-byte header per directory out of the boot module.
             walk(root, &path, builder)?;
         } else {
             let data = std::fs::read(&path)?;
-            builder.add_file(&archive_path, 0o644, &data).map_err(|e| format!("{archive_path}: {e}"))?;
+            let compressed = deflate(&data);
+            let (member, packed) = if data.len() >= 256 && compressed.len() + 64 < data.len() {
+                (format!("{archive_path}{}", tar::COMPRESSED_SUFFIX), compressed)
+            } else {
+                (archive_path, data)
+            };
+            builder.add_file(&member, 0o644, &packed).map_err(|e| format!("{member}: {e}"))?;
         }
     }
     Ok(())
@@ -294,7 +300,10 @@ pub fn build_esp(files: &[EspFile<'_>], size_mib: usize) -> Result<Vec<u8>> {
     let mut volume = Cursor::new(vec![0u8; size_mib * 1024 * 1024]);
     fatfs::format_volume(
         &mut volume,
-        fatfs::FormatVolumeOptions::new().fat_type(fatfs::FatType::Fat32).volume_label(*b"STOATOS ESP").volume_id(u32::from_be_bytes(*b"STOA")),
+        fatfs::FormatVolumeOptions::new()
+            .fat_type(fatfs::FatType::Fat32)
+            .volume_label(*b"STOATOS ESP")
+            .volume_id(u32::from_be_bytes(*b"STOA")),
     )?;
     {
         let fs = fatfs::FileSystem::new(&mut volume, fatfs::FsOptions::new())?;

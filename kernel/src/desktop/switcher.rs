@@ -45,18 +45,22 @@ pub fn paint(c: &mut Canvas, screen: Rect, view: &View, theme: &Theme) {
         return;
     }
     let panel = extent(screen, count);
-    c.fill_rounded_rect(panel.translate(0, 3), 14, Color::BLACK.with_alpha(90));
-    c.fill_rounded_rect(panel, 14, palette::surface_raised().with_alpha(240));
-    c.stroke_rounded_rect(panel, 14, 1, palette::border_strong());
+    c.fill_rounded_rect(panel.translate(0, 3), metrics::RADIUS_OVERLAY, Color::BLACK.with_alpha(90));
+    c.fill_rounded_rect(panel, metrics::RADIUS_OVERLAY, palette::surface_raised().with_alpha(240));
+    c.stroke_rounded_rect(panel, metrics::RADIUS_OVERLAY, 1, palette::border_strong());
     let cap = capacity(screen);
     let start = textsel::window_start(count, view.selected, cap);
     for (slot, window) in view.windows.iter().enumerate().skip(start).take(cap) {
         let x = panel.x + PAD + (slot - start) as i32 * (CARD_W + GAP);
         let card = Rect::new(x, panel.y + PAD, CARD_W, CARD_H);
         let selected = slot == view.selected;
-        c.fill_rounded_rect(card, 10, if selected { palette::surface_pressed() } else { palette::surface().with_alpha(170) });
+        c.fill_rounded_rect(
+            card,
+            metrics::RADIUS_LG,
+            if selected { palette::surface_pressed() } else { palette::surface().with_alpha(170) },
+        );
         if selected {
-            c.stroke_rounded_rect(card, 10, 2, theme.accent);
+            c.stroke_rounded_rect(card, metrics::RADIUS_LG, 2, theme.accent);
         }
         let icon = Rect::new(card.x + (CARD_W - metrics::ICON_APP * 2) / 2, card.y + 12, metrics::ICON_APP * 2, metrics::ICON_APP * 2);
         icons::draw_app_icon(c, window.kind.icon(), icon, theme);

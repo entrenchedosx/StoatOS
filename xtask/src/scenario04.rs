@@ -1492,6 +1492,8 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     std::thread::sleep(Duration::from_millis(60));
     tap_key(&mut d, "tab")?;
     tap_key(&mut d, "tab")?;
+    std::thread::sleep(Duration::from_millis(120));
+    d.shot("04-19-app-switch")?;
     d.key_up("alt")?;
     std::thread::sleep(Duration::from_millis(250));
     let walked = focused_window(&d).unwrap_or(0);
@@ -1531,6 +1533,12 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let mark = d.mark();
     with_super(&mut d, "up")?;
     d.expect("C6 Super+Up maximises", mark, &format!("wm: maximize window {notes_now}"));
+    d.shot("04-20-window-maximized")?;
+    d.report.check(
+        "C6a the maximise transition runs through the shared motion model",
+        d.guest.log().get(mark..).is_some_and(|tail| tail.contains("motion settled after")),
+        "",
+    );
     let mark = d.mark();
     with_super(&mut d, "down")?;
     d.expect("C6 Super+Down restores the original size", mark, &format!("wm: restore window {notes_now} to its previous size"));
@@ -1540,9 +1548,11 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let mark = d.mark();
     with_super(&mut d, "d")?;
     d.expect("C7 Super+D hides every window", mark, "wm: show desktop: hid 3 window(s)");
+    d.shot("04-21-show-desktop-minimized")?;
     let mark = d.mark();
     with_super(&mut d, "d")?;
     d.expect("C7 Super+D again restores them", mark, "wm: show desktop: restored 3 window(s)");
+    d.shot("04-22-show-desktop-restored")?;
     // A tap of Super opens the launcher; Escape closes it. Repeat once to
     // prove the open-close-open cycle stays bounded and leaves no ghost.
     let mark = d.mark();
@@ -1602,6 +1612,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let mark = d.mark();
     d.qmp.send_key(&["alt", "f4"], 60)?;
     d.expect("C14 Alt+F4 closes the focused window", mark, &format!("wm: close window {files_now}"));
+    d.shot("04-26-window-closing")?;
     std::thread::sleep(Duration::from_millis(250));
     let heir = focused_window(&d).unwrap_or(0);
     d.report.check(
@@ -1619,9 +1630,11 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect("V0b launcher search finds the Image Viewer by name", mark, "desktop: launcher search \"image\" matches=");
     d.qmp.send_key(&["ret"], 40)?;
     d.expect("V0b Enter launches the Image Viewer from the launcher", mark, "desktop: launcher: open Image Viewer");
+    d.shot("04-27-window-opening")?;
     std::thread::sleep(Duration::from_millis(500));
     let empty_viewer = latest_window(&d.guest.log(), "Image Viewer").ok_or("launcher Image Viewer window missing")?;
     focus(&mut d, empty_viewer)?;
+    d.shot("04-29-image-empty")?;
     let mark = d.mark();
     d.qmp.send_key(&["alt", "f4"], 60)?;
     d.expect("V0b the empty Image Viewer closes normally", mark, &format!("wm: close window {empty_viewer}"));
@@ -2369,6 +2382,27 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.shot("04-14-reduced-motion-settled")?;
     d.qmp.send_key(&["esc"], 40)?;
     d.expect("G1a Escape closes the settled launcher", mark, "desktop: launcher closed");
+    // While reduced motion is on, the whole window lifecycle must settle in
+    // its first frame. Maximise, restore and minimise the Settings window and
+    // assert that no window animation frames ran at all.
+    focus(&mut d, settings)?;
+    let reduced_lifecycle = d.mark();
+    with_super(&mut d, "up")?;
+    d.expect("G1b reduced motion maximises Settings", reduced_lifecycle, &format!("wm: maximize window {settings}"));
+    d.shot("04-23-reduced-maximized")?;
+    with_super(&mut d, "down")?;
+    d.expect("G1b reduced motion restores it", reduced_lifecycle, &format!("wm: restore window {settings} to its previous size"));
+    with_super(&mut d, "down")?;
+    d.expect("G1b reduced motion minimises it", reduced_lifecycle, &format!("wm: minimize window {settings}"));
+    d.shot("04-24-reduced-minimized")?;
+    focus(&mut d, settings)?;
+    d.expect("G1b reduced motion restores it from the dock", reduced_lifecycle, &format!("wm: restore window {settings}"));
+    d.shot("04-25-reduced-restored")?;
+    d.report.check(
+        "G1b reduced motion settles the window lifecycle without animation frames",
+        d.guest.log().get(reduced_lifecycle..).is_some_and(|tail| !tail.contains("motion settled after")),
+        "",
+    );
     focus(&mut d, settings)?;
     let mark = d.mark();
     d.qmp.send_key(&["spc"], 40)?;
@@ -2390,6 +2424,21 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let mark = d.mark();
     d.qmp.send_key(&["alt", "f4"], 40)?;
     d.expect("G6 Alt+F4 closes System Information", mark, &format!("wm: close window {about}"));
+    focus(&mut d, terminal)?;
+
+    // The shortcut reference is reachable from the desktop with one key. It is
+    // the same Help application as the launcher entry, not a second copy.
+    let mark = d.mark();
+    d.qmp.send_key(&["f1"], 40)?;
+    std::thread::sleep(Duration::from_millis(700));
+    let help = latest_window(&d.guest.log(), "Help").ok_or("F1 did not open Help")?;
+    focus_window(&mut d, help)?;
+    d.expect("G7 F1 opens the Desktop shortcuts reference", mark, "help: topic \"Desktop shortcuts\"");
+    app_identity(&mut d, help, "Help")?;
+    d.shot("04-28-shortcut-reference")?;
+    let mark = d.mark();
+    d.qmp.send_key(&["alt", "f4"], 40)?;
+    d.expect("G7 the shortcut reference closes normally", mark, &format!("wm: close window {help}"));
     focus(&mut d, terminal)?;
 
     // ======================= measurements ==============================

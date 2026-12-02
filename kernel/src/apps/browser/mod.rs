@@ -41,7 +41,7 @@ use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
 use crate::browser_net::{Connection, Recv, TlsContext};
 use crate::ui::cursor::CursorKind;
 use crate::ui::icons::{self, Glyph};
-use crate::ui::theme::{Fonts, Theme, palette};
+use crate::ui::theme::{Fonts, Theme, metrics, palette};
 use crate::ui::widgets;
 
 const TAB_BAR: i32 = 32;
@@ -257,7 +257,6 @@ enum Preflight {
 
 struct JsFetch {
     id: String,
-    kind: String,
     url: Url,
     method: String,
     headers: Vec<(String, String)>,
@@ -297,7 +296,6 @@ struct JsFetch {
 impl JsFetch {
     fn new(
         id: String,
-        kind: String,
         url: Url,
         method: String,
         headers: Vec<(String, String)>,
@@ -316,7 +314,6 @@ impl JsFetch {
         let document_origin_text = document_origin.serialize();
         JsFetch {
             id,
-            kind,
             url,
             method,
             headers,
@@ -1907,7 +1904,7 @@ impl Browser {
                     // level; no further head/chunk/end events can reach the page.
                     self.tabs[at].js_fetches.retain(|fetch| fetch.id != id);
                 }
-                js::Op::Fetch { id, kind, method, url, headers, body, credentials } => {
+                js::Op::Fetch { id, kind: _, method, url, headers, body, credentials } => {
                     let base = self.tabs[at].url.clone();
                     let parsed = base.as_ref().and_then(|base| base.join(&url)).or_else(|| Url::parse(&url));
                     let Some(parsed) = parsed else {
@@ -1952,7 +1949,6 @@ impl Browser {
                     let document_origin = self.tabs[at].origin.clone();
                     self.tabs[at].js_fetches.push(JsFetch::new(
                         id,
-                        kind,
                         parsed,
                         method,
                         extra,
@@ -4077,7 +4073,7 @@ impl Browser {
         }
         let plus = self.plus_rect();
         let hover = self.chrome_hover == Some(200);
-        canvas.fill_rounded_rect(plus, 6, if hover { palette::surface_hover() } else { palette::surface_sunken() });
+        canvas.fill_rounded_rect(plus, metrics::RADIUS_SM, if hover { palette::surface_hover() } else { palette::surface_sunken() });
         canvas.hline(plus.x + 7, plus.y + 12, 10, palette::text());
         canvas.vline(plus.x + 12, plus.y + 7, 10, palette::text());
 
@@ -4095,7 +4091,11 @@ impl Browser {
             widgets::icon_button(canvas, *rect, Glyph::Refresh, widgets::Interaction::new(hover, false), theme);
             // Overpaint the button face for the arrows (the chevrons are drawn by hand).
             if i < 2 {
-                canvas.fill_rounded_rect(rect.inset(1), 6, if hover { palette::surface_hover() } else { palette::surface_raised() });
+                canvas.fill_rounded_rect(
+                    rect.inset(1),
+                    metrics::RADIUS_SM,
+                    if hover { palette::surface_hover() } else { palette::surface_raised() },
+                );
                 let color = if enabled { palette::text() } else { palette::text_faint() };
                 let (cx, cy) = (rect.x + rect.w / 2, rect.y + rect.h / 2);
                 let d = if i == 0 { -1 } else { 1 };
@@ -4122,7 +4122,7 @@ impl Browser {
         if tab.secure {
             // A padlock at the right end of the address bar: body, then shackle.
             let lock = Rect::new(address.right() - 24, address.y + 8, 12, 9);
-            canvas.fill_rounded_rect(lock, 2, palette::success());
+            canvas.fill_rounded_rect(lock, metrics::RADIUS_XS, palette::success());
             canvas.line(Point::new(lock.x + 2, lock.y), Point::new(lock.x + 2, lock.y - 4), palette::success());
             canvas.line(Point::new(lock.right() - 3, lock.y), Point::new(lock.right() - 3, lock.y - 4), palette::success());
             canvas.hline(lock.x + 2, lock.y - 5, lock.w - 4, palette::success());
@@ -4130,7 +4130,7 @@ impl Browser {
         let star = self.star_rect();
         let marked = tab.url.as_ref().is_some_and(|u| self.bookmarks.iter().any(|(b, _)| *b == u.without_fragment()));
         let hover = self.chrome_hover == Some(4);
-        canvas.fill_rounded_rect(star, 6, if hover { palette::surface_hover() } else { palette::surface_raised() });
+        canvas.fill_rounded_rect(star, metrics::RADIUS_SM, if hover { palette::surface_hover() } else { palette::surface_raised() });
         let color = if marked { theme.accent } else { palette::text_dim() };
         let (cx, cy) = (star.x + 14, star.y + 14);
         for (a, b) in [
@@ -4178,11 +4178,11 @@ fn paint_field(c: &mut Canvas, tab: &Tab, node: usize, r: Rect, focused: bool, t
     let state = tab.fields.get(&node).cloned().unwrap_or_default();
     let tag = doc.tag(node).unwrap_or("");
     let kind = doc.attr(node, "type").unwrap_or("text").to_ascii_lowercase();
-    let border = if focused { theme.accent } else { Color::hex(0x767676) };
-    let ink = Color::hex(0x1B1B1F);
+    let border = if focused { theme.accent } else { palette::border_strong() };
+    let ink = palette::text();
     match (tag, kind.as_str()) {
         ("input", "checkbox") => {
-            c.fill_rect(r, Color::WHITE);
+            c.fill_rect(r, palette::surface());
             c.stroke_rect(r, 1, border);
             if state.checked {
                 c.line(Point::new(r.x + 3, r.y + 8), Point::new(r.x + 6, r.y + 12), ink);
@@ -4191,14 +4191,14 @@ fn paint_field(c: &mut Canvas, tab: &Tab, node: usize, r: Rect, focused: bool, t
         }
         ("input", "radio") => {
             c.fill_rounded_rect(r, r.w / 2, border);
-            c.fill_rounded_rect(r.inset(1), r.w / 2, Color::WHITE);
+            c.fill_rounded_rect(r.inset(1), r.w / 2, palette::surface());
             if state.checked {
                 c.fill_rounded_rect(r.inset(4), r.w / 2, ink);
             }
         }
         ("input", "submit" | "button" | "reset") | ("button", _) => {
-            c.fill_rounded_rect(r, 4, Color::hex(0xEFEFF3));
-            c.stroke_rounded_rect(r, 4, 1, border);
+            c.fill_rounded_rect(r, metrics::RADIUS_XS, palette::surface_raised());
+            c.stroke_rounded_rect(r, metrics::RADIUS_XS, 1, border);
             let label = if tag == "button" {
                 doc.text_content(node).split_whitespace().collect::<Vec<_>>().join(" ")
             } else {
@@ -4207,8 +4207,8 @@ fn paint_field(c: &mut Canvas, tab: &Tab, node: usize, r: Rect, focused: bool, t
             c.draw_text_in(Fonts::BODY, r, Align::Center, &label, ink);
         }
         ("select", _) => {
-            c.fill_rounded_rect(r, 4, Color::WHITE);
-            c.stroke_rounded_rect(r, 4, 1, border);
+            c.fill_rounded_rect(r, metrics::RADIUS_XS, palette::surface());
+            c.stroke_rounded_rect(r, metrics::RADIUS_XS, 1, border);
             let options: Vec<usize> = (0..doc.nodes.len())
                 .filter(|&o| doc.tag(o) == Some("option") && doc.ancestor_with_tag(o, "select") == Some(node))
                 .collect();
@@ -4219,7 +4219,7 @@ fn paint_field(c: &mut Canvas, tab: &Tab, node: usize, r: Rect, focused: bool, t
             c.line(Point::new(cx, cy + 2), Point::new(cx + 4, cy - 2), ink);
         }
         ("textarea", _) => {
-            c.fill_rect(r, Color::WHITE);
+            c.fill_rect(r, palette::surface());
             c.stroke_rect(r, 1, border);
             let mut view = c.clipped(r.inset(2));
             for (i, line) in state.value.split('\n').enumerate() {
@@ -4233,7 +4233,7 @@ fn paint_field(c: &mut Canvas, tab: &Tab, node: usize, r: Rect, focused: bool, t
             }
         }
         _ => {
-            c.fill_rect(r, Color::WHITE);
+            c.fill_rect(r, palette::surface());
             c.stroke_rect(r, 1, border);
             let shown: String = if kind == "password" { state.value.chars().map(|_| '\u{2022}').collect() } else { state.value.clone() };
             let inner = r.inset_xy(6, 0);
@@ -4241,7 +4241,7 @@ fn paint_field(c: &mut Canvas, tab: &Tab, node: usize, r: Rect, focused: bool, t
             let baseline = r.y + (r.h + Fonts::BODY.cap_height()) / 2;
             if shown.is_empty() {
                 let placeholder = doc.attr(node, "placeholder").unwrap_or("");
-                view.draw_text_baseline(Fonts::BODY, inner.x, baseline, placeholder, Color::hex(0x8A8A94));
+                view.draw_text_baseline(Fonts::BODY, inner.x, baseline, placeholder, palette::text_faint());
             } else {
                 let width = Fonts::BODY.text_width(&shown);
                 let scroll = (width - (inner.w - 4)).max(0);
@@ -4506,10 +4506,10 @@ fn paint_items(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &Theme, ox
                 if let Some(image) = tab.images.get(src) {
                     canvas.blit_image_scaled(&image.surface, r);
                 } else {
-                    canvas.fill_rect(r, Color::hex(0xEEEEF2));
-                    canvas.stroke_rect(r, 1, Color::hex(0xBBBBC4));
+                    canvas.fill_rect(r, palette::surface_sunken());
+                    canvas.stroke_rect(r, 1, palette::border());
                     if !alt.is_empty() {
-                        canvas.draw_text_in(Fonts::SMALL, r.inset_xy(4, 0), Align::Left, alt, Color::hex(0x666670));
+                        canvas.draw_text_in(Fonts::SMALL, r.inset_xy(4, 0), Align::Left, alt, palette::text_dim());
                     }
                 }
             }

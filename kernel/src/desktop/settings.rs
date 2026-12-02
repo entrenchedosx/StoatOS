@@ -98,7 +98,7 @@ impl Default for Settings {
 impl Settings {
     pub fn theme(&self) -> Theme {
         crate::ui::theme::palette::set_light(self.light);
-        let mut accent = stoat_gfx::Color::hex(ACCENT_PRESETS[self.accent.min(ACCENT_PRESETS.len() - 1)].1);
+        let mut accent = Theme::from_rgb(ACCENT_PRESETS[self.accent.min(ACCENT_PRESETS.len() - 1)].1).accent;
         if self.light {
             accent = accent.darken(112);
         }

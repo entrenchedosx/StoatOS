@@ -15,7 +15,7 @@ use stoat_vfs::{DirEntry, NodeKind, VfsError, path};
 
 use crate::apps::AppKind;
 use crate::ui::icons::{self, Glyph};
-use crate::ui::theme::{Fonts, Theme};
+use crate::ui::theme::{Fonts, Theme, metrics};
 
 fn encode_name(name: &str) -> String {
     let mut encoded = String::with_capacity(name.len() * 2);
@@ -454,11 +454,11 @@ impl Shortcuts {
                 continue;
             }
             if self.selected == Some(i) {
-                c.fill_rounded_rect(cell, 10, Color::WHITE.with_alpha(34));
-                c.stroke_rounded_rect(cell, 10, 1, theme.accent.with_alpha(150));
+                c.fill_rounded_rect(cell, metrics::RADIUS_LG, Color::WHITE.with_alpha(34));
+                c.stroke_rounded_rect(cell, metrics::RADIUS_LG, 1, theme.accent.with_alpha(150));
             }
             let icon = Rect::new(cell.x + (cell.w - ICON) / 2, cell.y + 8, ICON, ICON);
-            c.fill_rounded_rect(icon.translate(0, 3).outset(1), 14, Color::BLACK.with_alpha(70));
+            c.fill_rounded_rect(icon.translate(0, 3).outset(1), metrics::RADIUS_OVERLAY, Color::BLACK.with_alpha(70));
             icons::draw_app_icon(&mut c, kind.icon(), icon, theme);
             let label = Rect::new(cell.x, cell.y + ICON + 14, cell.w, 18);
             // Drop shadow keeps the label readable on any wallpaper.
@@ -472,11 +472,11 @@ impl Shortcuts {
                 continue;
             }
             if self.selected_file == Some(i) {
-                c.fill_rounded_rect(cell, 10, Color::WHITE.with_alpha(34));
-                c.stroke_rounded_rect(cell, 10, 1, theme.accent.with_alpha(150));
+                c.fill_rounded_rect(cell, metrics::RADIUS_LG, Color::WHITE.with_alpha(34));
+                c.stroke_rounded_rect(cell, metrics::RADIUS_LG, 1, theme.accent.with_alpha(150));
             }
             let icon = Rect::new(cell.x + (cell.w - 44) / 2, cell.y + 10, 44, 44);
-            c.fill_rounded_rect(icon.translate(0, 3).outset(1), 10, Color::BLACK.with_alpha(70));
+            c.fill_rounded_rect(icon.translate(0, 3).outset(1), metrics::RADIUS_LG, Color::BLACK.with_alpha(70));
             let glyph = if entry.kind == NodeKind::Directory { Glyph::Folder } else { Glyph::File };
             icons::draw_glyph(&mut c, glyph, icon, Color::WHITE.with_alpha(235), theme);
             let label = Rect::new(cell.x, cell.y + ICON + 8, cell.w, 30);
