@@ -21,6 +21,36 @@ Entries dated before the StoatOS migration describe runs from the project's
 prior identity. Some command and component names now follow the current source.
 See [IDENTITY_MIGRATION.md](IDENTITY_MIGRATION.md) for the new guest runs.
 
+## Shell identity, motion and responsiveness pass (2 December 2026)
+
+QEMU 11.1/OVMF, TCG, Windows 11. This pass rebuilds the procedural wallpaper
+renderer (shared five-ridge silhouette, raised-cosine interpolation, sun/moon
+glow, haze, stars, accent-tinted aurora), centralises shell motion tokens in
+`kernel/src/ui/motion.rs`, replaces the dock's per-frame slot vectors with a
+fixed array, caches Settings wallpaper thumbnails, and polishes the panel,
+launcher and Settings hierarchy. It changes presentation and allocation
+behaviour only; window and application behaviour is unchanged.
+
+| Run | Result |
+| --- | --- |
+| `cargo xtask build` | PASS |
+| `cargo xtask test` | All host suites passed, **0 failed**; xtask 46, dispatch guard 7 |
+| `cargo xtask ux --tcg --mem 512` | **371 checks, 0 failed** over two boots; launcher search/launch, Settings keyboard flow, multitasking, files, images, PDF, sheets and persistence (`build/visual-ux.log`, `build/validation/debug-tcg-512m-ux-disk128m-run5/`) |
+| `cargo xtask apps --tcg --mem 512` | **68 checks, 0 failed**, including install/update/uninstall, launcher discovery and dock-pin persistence (`build/visual-apps.log`, `build/validation/apps/`) |
+| `cargo xtask visual --tcg --resolution 1280x800` | **5 checks, 0 failed**; real Files/Terminal composition (`build/validation/debug-tcg-512m-visual-disk128m-1280x800/screenshots/premium-desktop.png`) |
+| `cargo xtask image` | product initramfs **2829 KiB** of the **2856 KiB** budget; boot payload **5908 KiB** (`build/final-shell-image.log`) |
+| `python scripts/check_branding.py` | **0 findings** across 6,877 files (`build/final-shell-branding.log`) |
+| `rustfmt --check` on the changed Rust files | PASS (the repository-wide check still names pre-existing `glass_lab.rs` formatting; it was not mass-formatted) |
+
+Captures inspected: the boot desktop, Settings keyboard page, multitasking,
+StoatSheet and the final real composition. They show the layered landscape,
+accent panel mark, procedural wallpaper cards and consistent light/dark
+toggles. The launcher's new search field was exercised through the UX search
+path but is not itself in a reviewed capture; its new no-results empty state is
+not covered by a test. No acceleration, physical hardware, sustained frame
+rate or per-frame allocation counter was measured. The new dock array removes
+one known allocation site; it is not a benchmark claim.
+
 ## Security tool suite (2 December 2026)
 
 `cargo xtask secsuite` builds fifteen genuine security tools against the StoatOS

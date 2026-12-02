@@ -129,7 +129,10 @@ pub struct SettingsApp {
     /// The control the keyboard acts on, once the person has pressed Tab.
     focus: Option<Target>,
     dragging_slider: bool,
-    coast_preview: Option<Surface>,
+    /// Rendered wallpaper thumbnails, invalidated when the card size or accent
+    /// changes. Re-rasterising five thumbnails on every repaint is wasted work.
+    previews: [Option<Surface>; WallpaperStyle::ALL.len()],
+    preview_key: Option<(i32, i32, u32)>,
 }
 
 impl Default for SettingsApp {
@@ -140,7 +143,14 @@ impl Default for SettingsApp {
 
 impl SettingsApp {
     pub fn new() -> Self {
-        Self { size: AppKind::Settings.default_size(), hover: None, focus: None, dragging_slider: false, coast_preview: None }
+        Self {
+            size: AppKind::Settings.default_size(),
+            hover: None,
+            focus: None,
+            dragging_slider: false,
+            previews: core::array::from_fn(|_| None),
+            preview_key: None,
+        }
     }
 
     fn set_slider(&self, x: i32, ctx: &mut AppCtx) {
@@ -288,18 +298,28 @@ impl App for SettingsApp {
         }
 
         canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(MARGIN, Layout::WALLPAPER_LABEL), "Wallpaper", palette::text_dim());
+        let descriptor = "Procedural · follows your accent";
+        let descriptor_w = Fonts::CAPTION.text_width(descriptor);
+        canvas.draw_text(
+            Fonts::CAPTION,
+            Point::new(self.size.w - MARGIN - descriptor_w, Layout::WALLPAPER_LABEL + 3),
+            descriptor,
+            palette::text_faint(),
+        );
+        let card = layout.cards[0];
+        let preview = Rect::new(card.x, card.y, card.w, card.h - 24);
+        let key = (preview.w, preview.h, theme.accent.0);
+        if self.preview_key != Some(key) {
+            for (i, style) in WallpaperStyle::ALL.into_iter().enumerate() {
+                self.previews[i] = Some(crate::ui::wallpaper::render(preview.size(), style, theme, 0));
+            }
+            self.preview_key = Some(key);
+        }
         for (i, style) in WallpaperStyle::ALL.into_iter().enumerate() {
             let card = layout.cards[i];
             let preview = Rect::new(card.x, card.y, card.w, card.h - 24);
-            if style == WallpaperStyle::Graphite {
-                if self.coast_preview.as_ref().is_none_or(|p| p.size() != preview.size()) {
-                    self.coast_preview = Some(crate::ui::wallpaper::render(preview.size(), style, theme, 0));
-                }
-                if let Some(image) = &self.coast_preview {
-                    canvas.blit_opaque(image, image.bounds(), preview.origin());
-                }
-            } else {
-                crate::ui::wallpaper::paint_landscape(canvas, preview, style);
+            if let Some(image) = &self.previews[i] {
+                canvas.blit_opaque(image, image.bounds(), preview.origin());
             }
             let selected = settings.wallpaper == style;
             let border = if selected {

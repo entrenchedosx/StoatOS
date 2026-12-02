@@ -20,15 +20,16 @@ use stoat_gfx::color::Color;
 use stoat_gfx::font::Align;
 use stoat_gfx::geom::{Point, Rect, Size};
 use stoat_gfx::liquid::Hotspot;
-use stoat_gfx::spring::{ONE, Spring, SpringCfg, fx};
+use stoat_gfx::spring::{ONE, Spring, fx};
 use stoat_gfx::trig::cos_q10;
 
 use stoat_util::datetime::{DateTime, MONTH_NAMES};
-use stoat_util::dockpins::PinRecord;
+use stoat_util::dockpins::{self, PinRecord};
 
 use crate::apps::AppKind;
 use crate::ui::glass::{self, Material, Touch};
 use crate::ui::icons;
+use crate::ui::motion::{DOCK_BOUNCE, DOCK_FOLLOW};
 use crate::ui::theme::{Fonts, Theme, palette};
 use crate::wm::window::{Window, WindowId};
 
@@ -49,10 +50,6 @@ const MAGNIFY: i32 = ONE * 6 / 10;
 const REACH: i32 = 104;
 /// Pixels above the bar that magnified icons and their glow can reach.
 const POP: i32 = 44;
-/// Dock springs: icons follow the pointer quickly with a little give; a
-/// launching icon bounces.
-const FOLLOW: SpringCfg = SpringCfg::new(150, 215);
-const BOUNCE: SpringCfg = SpringCfg::new(380, 90);
 
 /// Where a taskbar click landed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +69,10 @@ pub enum TaskbarHit {
 /// recomputed on every hit test, every hover change and every paint (several
 /// times per frame), which used to allocate and sort two vectors each time.
 const MAX_TASK_BUTTONS: usize = 16;
+
+/// Launcher, every pin, and every window button. The dock is painted and
+/// stepped every frame; a fixed array keeps those hot paths allocation-free.
+const MAX_SLOTS: usize = 1 + dockpins::MAX_PINS + MAX_TASK_BUTTONS;
 
 /// Geometry of the per-window taskbar buttons, computed without allocating.
 #[derive(Clone, Copy, Debug)]
@@ -150,6 +151,36 @@ enum Slot {
     Launcher,
     Pin(usize),
     Task(WindowId),
+}
+
+/// Dock slots in display order, built without touching the heap.
+#[derive(Clone, Copy)]
+struct SlotRects {
+    items: [(Slot, Rect); MAX_SLOTS],
+    len: usize,
+}
+
+impl SlotRects {
+    const BLANK: (Slot, Rect) = (Slot::Launcher, Rect::new(0, 0, 0, 0));
+
+    fn new() -> Self {
+        Self { items: [Self::BLANK; MAX_SLOTS], len: 0 }
+    }
+
+    fn push(&mut self, slot: Slot, rect: Rect) {
+        if self.len < MAX_SLOTS {
+            self.items[self.len] = (slot, rect);
+            self.len += 1;
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (Slot, Rect)> + '_ {
+        self.items[..self.len].iter().copied()
+    }
 }
 
 pub struct Taskbar {
@@ -339,8 +370,8 @@ impl Taskbar {
     }
 
     /// The scale an icon centred at `cx` is heading for given the pointer.
-    fn target_scale(&self, cx: i32) -> i32 {
-        let Some(px) = self.pointer_x else { return ONE };
+    fn target_scale(pointer_x: Option<i32>, cx: i32) -> i32 {
+        let Some(px) = pointer_x else { return ONE };
         let d = (cx - px).abs();
         if d >= REACH {
             return ONE;
@@ -351,14 +382,14 @@ impl Taskbar {
     }
 
     /// The slots of the dock with their resting rectangles.
-    fn slots(&self, windows: &[Window]) -> Vec<(Slot, Rect)> {
-        let mut slots = Vec::with_capacity(2 + self.pins.len() + windows.len());
-        slots.push((Slot::Launcher, self.dock_launcher(windows)));
-        for i in 0..self.pins.len() {
-            slots.push((Slot::Pin(i), self.pin_rect(windows, i)));
+    fn slots(&self, windows: &[Window]) -> SlotRects {
+        let mut slots = SlotRects::new();
+        slots.push(Slot::Launcher, self.dock_launcher(windows));
+        for i in 0..self.pins.len().min(dockpins::MAX_PINS) {
+            slots.push(Slot::Pin(i), self.pin_rect(windows, i));
         }
         for (id, rect) in self.task_rects(windows).iter() {
-            slots.push((Slot::Task(id), rect));
+            slots.push(Slot::Task(id), rect);
         }
         slots
     }
@@ -378,14 +409,15 @@ impl Taskbar {
             self.scales = alloc::vec![Spring::at(ONE); slots.len()];
         }
         let mut moving = false;
-        let targets: Vec<i32> =
-            slots.iter().map(|(_, rect)| if self.reduce_motion { ONE } else { self.target_scale(rect.center().x) }).collect();
-        for (spring, target) in self.scales.iter_mut().zip(targets) {
+        let pointer_x = self.pointer_x;
+        let reduce_motion = self.reduce_motion;
+        for (spring, (_, rect)) in self.scales.iter_mut().zip(slots.iter()) {
+            let target = if reduce_motion { ONE } else { Self::target_scale(pointer_x, rect.center().x) };
             spring.set_target(target);
-            moving |= spring.step(&FOLLOW, dt);
+            moving |= spring.step(&DOCK_FOLLOW, dt);
         }
         for bounce in &mut self.bounces {
-            moving |= bounce.step(&BOUNCE, dt);
+            moving |= bounce.step(&DOCK_BOUNCE, dt);
         }
         moving
     }
@@ -429,7 +461,7 @@ impl Taskbar {
     fn paint_items(
         &self,
         c: &mut Canvas,
-        slots: &[(Slot, Rect)],
+        slots: &SlotRects,
         rest: Rect,
         extra: i32,
         state: &TaskbarState,
@@ -449,7 +481,7 @@ impl Taskbar {
             // Icons grow upward from the dock floor.
             let cell = Rect::new(slot_x, rect.bottom() - height, width, height);
             let bounce = match slot {
-                Slot::Pin(i) => self.bounces.get(*i).map_or(0, |b| b.px()),
+                Slot::Pin(i) => self.bounces.get(i).map_or(0, |b| b.px()),
                 _ => 0,
             };
             let cell = cell.translate(0, bounce);
@@ -461,7 +493,7 @@ impl Taskbar {
             if !cell.intersects(&area) {
                 continue;
             }
-            self.paint_slot(c, *slot, cell, &rest, s, state, theme);
+            self.paint_slot(c, slot, cell, &rest, s, state, theme);
         }
         crate::latency::note_paint(crate::latency::PAINT_CHROME_DOCK_ITEMS, crate::time::tsc_now().saturating_sub(started) / per_us);
     }
@@ -491,7 +523,7 @@ impl Taskbar {
 
     /// The x of the separator between the pinned applications and the running
     /// windows, if the dock has both.
-    fn separator_x(&self, slots: &[(Slot, Rect)], extra: i32, tasks_exist: bool) -> Option<i32> {
+    fn separator_x(&self, slots: &SlotRects, extra: i32, tasks_exist: bool) -> Option<i32> {
         if !tasks_exist {
             return None;
         }
@@ -598,6 +630,9 @@ impl Taskbar {
         }
         icons::draw_logo(&mut c, Rect::new(12, 6, 18, 18), theme);
         c.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(40, 0, 110, PANEL_HEIGHT), Align::Left, "StoatOS", palette::text());
+        // A quiet accent mark separates the wordmark from the live context and
+        // ties the panel to the selected identity color.
+        c.fill_rounded_rect(Rect::new(130, PANEL_HEIGHT / 2 - 2, 4, 4), 2, theme.accent);
         // The context: the application in front, or the desktop itself.
         let context = state
             .focused

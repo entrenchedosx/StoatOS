@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 
 use stoat_gfx::canvas::Canvas;
 use stoat_gfx::color::Color;
+use stoat_gfx::font::Align;
 use stoat_gfx::geom::{Point, Rect};
 use stoat_gfx::shadow::BoxShadow;
 use stoat_input::{Button, Key, KeyEvent, PointerEvent, PointerKind};
@@ -402,11 +403,24 @@ impl Launcher {
             let header = Rect::new(self.panel.x + PADDING, self.panel.y + PADDING, WIDTH - 2 * PADDING, HEADER_H - 6);
             icons::draw_logo(&mut c, Rect::new(header.x + 4, header.y + 8, 40, 40), theme);
             c.draw_text(Fonts::HEADING, Point::new(header.x + 56, header.y + 6), "StoatOS", palette::text());
-            let hint = if self.query.is_empty() { "Type to search apps" } else { &self.query };
-            c.draw_text(
+            // A real search field, rather than a line of hint text: the whole
+            // header now says what the keyboard does and where typing goes.
+            let search = Rect::new(header.x + 4, header.y + 28, header.w - 8, 22);
+            c.fill_rounded_rect(search, 6, Color::BLACK.with_alpha(38));
+            c.stroke_rounded_rect(
+                search,
+                6,
+                1,
+                if self.query.is_empty() { Color::WHITE.with_alpha(18) } else { theme.accent.with_alpha(150) },
+            );
+            let (cx, cy) = (search.x + 12, search.y + 11);
+            c.stroke_circle_fx(cx * 16 + 8, cy * 16 + 8, 5 * 16, 16, palette::text_faint());
+            c.stroke_line(Point::new(cx + 4, cy + 4), Point::new(cx + 7, cy + 7), 1, palette::text_faint());
+            c.draw_text_in(
                 Fonts::SMALL,
-                Point::new(header.x + 56, header.y + 32),
-                hint,
+                Rect::new(search.x + 24, search.y, search.w - 30, search.h),
+                Align::Left,
+                if self.query.is_empty() { "Search applications" } else { &self.query },
                 if self.query.is_empty() { palette::text_dim() } else { theme.accent },
             );
             separator(&mut c, header.x, header.bottom() + 2, header.w);
@@ -415,8 +429,9 @@ impl Launcher {
             for (i, kind) in self.matches.iter().enumerate() {
                 let row = self.row_rect(i);
                 if self.hover == Some(Item::App(i)) {
-                    c.fill_rounded_rect(row, 10, theme.accent.with_alpha(54));
-                    c.stroke_rounded_rect(row, 10, 1, Color::WHITE.with_alpha(30));
+                    c.fill_rounded_rect(row, 10, theme.accent.with_alpha(30));
+                    c.stroke_rounded_rect(row, 10, 1, theme.accent.with_alpha(90));
+                    c.fill_rounded_rect(Rect::new(row.x, row.y + 7, 3, row.h - 14), 1, theme.accent);
                 }
                 let icon_rect = Rect::new(row.x + 10, row.y + (row.h - 36) / 2, 36, 36);
                 match kind {
@@ -433,7 +448,11 @@ impl Launcher {
             }
             if self.matches.is_empty() {
                 let row = self.row_rect(0);
-                c.draw_text(Fonts::BODY, Point::new(row.x + 12, row.y + 16), "No apps found", palette::text_dim());
+                let (cx, cy) = (row.x + 22, row.y + 17);
+                c.stroke_circle_fx(cx * 16 + 8, cy * 16 + 8, 8 * 16, 32, palette::text_faint());
+                c.stroke_line(Point::new(cx + 7, cy + 7), Point::new(cx + 12, cy + 12), 2, palette::text_faint());
+                c.draw_text(Fonts::BODY_MEDIUM, Point::new(row.x + 44, row.y + 7), "No matching applications", palette::text_dim());
+                c.draw_text(Fonts::SMALL, Point::new(row.x + 44, row.y + 24), "Try a different name, or press Esc", palette::text_faint());
             }
 
             // Power actions.

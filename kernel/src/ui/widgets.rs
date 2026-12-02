@@ -194,15 +194,17 @@ pub fn swatch(c: &mut Canvas, rect: Rect, color: Color, selected: bool, hover: b
 /// Draws a toggle switch: a pill that fills with the accent, and a knob that
 /// carries a soft shadow and a lit top edge.
 pub fn toggle(c: &mut Canvas, rect: Rect, on: bool, hover: bool, theme: &Theme) {
+    // The off track follows the current palette, so a switch stays legible in
+    // both light and dark appearance instead of hard-coding a dark surface.
     let track = if on {
         theme.accent
     } else if hover {
-        Color::hex(0x3A404B)
+        palette::surface_pressed()
     } else {
-        Color::hex(0x2F343E)
+        palette::surface_sunken()
     };
     c.fill_rounded_rect(rect, rect.h / 2, track);
-    c.stroke_rounded_rect(rect, rect.h / 2, 1, if on { theme.accent_lo.with_alpha(200) } else { Color::WHITE.with_alpha(26) });
+    c.stroke_rounded_rect(rect, rect.h / 2, 1, if on { theme.accent_lo.with_alpha(200) } else { palette::border_strong() });
     let knob_r = rect.h / 2 - 3;
     let cx = if on { rect.right() - rect.h / 2 } else { rect.x + rect.h / 2 };
     let cy = rect.y + rect.h / 2;

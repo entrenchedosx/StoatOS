@@ -22,7 +22,7 @@ use alloc::vec::Vec;
 use stoat_gfx::canvas::{Canvas, Surface};
 use stoat_gfx::font::Align;
 use stoat_gfx::geom::{Point, Rect, Region, Size};
-use stoat_gfx::spring::{ONE, Spring, SpringCfg};
+use stoat_gfx::spring::{ONE, Spring};
 use stoat_input::{Button, InputEvent, Key, KeyEvent, Modifiers, PointerEvent, PointerKind};
 use stoat_util::datetime::DateTime;
 use stoat_util::dockpins::{self, PinRecord};
@@ -33,6 +33,7 @@ use crate::drivers::ps2;
 use crate::ui::cursor::{CursorKind, Cursors};
 use crate::ui::glass::{self};
 use crate::ui::menu::{ContextMenu, MenuEvent, MenuItem};
+use crate::ui::motion::{OVERLAY_OPEN, OVERLAY_SHADOW, TOOLTIP_DELAY_MS};
 use crate::ui::theme::{Fonts, Theme, palette};
 use crate::ui::wallpaper;
 use crate::ui::widgets;
@@ -45,11 +46,6 @@ use settings::Settings;
 use shortcuts::Shortcuts;
 use taskbar::{Taskbar, TaskbarHit, TaskbarState};
 use toast::Toasts;
-
-/// How menus, tooltips and the launcher open: quick, with a little give.
-const OPEN_SPRING: SpringCfg = SpringCfg::new(240, 215);
-/// How far outside a menu or a tooltip its shadow reaches.
-const OVERLAY_SHADOW: i32 = 44;
 
 /// Quiet time after the last settings change before they are written to disk.
 const SETTINGS_PERSIST_DELAY_MS: u64 = 500;
@@ -463,7 +459,7 @@ impl Desktop {
             }
             return;
         }
-        if self.tooltip.as_ref().is_some_and(|tooltip| !tooltip.visible && now_ms.saturating_sub(tooltip.since_ms) >= 600) {
+        if self.tooltip.as_ref().is_some_and(|tooltip| !tooltip.visible && now_ms.saturating_sub(tooltip.since_ms) >= TOOLTIP_DELAY_MS) {
             let card = self.tooltip.as_ref().map(|tooltip| self.tooltip_card(tooltip)).unwrap();
             if let Some(tooltip) = &mut self.tooltip {
                 tooltip.visible = true;
@@ -1293,11 +1289,11 @@ impl Desktop {
             self.wm.invalidate_glass_at(area);
             self.damage(area);
         }
-        if self.menu.is_open() && self.menu_anim.step(&OPEN_SPRING, dt) {
+        if self.menu.is_open() && self.menu_anim.step(&OVERLAY_OPEN, dt) {
             let extent = self.menu_extent();
             self.damage(extent);
         }
-        if self.launcher.is_open() && self.launcher_anim.step(&OPEN_SPRING, dt) {
+        if self.launcher.is_open() && self.launcher_anim.step(&OVERLAY_OPEN, dt) {
             self.launcher.set_progress(self.launcher_anim.value);
             let extent = self.launcher.extent();
             self.damage(extent);
@@ -1306,7 +1302,7 @@ impl Desktop {
         }
         if let Some(tooltip) = self.tooltip.as_ref().filter(|t| t.visible) {
             let card = self.tooltip_card(tooltip).outset(OVERLAY_SHADOW);
-            if self.tooltip_anim.step(&OPEN_SPRING, dt) {
+            if self.tooltip_anim.step(&OVERLAY_OPEN, dt) {
                 self.damage(card);
             }
         }

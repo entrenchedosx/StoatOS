@@ -79,6 +79,30 @@ from the window edge/title/button hit-test, the application's control hit-test o
 the active drag (valid, copy or forbidden). Drop settling briefly shows Busy.
 Cursor changes damage only the old and new cursor rectangles.
 
+## Shell visual language
+
+The shell draws one coherent identity rather than a neutral window manager with
+themed controls. The procedural wallpapers in `kernel/src/ui/wallpaper.rs` share
+a five-ridge silhouette and 1000-unit design space, interpolated with a raised
+cosine so the same artwork stays smooth from a 150px Settings thumbnail to a
+full display. Forest, Winter, Midnight and Dunes vary the light: a low sun or
+moon with layered glow, horizon haze, a mist bank and five receding ridges.
+Midnight adds stars, Forest adds translucent aurora ribbons tinted by the
+selected accent, and Coast remains the embedded photographic asset. The
+Settings previews are rendered once per card size/accent and cached; changing
+the accent updates the shell wallpaper without a restart.
+
+Shell motion lives in `kernel/src/ui/motion.rs` (`OVERLAY_OPEN`, `DOCK_FOLLOW`,
+`DOCK_BOUNCE`, `TOOLTIP_DELAY_MS`, `OVERLAY_SHADOW`); window open, close, focus,
+minimise and geometry motion stay in `wm/motion.rs` because they are window
+state. Menus, tooltips and the launcher share one opening spring instead of
+private constants, and all of them honour Reduce animations. The dock's slots
+are built into a fixed `1 + MAX_PINS + 16` array on every step and paint, so
+pointer motion and damage repaints do not allocate. A small accent mark in the
+panel, a real launcher search field with a keyboard hint and empty state, and
+the wallpaper descriptor in Settings make the current context and the effect of
+a choice visible without adding decorative controls that do nothing.
+
 ## Capability status
 
 | Area | Status | Evidence / limit |
