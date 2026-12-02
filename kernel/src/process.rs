@@ -2185,12 +2185,9 @@ pub fn spawn_installed(id: &str) -> Result<u64, String> {
     Ok(pid)
 }
 
-/// The signed package that carries Stoat Code when it is not part of the
-/// product initramfs. The 298 KiB editor is deliberately kept out of the
-/// 128 MiB boot image; installing it into `/home` makes it available without
-/// spending the constrained boot-module budget.
-pub const STOAT_CODE_PACKAGE: &str = "stoatcode";
-
+/// Starts a launcher/desktop application. The boot image's `/bin` copy is
+/// always preferred; an application the image omits is resolved through its
+/// signed package (`AppKind::package_id`) in persistent storage instead.
 pub fn spawn_app(kind: crate::apps::AppKind, arg: Option<&str>) -> Result<u64, &'static str> {
     let name = kind.executable();
     let path = format!("/bin/{name}.elf");
@@ -2202,15 +2199,18 @@ pub fn spawn_app(kind: crate::apps::AppKind, arg: Option<&str>) -> Result<u64, &
     let mut options = SpawnOptions::plain(&path);
     let program = match resolve_program(&path, &options.argv) {
         Ok(program) => program,
-        Err(_) if kind == crate::apps::AppKind::Code => {
-            // The editor is installed rather than built into the product image.
-            // Its package executable opens the same Ring 3 window kind, and it
-            // runs with no capabilities like every other installed program.
-            let pid = spawn_installed(STOAT_CODE_PACKAGE).map_err(|_| "Code isn't installed. Install the Code package from Apps.")?;
-            crate::log::info!("gui", "launched stoat-code as isolated pid={pid} (installed package)");
+        Err(_) => {
+            // The boot image may deliberately omit an optional application and
+            // publish it as a signed package instead. Resolving it through the
+            // ordinary installed-application registry keeps one launcher entry,
+            // one desktop icon and one set of file associations for both
+            // sources; the package executable declares the same Ring 3 window
+            // kind and runs with no capabilities, like every installed program.
+            let Some(package) = kind.package_id() else { return Err("application executable missing") };
+            let pid = spawn_installed(package).map_err(|_| kind.not_installed_message())?;
+            crate::log::info!("gui", "launched {name} as isolated pid={pid} (installed package {package})");
             return Ok(pid);
         }
-        Err(_) => return Err("application executable missing"),
     };
     if let Some(argv) = program.argv {
         options.argv = argv;

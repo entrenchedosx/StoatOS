@@ -503,9 +503,11 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let settings = find_window(&d.guest.log(), "Settings").ok_or("Settings window never opened")?;
     let (sx, sy, _, _) = d.frame(settings)?;
     let mark = d.mark();
-    // Swatch 5 ("Sky") in the Appearance section; the client starts one pixel in, below the title bar.
+    // Swatch 5 ("Mist") in the Appearance section; the client starts one pixel in, below the title bar.
+    // The presets are the identity palette in `theme::ACCENT_PRESETS`; this index and
+    // the expected name must move together when that list changes.
     d.click_at((sx + 1 + 28 + 5 * 46 + 19, sy + d.layout.title_h + 74 + 19))?;
-    d.expect("Settings: choosing an accent recolours the desktop", mark, "appearance changed: accent Sky");
+    d.expect("Settings: choosing an accent recolours the desktop", mark, "appearance changed: accent Mist");
     let themed = d.shot("07-settings")?;
     d.report.check("theme change visible on screen", maximized.diff_pixels(&themed) > 50_000, "");
 

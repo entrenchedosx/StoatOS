@@ -53,6 +53,35 @@ Package trust is tested the same way: an unsigned package, one signed by an untr
 whose manifest byte was changed after signing, and a package whose dependency is absent are all refused by the running
 system, with the refusal reason shown to the user ([PACKAGE_TRUST.md](PACKAGE_TRUST.md)).
 
+## Applications outside the boot image
+
+An optional application does not have to be part of the boot module. If an image is built without an application's
+`/bin` executable, its launcher entry, desktop icon and file associations stay: the desktop resolves the same
+application through the installed-application registry instead (`AppKind::package_id`). The package's executable
+declares the same Ring 3 window kind, so the window, its title and its identity are unchanged. Nothing gains a
+privilege; the installed copy runs exactly like any other third-party application.
+
+Code has shipped this way since Phase 38 (its 298 KiB was the first thing moved out of the 128 MiB boot module).
+Help, Calculator and About can now be built the same way; the table lives in `AppKind::package_id`, and an
+application not listed there is part of the boot image's contract.
+
+`cargo xtask app-store help --tcg` is the acceptance gate. It builds the product image twice (as shipped, and with
+Help's ELF omitted), prepares a data disk carrying the signed package, then in the guest:
+
+1. installs the package from the data disk with the ordinary `install` command;
+2. opens Help through the ordinary `open help` path, which has no `/bin` copy, and checks the attached window;
+3. restarts the machine and opens Help again without reinstalling;
+4. uninstalls it and checks that opening it then fails with *"Help isn't installed. Install the Help package from
+   Apps."* rather than a generic missing-file error.
+
+Measured on the current tree, omitting Help from the product image takes the initramfs from **2837 KiB to 2743 KiB**
+(**94 KiB** saved) and puts a **204 KiB** debug package on the persistent disk instead. That is the trade the boot
+budget needs: an application costs persistent storage, not the RAM-loaded boot module.
+
+The shipped product image still carries every application it did before; nothing was removed to make room. What
+changed is that adding an application no longer *requires* a new linear cost in the boot module — delivery of a
+package set on first boot is the remaining step, and [BOOT_MEMORY.md](BOOT_MEMORY.md) records the measurements.
+
 ## For developers
 
 The step-by-step guide, the StoatUI controls and the debugging workflow are in [SDK.md](SDK.md).

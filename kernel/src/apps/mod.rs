@@ -208,6 +208,40 @@ impl AppKind {
         }
     }
 
+    /// The signed package that may supply this application when the boot image
+    /// does not carry its executable.
+    ///
+    /// `None` means the application is part of the boot image's contract: a
+    /// product image carries its ELF in `/bin` and there is no other source for
+    /// it. A `Some` id lets the same launcher entry, desktop icons and file
+    /// associations run an application that was installed into persistent
+    /// storage instead, so adding an application does not necessarily add bytes
+    /// to the constrained boot module.
+    pub fn package_id(self) -> Option<&'static str> {
+        match self {
+            // The 298 KiB editor is published as `stoatcode` and is the first
+            // application shipped this way.
+            Self::Code => Some("stoatcode"),
+            Self::Help => Some("stoat-help"),
+            Self::Calculator => Some("stoat-calculator"),
+            Self::About => Some("stoat-about"),
+            _ => None,
+        }
+    }
+
+    /// What to tell the user when neither the boot image nor an installed
+    /// package can supply this application. It names the package, because the
+    /// remedy is an install, not a bug report.
+    pub fn not_installed_message(self) -> &'static str {
+        match self {
+            Self::Code => "Code isn't installed. Install the Code package from Apps.",
+            Self::Help => "Help isn't installed. Install the Help package from Apps.",
+            Self::Calculator => "Calculator isn't installed. Install the Calculator package from Apps.",
+            Self::About => "About isn't installed. Install the About package from Apps.",
+            _ => "application executable missing",
+        }
+    }
+
     /// One-line description for the launcher.
     pub fn description(self) -> &'static str {
         match self {

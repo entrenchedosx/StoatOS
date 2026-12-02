@@ -496,3 +496,45 @@ remaining budget:
 
 `cargo xtask image` rebuilds and verifies the archive round-trip, including the
 compressed seed files. The 128 MiB budget and `MODULE_BUDGET_KIB` are unchanged.
+
+## Phase 59: optional applications reachable from a package, not the boot module
+
+Every desktop application used to have to be in `/bin` for its launcher entry to
+work. Code had a single hard-coded exception: if `/bin/stoat-code.elf` was
+missing it launched the installed `stoatcode` package. That special case was the
+only thing standing between the product image and a general
+"application in persistent storage" model, so it is gone. `spawn_app` now
+resolves any application whose `AppKind::package_id` names a package through the
+ordinary installed-application registry, and reports *"<app> isn't installed.
+Install the <app> package from Apps."* when neither source has it.
+
+The architecture this buys:
+
+* the boot image's `/bin` copy is always preferred, so nothing changes for an
+  image that carries the application;
+* an image may omit it and the same launcher entry, desktop icon and file
+  associations keep working, running the signed installed copy in Ring 3 with no
+  capabilities;
+* adding an application costs persistent disk, not the RAM-loaded module that
+  the 128 MiB Limine hole constrains.
+
+Measured on the current tree (`cargo xtask app-store help --tcg --mem 512`,
+`build/appstore-gate3.log`):
+
+* shipped product image initramfs **2837 KiB**, boot ELF **3083 KiB**, payload
+  **5921 KiB**;
+* the same image with Help's ELF omitted: initramfs **2743 KiB**, payload
+  **5827 KiB** — **94 KiB** less boot module;
+* Help's signed package is **204 KiB** on the data disk (debug build).
+
+The gate's eight checks pass on two boots of the same 128 MiB-class image and
+data disk: install from the data disk, launch through the launcher path with no
+`/bin` copy, attached window, relaunch after a full restart without
+reinstalling, uninstall, and a clean package-named failure afterwards.
+`MODULE_BUDGET_KIB` is unchanged at **2856 KiB**; the shipped composition is
+unchanged too, so this pass did not spend the budget, it made the budget stop
+being the price of every new application.
+
+The remaining step is delivery on a fresh system: the installer medium, not the
+boot module, must place the package set on the target's data volume. Nothing in
+the launch path blocks that now.

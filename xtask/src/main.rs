@@ -4,6 +4,7 @@
 //! See `cargo xtask help` for the commands.
 
 mod adversarial;
+mod appstore;
 mod audiotest;
 mod cbuild;
 mod cports;
@@ -144,6 +145,7 @@ COMMANDS:
     app-validate Check a .sapp package without installing it (--path file.sapp [--trust file])
     app-trust   Write the trusted-publisher list image builds install (--key key [--path out])
     pkgflow     Install two packages from the repository through the Apps window with real input (--tcg; set STOAT_PACKAGES_URL to test a local copy)
+    app-store   Prove an optional app runs from a signed package with no ELF in the boot image (app-store [help|calculator|about] --tcg)
     app-sign    Sign a .sapp with a publisher key (--path in.sapp --key key [--out out.sapp])
     pkg-index   Generate the signed repository index from .sapp files (--path dir [--key key] [--out file])
     get         List the packages in github.com/entrenchedosx/StoatPackages (no arguments), or download and verify some (get <name>...)
@@ -522,6 +524,7 @@ fn real_main() -> Result<()> {
         "pkg-index" => pkgrepo::package_index(&opts),
         "get" => pkgrepo::get(&opts),
         "pkgflow" => pkgflow::run(&opts),
+        "app-store" => appstore::run(&opts),
         "ent" => security::command(&opts),
         "yara" => yara::command(&opts),
         "secsuite" => secsuite::command(&opts),
@@ -814,7 +817,7 @@ pub fn build_image_with_resources(
     let mut app_bytes: Vec<(String, Vec<u8>)> = apps
         .iter()
         .filter(|(name, _)| *name != "stoat-code")
-        .filter(|(name, _)| image_includes_app(name))
+        .filter(|(name, _)| image_includes_app(name) && !app_is_omitted(name))
         .map(|(name, path)| Ok((format!("/bin/{name}.elf"), std::fs::read(path)?)))
         .collect::<Result<_>>()?;
     // C programs available from the Terminal in every image (those the caller
@@ -1201,6 +1204,22 @@ pub static LARGE_PAYLOAD_OK: std::sync::atomic::AtomicBool = std::sync::atomic::
 /// Set only by `bootlimit`, which deliberately packs a damaged compressed member to show that the
 /// kernel skips it. Every other image build refuses a member that does not inflate.
 pub static ALLOW_DAMAGED_MEMBERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Applications a build deliberately leaves out of `/bin` because the system
+/// supplies them as signed packages instead. Empty for every ordinary image;
+/// `app-store` populates it so the installed-package launch path is exercised
+/// against an image that genuinely does not carry the executable.
+static OMITTED_APPS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Leaves `name` out of every `build_image_with_resources` image built
+/// afterwards in this process.
+pub fn omit_app(name: &str) {
+    OMITTED_APPS.lock().expect("the omitted-app list is never poisoned").push(name.to_string());
+}
+
+fn app_is_omitted(name: &str) -> bool {
+    OMITTED_APPS.lock().expect("the omitted-app list is never poisoned").iter().any(|omitted| omitted == name)
+}
 
 /// Which userspace probes an image carries. The product and everyday-UX
 /// images ship only programs firmware or the acceptance scenario actually

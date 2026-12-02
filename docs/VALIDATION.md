@@ -2964,3 +2964,30 @@ shortcut reference and empty/focus states reachable. It does not add a new boot 
 
 Not measured in this phase: hardware acceleration, real hardware, or frame timing on a GPU. The motion evidence is the
 shared model, QEMU captures and the 60 Hz frame-budget tests, not a frame profiler.
+
+## Phase 59 Package-backed applications, and a stale smoke assertion repaired (2 December 2026)
+
+QEMU 11.1/OVMF, TCG, Windows 11. This pass removes the last hard-coded "Code only" exception from the
+installed-application launch path, adds the `app-store` gate that proves a desktop application can run from a
+signed package with no ELF in the boot image, and repairs a smoke assertion that the identity migration had
+invalidated.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Build | PASS, initramfs **2837 KiB**, boot ELF 3083 KiB, payload 5921 KiB | `cargo xtask image`; `build/appstore-product.log` |
+| Host tests | **803 passed, 0 failed** across 29 suites (67 kernel, 156 gfx, 71 client apps) | `cargo xtask test`; `build/appstore-test.log` |
+| Installed-application gate | **8 checks, 0 failed** | `cargo xtask app-store help --tcg --mem 512`; `build/appstore-gate4.log`, `build/validation/app-store` |
+| Boot image without Help | **2743 KiB** against the shipped 2837 KiB — **94 KiB** saved; package 204 KiB on the data disk | same gate; `boot image without Help: initramfs 2743 KiB (shipped 2837 KiB, saved 94 KiB)` |
+| Boot limit at 128 MiB | **7/7** | `cargo xtask bootlimit --tcg`; `build/appstore-bootlimit.log` |
+| Smoke (legacy desktop) | **99 checks, 0 failed** | `cargo xtask smoke --tcg`; `build/appstore-smoke3.log` |
+| Rustfmt | PASS on every changed `.rs` file | `rustfmt --check --edition 2024 --config skip_children=true` |
+| Stale accent assertion | **FIXED** | `xtask/src/scenario.rs` waited for `appearance changed: accent Sky`; the identity migration replaced the preset list (`theme::ACCENT_PRESETS`) and the sixth swatch is now **Mist**, so the smoke gate had been failing independently of this pass |
+
+The gate installs Help from a prepared data disk, opens it through `open help` in an image that has no
+`/bin/stoat-help.elf`, checks the attached window, restarts the machine and opens it again without reinstalling,
+uninstalls it, and checks the clean failure *"Help isn't installed. Install the Help package from Apps."* The
+shipped product composition is unchanged and `MODULE_BUDGET_KIB` stays 2856 KiB.
+
+Not measured in this phase: hardware acceleration, real hardware, or frame timing on a GPU. Package delivery on a
+fresh installation (the installer medium writing the package set to the target's data volume) is the next step and
+is not implemented here.
