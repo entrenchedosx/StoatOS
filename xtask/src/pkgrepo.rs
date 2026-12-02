@@ -235,6 +235,8 @@ fn metadata_for(id: &str) -> (&'static str, &'static str) {
         "cstool" => ("Malware Analysis", "BSD-3-Clause"),
         "passwdqc" => ("Credential Auditing", "0BSD"),
         "stoat-pcap" => ("Network Analysis", "MIT"),
+        "stoat-hash" => ("Integrity", "MIT"),
+        "stoat-fuzz" => ("Fuzzing", "MIT"),
         "brssl" => ("Certificate Tools", "MIT"),
         "argon2" => ("Cryptography", "CC0-1.0 / Apache-2.0"),
         "stoatwin" => ("System Tools", "MIT"),

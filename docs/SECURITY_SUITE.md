@@ -2,8 +2,8 @@
 
 StoatOS ships two security tools in the Security edition (ENT and YARA) and the
 package repository carries a wider, installable set. `cargo xtask secsuite`
-builds thirteen genuine tools (twelve ports of upstream projects and one
-original StoatOS implementation), signs each as its own `.sapp`, generates the
+builds fifteen genuine tools (twelve ports of upstream projects and three
+original StoatOS implementations), signs each as its own `.sapp`, generates the
 signed repository index for the set, and proves all of it in a guest.
 
 ```text
@@ -11,12 +11,16 @@ cargo xtask secsuite --tcg --mem 512      # build, package, install, run, reboot
 cargo xtask secsuite --build-only         # build and index only
 ```
 
-The guest runs `install help` (which must list all thirteen), installs each
+The guest runs `install help` (which must list all fifteen), installs each
 package by name from the signed index, runs it on a controlled fixture, tries a
 tampered copy of a package and requires the installer to refuse it, reboots,
 checks the tools are still installed and run again, and uninstalls them.
-Verified 1 December 2026: **89 checks, 0 failed** over two boots
-(`docs/VALIDATION.md`).
+Verified 2 December 2026: **114 checks, 0 failed** over two boots
+(`docs/VALIDATION.md`). The integrity checks hash a real copy of `hashme.txt`,
+accept its manifest, replace the file with different content, require
+`FAILED (expected …, got …)` and exit 1, and repeat the rejection after a
+reboot. The fuzzer produces the same mutant twice from seed 42, `stoat-hash
+--compare` reports `MATCH`, and `pngcheck` rejects the changed IDAT CRC.
 
 ## What each tool answers
 
@@ -35,14 +39,16 @@ Verified 1 December 2026: **89 checks, 0 failed** over two boots
 | `passwdqc` | [Openwall passwdqc](https://www.openwall.com/passwdqc/) | 2.0.3 | Credential Auditing | "Would this passphrase survive a real policy?" `pwqcheck` scores length, character classes, repetition, common substrings and an optional word/deny list; `pwqgen` generates multi-word passphrases from the same policy. |
 | `stoat-pcap` | StoatOS contributors; design inspired by [tcpdump/libpcap](https://www.tcpdump.org/) and [Wireshark](https://www.wireshark.org/) | 1.0.0 | Network Analysis | "What is in this capture, and is any of it damaged?" Parses classic pcap offline: Ethernet, IPv4 header checksums, TCP/UDP/ICMP, DNS questions, HTTP requests and TLS ClientHello SNI, and reports malformed or truncated records with a failing exit status. |
 | `brssl` | [BearSSL](https://www.bearssl.org/) | 0.6 | Certificate Tools | "Who issued this certificate, and does this chain reach a trust anchor?" Parses X.509 certificates, private keys and trust anchors, builds chain C code, and verifies a leaf against a CA with BearSSL's validated parser. |
+| `stoat-hash` | StoatOS contributors; interface inspired by [GNU coreutils](https://www.gnu.org/software/coreutils/) | 1.0.0 | Integrity | "Does this file still match its recorded digest?" Computes SHA-256/SHA-512 from FIPS 180-4, writes `<hex>  <path>` manifests, verifies them with `OK`/`FAILED` per file, and exits 1 on a mismatch. `--compare` proves two files are byte-identical. |
+| `stoat-fuzz` | StoatOS contributors; practice inspired by [Radamsa](https://gitlab.com/akihe/radamsa) and [AFL](https://github.com/google/AFL) | 1.0.0 | Fuzzing | "What happens when this PNG is malformed?" Parses the signature and chunk table, then applies one seed-selected mutation: IDAT CRC bit flip, data byte flip, length increment or truncation. The same seed reproduces the same mutant, and `pngcheck` rejects it. |
 
 The existing `ent` (entropy/statistics) and `yara` (rule matching) complete the
 set. Each package has no capabilities, no dependencies and runs as an ordinary
 Ring 3 process with the same permissions as any other installed application.
-`passwdqc`, `stoat-pcap` and `brssl` are command-line tools whose packages carry
-no desktop launcher; the Terminal reaches them under
-`/home/stoat/Applications/<id>/bin/` because the desktop reserves typed
-`stoat-*` names for GUI applications.
+`passwdqc`, `stoat-pcap`, `stoat-hash`, `stoat-fuzz` and `brssl` are
+command-line tools whose packages carry no desktop launcher; the Terminal
+reaches them under `/home/stoat/Applications/<id>/bin/` because the desktop
+reserves typed `stoat-*` names for GUI applications.
 
 ## Where the sources come from
 
@@ -111,11 +117,18 @@ declaration and BearSSL's dispatcher (both described below):
   system, built from `userland/ports/stoat-pcap/`. The pcap and protocol layouts
   come from their public specifications; tcpdump/libpcap and Wireshark are
   credited as the practice it follows, not as copied sources.
-* **Radamsa was deliberately not added.** Its published generated C assumes a
-  full POSIX runtime (fcntl record locks, POSIX clocks, `mknod`, wait flags and
+* `stoat-hash` and `stoat-fuzz` are not ports: they are original MIT
+  implementations under `userland/ports/stoat-hash/` and
+  `userland/ports/stoat-fuzz/`. The digest code follows FIPS 180-4 directly;
+  coreutils is credited for the command-line convention, and Radamsa and AFL for
+  mutation-fuzzing practice. No source from those projects is copied.
+* **Radamsa is still not ported.** Its published generated C assumes a full
+  POSIX runtime (fcntl record locks, POSIX clocks, `mknod`, wait flags and
   termios state) that this system does not provide. Defining those constants
   without implementations would have produced a tool whose advertised
-  facilities fail at runtime, so the port was dropped rather than faked.
+  facilities fail at runtime. `stoat-fuzz` fills the mutation-fuzzing role with
+  a small parser and PRNG that use only the C library this system really has;
+  it does not pretend to be Radamsa or expose its generators.
 
 ## Limits, stated plainly
 
@@ -143,6 +156,15 @@ declaration and BearSSL's dispatcher (both described below):
   commands are not built. It verifies signatures and validity against the CA
   files it is given; it does not consult a system trust store or fetch
   revocation data.
+* **`stoat-hash` is a digest tool, not a signature tool.** It detects changes
+  relative to a manifest you trust; anyone who can rewrite both the file and the
+  manifest defeats it. It handles SHA-256/SHA-512 only, does not recurse into
+  directories, and cannot represent a filename containing a newline.
+* **`stoat-fuzz` mutates PNGs only.** It requires a valid signature and a
+  non-empty IDAT chunk, applies exactly one mutation, and has no coverage
+  feedback, corpus scheduling, crash triage or minimisation. It does not run the
+  target; the operator runs `pngcheck` (or another validator) and judges the
+  result.
 * **Argon2 is single-lane** in this build. Salts, parameters and the encoded
   format are standard, so a hash produced here verifies anywhere.
 * These tools analyse files the user supplies. None of them claims to detect
@@ -181,6 +203,15 @@ install passwdqc
 printf 'hunter2\n' | /home/stoat/Applications/passwdqc/bin/pwqcheck -1
 install stoat-pcap
 /home/stoat/Applications/stoat-pcap/bin/stoat-pcap /usr/share/security/audit.pcap
+install stoat-hash
+/home/stoat/Applications/stoat-hash/bin/stoat-hash /usr/share/security/hashme.txt
+cp /usr/share/security/hashme.txt /home/stoat/integrity.txt
+/home/stoat/Applications/stoat-hash/bin/stoat-hash /home/stoat/integrity.txt > /home/stoat/integrity.sha256
+/home/stoat/Applications/stoat-hash/bin/stoat-hash -c /home/stoat/integrity.sha256   # OK
+install stoat-fuzz
+/home/stoat/Applications/stoat-fuzz/bin/stoat-fuzz --seed /usr/share/security/good.png \
+  --seed-number 42 --out /home/stoat/mutant.png
+pngcheck /home/stoat/mutant.png                  # CRC error in chunk IDAT
 install brssl
 /home/stoat/Applications/brssl/bin/brssl verify -CA /usr/share/security/tls-ca.pem \
   /usr/share/security/tls-leaf.pem                 # Validation success

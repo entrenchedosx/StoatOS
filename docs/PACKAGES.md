@@ -51,8 +51,9 @@ Installing by name uses the same transaction, signature check and dependency
 check as installing a file path.
 
 The security collection (ssdeep, foremost, pngcheck, argon2, XORSearch, xxhsum,
-jhead, rhash, dump-pe, cstool, passwdqc, stoat-pcap and brssl, plus the
-Security edition's ENT and YARA) has its own builder and guest acceptance test:
+jhead, rhash, dump-pe, cstool, passwdqc, stoat-pcap, stoat-hash, stoat-fuzz and
+brssl, plus the Security edition's ENT and YARA) has its own builder and guest
+acceptance test:
 
 ```text
 cargo xtask secsuite --tcg --mem 512

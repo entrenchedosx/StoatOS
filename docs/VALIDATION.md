@@ -21,31 +21,34 @@ Entries dated before the StoatOS migration describe runs from the project's
 prior identity. Some command and component names now follow the current source.
 See [IDENTITY_MIGRATION.md](IDENTITY_MIGRATION.md) for the new guest runs.
 
-## Security tool suite (1 December 2026)
+## Security tool suite (2 December 2026)
 
-`cargo xtask secsuite` builds thirteen genuine security tools against the StoatOS
+`cargo xtask secsuite` builds fifteen genuine security tools against the StoatOS
 C library, signs each as its own `.sapp`, generates the signed repository index
 and runs a two-boot guest scenario. Source pins, licences, adaptations and limits
 are in [SECURITY_SUITE.md](SECURITY_SUITE.md).
 
 | Run | Result |
 | --- | --- |
-| `cargo xtask secsuite --tcg --mem 512` | **89 checks, 0 failed** over two boots. `install help` reported the thirteen-package catalogue and all thirteen installed from the signed index; an altered copy of a package in Downloads was refused because its checksum no longer matched; `ssdeep -V` printed 2.13 and hashed the 8 KiB fixture; `foremost` carved the embedded PNG and its audit said `png:= 1`; `pngcheck` accepted a valid PNG and named the `IDAT` CRC error in a corrupted one; `argon2` derived an Argon2i hash from a piped password; `XORSearch` found the XOR-obfuscated marker; `xxhsum` printed the pinned XXH64 `c955cf3287bca7e4`; `jhead -nofinfo` read `Camera make  : StoatOS`; `rhash --brief --skip-ok -c` printed `Everything OK`; `dump-pe` reported `Sec Name: .text`; `cstool x64 4831c0c3` decoded `xor rax, rax`; `passwdqc` rejected `hunter2` with its classes-for-length reason and accepted `correct horse battery staple`; `stoat-pcap` read the HTTP request, DNS question and TLS SNI from a classic pcap, flagged a bad IPv4 checksum and a truncated record with exit status 2; `brssl verify` validated the leaf against its CA and rejected a leaf signed by a different CA; `pkg verify` reported 13 verified, 0 refused, 13 installed; after rebooting, all thirteen were still installed, the new tools ran again, and all thirteen uninstalled cleanly |
+| `cargo xtask secsuite --tcg --mem 512` | **114 checks, 0 failed** over two boots. `install help` reported the fifteen-package catalogue and all fifteen installed from the signed index; an altered copy of a package in Downloads was refused because its checksum no longer matched; `ssdeep -V` printed 2.13 and hashed the 8 KiB fixture; `foremost` carved the embedded PNG and its audit said `png:= 1`; `pngcheck` accepted a valid PNG and named the `IDAT` CRC error in a corrupted one; `argon2` derived an Argon2i hash from a piped password; `XORSearch` found the XOR-obfuscated marker; `xxhsum` printed the pinned XXH64 `c955cf3287bca7e4`; `jhead -nofinfo` read `Camera make  : StoatOS`; `rhash --brief --skip-ok -c` printed `Everything OK`; `dump-pe` reported `Sec Name: .text`; `cstool x64 4831c0c3` decoded `xor rax, rax`; `passwdqc` rejected `hunter2` with its classes-for-length reason and accepted `correct horse battery staple`; `stoat-pcap` read the HTTP request, DNS question and TLS SNI from a classic pcap, flagged a bad IPv4 checksum and a truncated record with exit status 2; `brssl verify` validated the leaf against its CA and rejected a leaf signed by a different CA; `stoat-hash` reproduced the pinned SHA-256 `c03905fc…` and SHA-512 `a12ac6bd…`, generated a manifest for a real file, printed `OK` for the intact file, then after replacement printed `FAILED (expected …, got …)` and exited 1; the same rejection still appeared after reboot; `stoat-fuzz --seed-number 42 --strategy crc` produced two byte-identical mutants, `stoat-hash --compare` printed `MATCH`, and `pngcheck` rejected the mutant with `CRC error in chunk IDAT`; `pkg verify` reported 15 verified, 0 refused, 15 installed; after rebooting, all fifteen were still installed, the new tools ran again, and all fifteen uninstalled cleanly |
 | `cargo test -p stoat-pkg` | **33 passed, 0 failed** |
 | `cargo test -p xtask --bin xtask` | **46 passed, 0 failed** |
 | `cargo xtask image` | initramfs **2823 KiB** of the **2856 KiB** budget; the packages are staged only in the validation image, so the product image carries no tool payload |
 
 Evidence: `build/validation/secsuite/serial1.log`, `serial2.log` and
-`screenshots/`. No screenshots were viewed. The suite caught three real defects
-before passing: Clang mangles `main` on a freestanding C++ target; `foremost`
-needs `realpath` to fill the buffer for a directory it is about to create; the
-allocator's 16 MiB per-request cap was below `foremost`'s 100 MiB read buffer, so
-it crashed on an unchecked allocation; `jhead` needed both `mktemp` and the BSD
-`sys/param.h` surface; and Capstone's `cs_open` needs
-`CAPSTONE_USE_SYS_DYN_MEM` or it reports a memory-setup failure instead of a
-decoder. The first cstool run also exposed that the CLI pads mnemonics with
-alignment spaces, so the acceptance check now matches `rax, rax` rather than an
-assumed single space.
+`screenshots/`; the passing run's console output is `build/secsuite-15d.log`.
+No screenshots were viewed. The suite caught five earlier porting defects:
+Clang mangles `main` on a freestanding C++ target; `foremost` needs `realpath`
+to fill the buffer for a directory it is about to create; the allocator's 16 MiB
+per-request cap was below `foremost`'s 100 MiB read buffer, so it crashed on an
+unchecked allocation; `jhead` needed both `mktemp` and the BSD `sys/param.h`
+surface; and Capstone's `cs_open` needs `CAPSTONE_USE_SYS_DYN_MEM` or it reports
+a memory-setup failure instead of a decoder. The first cstool run also exposed
+that the CLI pads mnemonics with alignment spaces, so the acceptance check now
+matches `rax, rax` rather than an assumed single space. The new integrity pass
+exposed a harness detail: the Terminal logs only the first stdout line, so the
+mismatch line now carries `FAILED (expected …, got …)` itself before the
+warning on stderr.
 
 ## Package catalogue in the Terminal (30 November 2026)
 

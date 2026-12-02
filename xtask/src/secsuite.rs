@@ -158,6 +158,11 @@ const BEARSSL: Release = Release {
 /// source lives in `userland/ports/stoat-pcap` with its licence and rationale.
 const STOAT_PCAP_VERSION: &str = "1.0.0";
 
+/// First-party digest/manifest and PNG mutation tools, with their sources and
+/// licences under `userland/ports/`.
+const STOAT_HASH_VERSION: &str = "1.0.0";
+const STOAT_FUZZ_VERSION: &str = "1.0.0";
+
 fn abi() -> (u32, u32) {
     (stoat_protocol::abi::ABI_MAJOR, stoat_protocol::abi::ABI_MINOR)
 }
@@ -530,6 +535,32 @@ fn build_stoat_pcap(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
     link(toolchain, libc, "stoat-pcap", &mut objects, 256, false)
 }
 
+/// stoat-hash: SHA-256/SHA-512 digests, manifest verification and file compare,
+/// written for StoatOS. FIPS 180-4 is implemented here; no coreutils code is
+/// copied.
+fn build_stoat_hash(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
+    let root = util::repo_root().join("userland/ports/stoat-hash");
+    let source = root.join("stoat-hash.c");
+    if !source.is_file() {
+        return util::err(format!("the stoat-hash source is missing at {}", source.display()));
+    }
+    let out = util::build_dir().join("secsuite/stoat-hash");
+    let mut objects = compile_objects(toolchain, &[source], &out, &[root], &[], &[String::from("-w")])?;
+    link(toolchain, libc, "stoat-hash", &mut objects, 256, false)
+}
+
+/// stoat-fuzz: deterministic PNG-aware mutation fuzzer, written for StoatOS.
+fn build_stoat_fuzz(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
+    let root = util::repo_root().join("userland/ports/stoat-fuzz");
+    let source = root.join("stoat-fuzz.c");
+    if !source.is_file() {
+        return util::err(format!("the stoat-fuzz source is missing at {}", source.display()));
+    }
+    let out = util::build_dir().join("secsuite/stoat-fuzz");
+    let mut objects = compile_objects(toolchain, &[source], &out, &[root], &[], &[String::from("-w")])?;
+    link(toolchain, libc, "stoat-fuzz", &mut objects, 256, false)
+}
+
 /// Every `.c` file under `dir`, sorted, with its path relative to `root`.
 fn tree_sources(dir: &Path, root: &Path, found: &mut Vec<PathBuf>) -> Result<()> {
     let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?.into_iter().map(|entry| entry.path()).collect();
@@ -866,6 +897,38 @@ pub fn build_all(key: Option<&Path>) -> Result<Vec<PathBuf>> {
         key,
     )?);
 
+    let stoat_hash = util::repo_root().join("userland/ports/stoat-hash");
+    packages.push(package(
+        "stoat-hash",
+        "Stoat Hash - digest and manifest audit",
+        STOAT_HASH_VERSION,
+        "Compute and verify SHA-256/SHA-512 digests and manifests, with exact mismatch diagnostics and non-zero exit status (stoat-hash 1.0.0)",
+        "StoatOS contributors",
+        "bin/stoat-hash",
+        vec![
+            ("bin/stoat-hash".into(), std::fs::read(build_stoat_hash(&toolchain, &libc)?)?),
+            ("share/README.md".into(), std::fs::read(stoat_hash.join("README.md"))?),
+            ("share/LICENSE".into(), std::fs::read(stoat_hash.join("LICENSE"))?),
+        ],
+        key,
+    )?);
+
+    let stoat_fuzz = util::repo_root().join("userland/ports/stoat-fuzz");
+    packages.push(package(
+        "stoat-fuzz",
+        "Stoat Fuzz - PNG mutation fuzzer",
+        STOAT_FUZZ_VERSION,
+        "Deterministic PNG-aware mutation fuzzer: parses chunks and emits malformed, seed-reproducible variants for pngcheck (stoat-fuzz 1.0.0)",
+        "StoatOS contributors",
+        "bin/stoat-fuzz",
+        vec![
+            ("bin/stoat-fuzz".into(), std::fs::read(build_stoat_fuzz(&toolchain, &libc)?)?),
+            ("share/README.md".into(), std::fs::read(stoat_fuzz.join("README.md"))?),
+            ("share/LICENSE".into(), std::fs::read(stoat_fuzz.join("LICENSE"))?),
+        ],
+        key,
+    )?);
+
     let bearssl = fetch(&BEARSSL)?;
     packages.push(package(
         "brssl",
@@ -954,6 +1017,7 @@ fn obfuscated_bytes() -> Vec<u8> {
 const HASHME: &[u8] = b"The quick brown fox jumps over the lazy dog\n";
 const HASHME_XXH64: &str = "c955cf3287bca7e4";
 const HASHME_SHA256: &str = "c03905fcdab297513a620ec81ed46ca44ddb62d41cbbd83eb4a5a3592be26a69";
+const HASHME_SHA512: &str = "a12ac6bdd854ac30c5cc5b576e1ee2c060c0d8c2bec8797423d7119aa2b962f7f30ce2e39879cbff0109c8f0a3fd9389a369daae45df7d7b286d7d98272dc5b1";
 
 /// A 2x2 JPEG whose APP1 segment carries an EXIF IFD0 with Make, Model and
 /// DateTime. Generated once with Pillow from a controlled image; no camera or
@@ -1210,14 +1274,14 @@ fn first_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate:
     let mut d = crate::scenario::Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
     std::thread::sleep(Duration::from_millis(1500));
 
-    type_command(&mut d, terminal, "install help", "the signed catalogue lists all thirteen tools", "install help: 13 package(s), 0 installed")?;
-    for id in ["ssdeep", "foremost", "pngcheck", "argon2", "xorsearch", "xxhsum", "jhead", "rhash", "dump-pe", "cstool", "passwdqc", "stoat-pcap", "brssl"] {
+    type_command(&mut d, terminal, "install help", "the signed catalogue lists all fifteen tools", "install help: 15 package(s), 0 installed")?;
+    for id in ["ssdeep", "foremost", "pngcheck", "argon2", "xorsearch", "xxhsum", "jhead", "rhash", "dump-pe", "cstool", "passwdqc", "stoat-pcap", "brssl", "stoat-hash", "stoat-fuzz"] {
         let mark = d.mark();
         d.type_line(&format!("install {id}"))?;
         let installed = d.expect("install", mark, "signed by StoatOS Test Publisher");
         d.report.check(&format!("{id} installs from its signed package"), installed, "");
     }
-    type_command(&mut d, terminal, "apps", "all thirteen tools are registered", "apps: 13 installed, 0 incomplete")?;
+    type_command(&mut d, terminal, "apps", "all fifteen tools are registered", "apps: 15 installed, 0 incomplete")?;
     type_command(
         &mut d,
         terminal,
@@ -1285,6 +1349,95 @@ fn first_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate:
         &format!("rhash --brief --skip-ok -c {FIXTURES}/hashme.sha256"),
         "rhash verifies the SHA-256 manifest",
         "Everything OK",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("{APPS}/stoat-hash/bin/stoat-hash --version"),
+        "stoat-hash reports its version",
+        "stoat-hash 1.0.0",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("{APPS}/stoat-hash/bin/stoat-hash {FIXTURES}/hashme.txt"),
+        "stoat-hash computes the pinned SHA-256 digest",
+        HASHME_SHA256,
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("{APPS}/stoat-hash/bin/stoat-hash -a sha512 {FIXTURES}/hashme.txt"),
+        "stoat-hash computes the pinned SHA-512 digest",
+        HASHME_SHA512,
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("cp {FIXTURES}/hashme.txt /home/stoat/integrity.txt; {APPS}/stoat-hash/bin/stoat-hash /home/stoat/integrity.txt > /home/stoat/integrity.sha256"),
+        "stoat-hash generates a manifest for the copied file",
+        "ran 1 program(s): exit status 0",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        "run /bin/c-cat.elf /home/stoat/integrity.sha256",
+        "the generated manifest names the digest and file",
+        &format!("{HASHME_SHA256}  /home/stoat/integrity.txt"),
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("{APPS}/stoat-hash/bin/stoat-hash -c /home/stoat/integrity.sha256"),
+        "stoat-hash accepts the intact file",
+        "integrity.txt: OK",
+    )?;
+    let mark = d.mark();
+    d.type_line(&format!("echo tampered > /home/stoat/integrity.txt; {APPS}/stoat-hash/bin/stoat-hash -c /home/stoat/integrity.sha256"))?;
+    let mismatch = d.expect("stoat-hash detects the altered file", mark, "integrity.txt: FAILED");
+    let nonzero = d.expect("stoat-hash reports a non-zero status", mark, "exit status 1");
+    d.report.check("stoat-hash catches a tampered file with its mismatch message and exit 1", mismatch && nonzero, "");
+    type_command(
+        &mut d,
+        terminal,
+        &format!("{APPS}/stoat-fuzz/bin/stoat-fuzz --version"),
+        "stoat-fuzz reports its version",
+        "stoat-fuzz 1.0.0",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("{APPS}/stoat-fuzz/bin/stoat-fuzz --seed {FIXTURES}/good.png --seed-number 42 --strategy crc --out /home/stoat/mutant1.png"),
+        "stoat-fuzz mutates the PNG seed",
+        "stoat-fuzz: strategy=crc seed=42",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("{APPS}/stoat-fuzz/bin/stoat-fuzz --seed {FIXTURES}/good.png --seed-number 42 --strategy crc --out /home/stoat/mutant2.png"),
+        "the same seed produces a second mutant",
+        "stoat-fuzz: strategy=crc seed=42",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("{APPS}/stoat-hash/bin/stoat-hash --compare /home/stoat/mutant1.png /home/stoat/mutant2.png"),
+        "two runs with the same seed are byte-identical",
+        "MATCH",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("{APPS}/stoat-hash/bin/stoat-hash --compare {FIXTURES}/good.png /home/stoat/mutant1.png"),
+        "the mutant differs from the valid seed",
+        "MISMATCH",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        "pngcheck /home/stoat/mutant1.png",
+        "pngcheck rejects the mutated IDAT CRC",
+        "CRC error in chunk IDAT",
     )?;
     type_command(
         &mut d,
@@ -1403,7 +1556,7 @@ fn first_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate:
         terminal,
         "pkg verify",
         "every package still verifies and the altered copy is outside the catalogue",
-        "13 verified, 0 refused, 13 installed",
+        "15 verified, 0 refused, 15 installed",
     )?;
     type_command(&mut d, terminal, "shutdown", "the guest powers off cleanly", "powering off")?;
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
@@ -1426,7 +1579,7 @@ fn second_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate
     let mut d = crate::scenario::Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
     std::thread::sleep(Duration::from_millis(1500));
 
-    type_command(&mut d, terminal, "apps", "the tools are still installed after a reboot", "apps: 13 installed, 0 incomplete")?;
+    type_command(&mut d, terminal, "apps", "the tools are still installed after a reboot", "apps: 15 installed, 0 incomplete")?;
     type_command(
         &mut d,
         terminal,
@@ -1454,6 +1607,34 @@ fn second_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate
         &format!("rhash --brief --skip-ok -c {FIXTURES}/hashme.sha256"),
         "rhash still verifies after a reboot",
         "Everything OK",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("{APPS}/stoat-hash/bin/stoat-hash {FIXTURES}/hashme.txt"),
+        "stoat-hash still computes SHA-256 after a reboot",
+        HASHME_SHA256,
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("{APPS}/stoat-hash/bin/stoat-hash -c /home/stoat/integrity.sha256"),
+        "the tampered file is still rejected after a reboot",
+        "integrity.txt: FAILED",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("{APPS}/stoat-fuzz/bin/stoat-fuzz --seed {FIXTURES}/good.png --seed-number 42 --strategy crc --out /home/stoat/mutant3.png"),
+        "stoat-fuzz still runs after a reboot",
+        "stoat-fuzz: strategy=crc seed=42",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("{APPS}/stoat-hash/bin/stoat-hash --compare /home/stoat/mutant1.png /home/stoat/mutant3.png"),
+        "the seed reproduces the same mutant after a reboot",
+        "MATCH",
     )?;
     type_command(
         &mut d,
@@ -1504,7 +1685,7 @@ fn second_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate
         "brssl still verifies chains after a reboot",
         "Validation success",
     )?;
-    for id in ["ssdeep", "foremost", "pngcheck", "argon2", "xorsearch", "xxhsum", "jhead", "rhash", "dump-pe", "cstool", "passwdqc", "stoat-pcap", "brssl"] {
+    for id in ["ssdeep", "foremost", "pngcheck", "argon2", "xorsearch", "xxhsum", "jhead", "rhash", "dump-pe", "cstool", "passwdqc", "stoat-pcap", "brssl", "stoat-hash", "stoat-fuzz"] {
         type_command(&mut d, terminal, &format!("uninstall {id}"), "the tool uninstalls cleanly", &format!("uninstalled {id}"))?;
     }
     type_command(&mut d, terminal, "apps", "the registry is empty again", "apps: 0 installed, 0 incomplete")?;
