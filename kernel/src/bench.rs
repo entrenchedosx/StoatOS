@@ -12,19 +12,28 @@ use alloc::format;
 use alloc::string::String;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-/// Frame-time histogram bucket width, matching `/sys/latency`.
-const BUCKET_US: u64 = 250;
-const BUCKETS: usize = 80;
+/// Frame-time histogram bucket width. The all-frame distribution runs well
+/// past 80 ms when the guest is CPU-bound, so the bench histogram is coarser
+/// and far taller than `/sys/latency`; an 80-bucket histogram used to cap every
+/// p95 at 20 ms and hid the frames this benchmark exists to measure.
+const BUCKET_US: u64 = 1_000;
+const BUCKETS: usize = 512;
 
 static FRAMES: AtomicU64 = AtomicU64::new(0);
 static PREEMPTED: AtomicU64 = AtomicU64::new(0);
+/// Sampled frames: those whose whole paint ran without a context switch.
 static TOTAL_US: AtomicU64 = AtomicU64::new(0);
 static MAX_US: AtomicU64 = AtomicU64::new(0);
+/// Every presented frame, preempted or not. This is the end-to-end cost a user
+/// waits for; the sampled figures above stay for continuity with older runs.
+static ALL_TOTAL_US: AtomicU64 = AtomicU64::new(0);
+static ALL_MAX_US: AtomicU64 = AtomicU64::new(0);
 static PAINT_SUM_US: AtomicU64 = AtomicU64::new(0);
 static PAINT_MAX_US: AtomicU64 = AtomicU64::new(0);
 static PRESENT_SUM_US: AtomicU64 = AtomicU64::new(0);
 static PRESENT_MAX_US: AtomicU64 = AtomicU64::new(0);
 static BUCKETS_US: [AtomicU64; BUCKETS] = [const { AtomicU64::new(0) }; BUCKETS];
+static ALL_BUCKETS_US: [AtomicU64; BUCKETS] = [const { AtomicU64::new(0) }; BUCKETS];
 /// Successful heap allocations made between the brackets of `paint_region`.
 static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
 /// Recomposition regions painted, one per `Desktop::paint_region` call.
@@ -38,6 +47,11 @@ static LAST_SAMPLE_MS: AtomicU64 = AtomicU64::new(0);
 /// sampled in the distribution (the same rule `/sys/latency` uses).
 pub fn note_frame(frame_us: u64, paint_us: u64, present_us: u64, preempted: bool) {
     FRAMES.fetch_add(1, Ordering::Relaxed);
+    ALL_TOTAL_US.fetch_add(frame_us, Ordering::Relaxed);
+    ALL_MAX_US.fetch_max(frame_us, Ordering::Relaxed);
+    if let Some(slot) = ALL_BUCKETS_US.get((frame_us / BUCKET_US).min(BUCKETS as u64 - 1) as usize) {
+        slot.fetch_add(1, Ordering::Relaxed);
+    }
     if preempted {
         PREEMPTED.fetch_add(1, Ordering::Relaxed);
         return;
@@ -74,14 +88,14 @@ pub fn note_cpu(started_tsc: u64) {
     BUSY_US.fetch_add(ended.saturating_sub(started_tsc) / per_us, Ordering::Relaxed);
 }
 
-fn percentile(percent: u64, max_us: u64) -> u64 {
-    let total: u64 = BUCKETS_US.iter().map(|slot| slot.load(Ordering::Relaxed)).sum();
+fn percentile(buckets: &[AtomicU64; BUCKETS], percent: u64, max_us: u64) -> u64 {
+    let total: u64 = buckets.iter().map(|slot| slot.load(Ordering::Relaxed)).sum();
     if total == 0 {
         return 0;
     }
     let want = total.saturating_mul(percent).div_ceil(100);
     let mut seen = 0u64;
-    for (index, slot) in BUCKETS_US.iter().enumerate() {
+    for (index, slot) in buckets.iter().enumerate() {
         seen += slot.load(Ordering::Relaxed);
         if seen >= want {
             return ((index as u64 + 1) * BUCKET_US).min(max_us);
@@ -105,18 +119,26 @@ pub fn sample(now_ms: u64) {
     // Percentiles read the buckets and the maximum, so they are taken before
     // any of those counters are reset.
     let max_before = MAX_US.load(Ordering::Relaxed);
-    let p50 = percentile(50, max_before);
-    let p95 = percentile(95, max_before);
-    let p99 = percentile(99, max_before);
+    let all_max_before = ALL_MAX_US.load(Ordering::Relaxed);
+    let p50 = percentile(&BUCKETS_US, 50, max_before);
+    let p95 = percentile(&BUCKETS_US, 95, max_before);
+    let p99 = percentile(&BUCKETS_US, 99, max_before);
+    let all_p95 = percentile(&ALL_BUCKETS_US, 95, all_max_before);
+    let all_p99 = percentile(&ALL_BUCKETS_US, 99, all_max_before);
     let frames = FRAMES.swap(0, Ordering::Relaxed);
     let preempted = PREEMPTED.swap(0, Ordering::Relaxed);
     let total_us = TOTAL_US.swap(0, Ordering::Relaxed);
     let max_us = MAX_US.swap(0, Ordering::Relaxed);
+    let all_total_us = ALL_TOTAL_US.swap(0, Ordering::Relaxed);
+    let all_max_us = ALL_MAX_US.swap(0, Ordering::Relaxed);
     let paint_sum = PAINT_SUM_US.swap(0, Ordering::Relaxed);
     let paint_max = PAINT_MAX_US.swap(0, Ordering::Relaxed);
     let present_sum = PRESENT_SUM_US.swap(0, Ordering::Relaxed);
     let present_max = PRESENT_MAX_US.swap(0, Ordering::Relaxed);
     for slot in &BUCKETS_US {
+        slot.store(0, Ordering::Relaxed);
+    }
+    for slot in &ALL_BUCKETS_US {
         slot.store(0, Ordering::Relaxed);
     }
     let allocations = ALLOCATIONS.swap(0, Ordering::Relaxed);
@@ -128,12 +150,15 @@ pub fn sample(now_ms: u64) {
     // Means are over sampled (non-preempted) frames; preempted frames had no
     // meaningful paint time of their own.
     let sampled = frames.saturating_sub(preempted).max(1);
+    let frame_divisor = frames.max(1);
     let text: String = format!(
         "bench frames={frames} sampled={sampled} preempted={preempted} total_us={total_us} mean_us={} p50_us={p50} p95_us={p95} p99_us={p99} \
-         max_us={max_us} paint_mean_us={} paint_max_us={paint_max} present_mean_us={} present_max_us={present_max} \
+         max_us={max_us} total_all_us={all_total_us} mean_all_us={} p95_all_us={all_p95} p99_all_us={all_p99} max_all_us={all_max_us} \
+         paint_mean_us={} paint_max_us={paint_max} present_mean_us={} present_max_us={present_max} \
          allocs={allocations} regions={regions} busy_us={busy_us} wall_us={} backdrop_us={backdrop_us} \
          windows_us={windows_us} glass_us={glass_us} chrome_us={chrome_us} damage_rects={damage_rects} damage_px={damage_px}",
         total_us / sampled,
+        all_total_us / frame_divisor,
         paint_sum / sampled,
         present_sum / sampled,
         elapsed_ms.saturating_mul(1_000),

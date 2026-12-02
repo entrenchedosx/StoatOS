@@ -17,6 +17,9 @@ bench = false
 [features]
 default = ["desktop-wallpaper"]
 desktop-wallpaper = []
+# Declared for the shared Terminal source, which logs paint attribution in the
+# userspace build. The kernel never enables it.
+paint-bench = []
 # gzip/deflate for the legacy in-kernel browser. The product desktop does not
 # compile that browser at all; the Ring 3 browser has its own compressed build.
 http-compression = ["dep:miniz_oxide"]

@@ -13,6 +13,8 @@ build = "build.rs"
 # libraries exceed its boot-module budget; `cargo xtask notes-text` uses it in
 # the 1024 MiB typography fixture.
 shaped-notes = ["stoat-client-apps/shaped-notes", "stoat-gfx/shaped-text"]
+# Used by `cargo xtask bench`: attribution logs from the Terminal's paint.
+paint-bench = ["stoat-client-apps/paint-bench"]
 
 [dependencies]
 stoat-rt = { path = "../crates/stoat-rt" }

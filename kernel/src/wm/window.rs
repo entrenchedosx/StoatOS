@@ -622,6 +622,77 @@ impl Window {
         paint_surface(canvas, clip, &subject, glass_cache.as_mut(), epoch, live);
     }
 
+    /// Whether a cached glass body can be reused for a content-only repaint
+    /// right now. Mirrors the reuse test in `paint_surface` exactly, so the
+    /// window manager only takes the shortcut when the body blit would also
+    /// have been taken by the general path.
+    pub fn cached_glass_ready(&self) -> bool {
+        if !self.anim.is_identity() || self.is_maximized() {
+            return false;
+        }
+        let Some(slot) = &self.glass_cache else { return false };
+        let focus = to_alpha(self.anim.focus.value) as u32;
+        let lift = self.anim.lift.value.clamp(0, ONE) as u32;
+        let elevation = ELEVATION_INACTIVE + ((ELEVATION_FOCUSED * focus) >> 8) + ((ELEVATION_CARRIED * lift) >> 16);
+        slot.matches(self.frame, focus as u8, elevation, self.backdrop_epoch)
+    }
+
+    /// Composites only the client content of a window whose glass body is
+    /// already in the framebuffer: copies the retained body back over the
+    /// damaged client rectangle, blends the application surface and draws the
+    /// material light. The caller guarantees `clip` lies inside this window's
+    /// client area and that no overlay intersects it, so no wallpaper, shadow
+    /// or rounded-edge reconstruction is needed. Returns false if the body is
+    /// not reusable, in which case the caller must use the general path.
+    pub fn paint_content(&mut self, canvas: &mut Canvas, clip: Rect) -> bool {
+        if !self.cached_glass_ready() {
+            return false;
+        }
+        let frame = self.frame;
+        let Some(slot) = self.glass_cache.as_mut() else { return false };
+        let part = frame.intersection(&clip);
+        if part.is_empty() {
+            return true;
+        }
+        let focus = to_alpha(self.anim.focus.value) as u32;
+        let lift = self.anim.lift.value.clamp(0, ONE) as u32;
+        let blend = Blend::between(Material::Inactive, base_material(self.kind), focus as u8);
+        let client_alpha = match self.kind {
+            AppKind::Terminal => metrics::ALPHA_TERMINAL,
+            AppKind::Browser => 255,
+            _ => metrics::ALPHA_WINDOW,
+        };
+        let (velocity_x, velocity_y) = self.anim.velocity;
+        let touch = Touch {
+            boost: (((focus * 30) >> 8) + ((lift * 50) >> 16)) as u8,
+            hot: None,
+            tilt: ((velocity_x / 48).clamp(-60, 60), (velocity_y / 48).clamp(-60, 60)),
+            dim: 0,
+        };
+        let per_us = crate::time::tsc_per_us().max(1);
+        let mut view = canvas.clipped(clip);
+        let glass_started = crate::time::tsc_now();
+        view.blit_opaque(&slot.surface, part.translate(-slot.region.x, -slot.region.y), part.origin());
+        crate::latency::note_glass_reuse(part.area() as u64);
+        crate::latency::note_paint(crate::latency::PAINT_WINDOW_GLASS, crate::time::tsc_now().saturating_sub(glass_started) / per_us);
+        let content_started = crate::time::tsc_now();
+        view.blit_shaped(
+            &self.surface,
+            part.translate(-frame.x, -frame.y),
+            part.origin(),
+            frame,
+            RADIUS,
+            EDGE_RING,
+            EDGE_ALPHA,
+            (TITLE_HEIGHT.min(frame.h), 255, client_alpha),
+        );
+        crate::latency::note_paint(crate::latency::PAINT_WINDOW_CONTENT, crate::time::tsc_now().saturating_sub(content_started) / per_us);
+        let light_started = crate::time::tsc_now();
+        glass::light(&mut view, frame, RADIUS, blend, touch);
+        crate::latency::note_paint(crate::latency::PAINT_WINDOW_LIGHT, crate::time::tsc_now().saturating_sub(light_started) / per_us);
+        true
+    }
+
     /// Allocates the glass-body surface for the current frame if it is worth
     /// keeping and fits in the manager's remaining shared budget. Called by
     /// the window manager before compositing.

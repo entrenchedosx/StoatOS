@@ -1596,6 +1596,15 @@ impl Desktop {
         let mut regions = Region::new();
         let panel = self.taskbar.panel();
         for damaged in damage {
+            // A repaint entirely inside one window's client area needs none of
+            // the surrounding reconstruction: its retained glass body is still
+            // valid and covers every pixel of the region. Adding the usual
+            // blur margin here would repaint wallpaper and shadow that the body
+            // immediately covers, which was most of a scroll frame's work.
+            if !damaged.is_empty() && self.content_only(*damaged) {
+                out.push(damaged.intersection(&self.screen));
+                continue;
+            }
             let mut rect = damaged.outset(glass::MARGIN + GUARD).intersection(&self.screen);
             // The taskbar paints its glass panel as one piece regardless of
             // the damaged intersection, so its whole readable backdrop is part
@@ -1677,11 +1686,27 @@ impl Desktop {
         self.paint_recomposed(canvas, rect, reference);
     }
 
+    /// Whether `rect` can be repainted from a window's retained body and its
+    /// client surface alone. Only true while no overlay or moving UI can be
+    /// intersecting the region, so the shortcut never has to draw chrome.
+    fn content_only(&self, rect: Rect) -> bool {
+        self.wm.cached_content(rect)
+            && !self.taskbar.panel().intersects(&rect)
+            && !self.launcher.is_open()
+            && !self.menu.is_open()
+            && !self.toasts.occupies(rect)
+            && self.tooltip.as_ref().map_or(true, |t| !t.visible)
+            && self.wm.drag_highlight().is_none()
+            && self.wm.switch_candidates().is_none()
+            && !self.glass_lab.is_visible()
+    }
+
     fn paint_recomposed(&mut self, canvas: &mut Canvas, rect: Rect, reference: bool) {
         let rect = rect.intersection(&self.screen);
         if rect.is_empty() {
             return;
         }
+        let content_only = !reference && self.content_only(rect);
         // Nothing outside this region is sampled. Its margin has just been
         // rebuilt from the wallpaper, shortcuts and every window in z-order,
         // so this window cannot be used as its own backdrop.
@@ -1693,7 +1718,10 @@ impl Desktop {
         let per_us = crate::time::tsc_per_us().max(1);
         let alloc_backdrop = crate::memory::heap::allocations();
         let backdrop_started = crate::time::tsc_now();
-        if self.glass_lab.is_visible() {
+        if content_only {
+            // The window's retained body already holds the wallpaper, shadow
+            // and glass for these pixels; only the client surface changed.
+        } else if self.glass_lab.is_visible() {
             self.glass_lab.paint(&mut c, self.screen, &self.theme);
         } else {
             c.blit_opaque(&self.wallpaper, rect, rect.origin());
@@ -1707,7 +1735,15 @@ impl Desktop {
         crate::latency::note_paint(crate::latency::PAINT_BACKDROP, windows_started.saturating_sub(backdrop_started) / per_us);
         if reference {
             self.wm.paint_reference(&mut c, rect, &self.theme);
-        } else {
+        } else if !content_only {
+            self.wm.paint(&mut c, rect, &self.theme);
+        } else if !self.wm.paint_content(&mut c, rect) {
+            // The body stopped being reusable between planning and painting
+            // (a presentation landed); reconstruct the whole scene instead.
+            c.blit_opaque(&self.wallpaper, rect, rect.origin());
+            if self.settings.show_desktop_icons {
+                self.shortcuts.paint(&mut c, rect, &self.theme);
+            }
             self.wm.paint(&mut c, rect, &self.theme);
         }
         let windows_ended = crate::time::tsc_now();

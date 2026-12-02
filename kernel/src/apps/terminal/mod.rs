@@ -183,6 +183,9 @@ pub struct Terminal {
     /// Where the block caret was last painted, so a blink can present only
     /// that cell instead of recomposing the whole window.
     caret_rect: Option<Rect>,
+    /// Paints completed, for the bench-only paint attribution logs.
+    #[cfg(feature = "paint-bench")]
+    bench_paints: u32,
 }
 
 impl Default for Terminal {
@@ -216,6 +219,8 @@ impl Terminal {
             blink: true,
             focused: true,
             caret_rect: None,
+            #[cfg(feature = "paint-bench")]
+            bench_paints: 0,
         };
         term.lines.push(Line {
             spans: alloc::vec![
@@ -1217,6 +1222,13 @@ impl App for Terminal {
     fn paint(&mut self, canvas: &mut Canvas, ctx: &PaintCtx) {
         self.size = canvas.size();
         let (cell, line_h, cols, rows) = self.metrics();
+        // Attribution for `cargo xtask bench --tcg`: how much of a scroll paint
+        // is re-wrapping and allocation versus drawing, and how many rows were
+        // wrapped to fill the view. Compiled only into bench images.
+        #[cfg(feature = "paint-bench")]
+        let bench = (stoat_rt::time_us(), stoat_rt::allocation_count(), self.bench_paints);
+        #[cfg(feature = "paint-bench")]
+        let mut bench_wrapped = 0usize;
         canvas.clear(palette::TERM_BG);
         let face = Fonts::MONO;
 
@@ -1255,6 +1267,10 @@ impl App for Terminal {
             }
             let abs = self.base + index as u64;
             let line_rows = wrap(line, cols);
+            #[cfg(feature = "paint-bench")]
+            {
+                bench_wrapped += 1;
+            }
             let line_len = line.char_len();
             for i in (0..line_rows.len()).rev() {
                 visual.push((row_info(abs, &line_rows, i, line_len), line_rows[i].clone()));
@@ -1274,6 +1290,8 @@ impl App for Terminal {
         let mut y_rows: Vec<&(RowInfo, Vec<Span>)> = visual.iter().skip(self.scroll_back).take(rows).collect();
         y_rows.reverse();
         self.row_map = y_rows.iter().map(|(info, _)| *info).collect();
+        #[cfg(feature = "paint-bench")]
+        let bench_layout_us = stoat_rt::time_us().saturating_sub(bench.0);
         let y_rows: Vec<&Vec<Span>> = y_rows.into_iter().map(|(_, spans)| spans).collect();
         let start_y = self.top_pad();
         let mut view = canvas.sub(Rect::new(0, 0, self.size.w - SCROLLBAR_W, self.size.h));
@@ -1363,5 +1381,19 @@ impl App for Terminal {
             canvas.draw_text_grid(face, bar.x + 8, baseline, &text, palette::text());
         }
         self.menu.paint(canvas, ctx.theme);
+        #[cfg(feature = "paint-bench")]
+        {
+            let total_us = stoat_rt::time_us().saturating_sub(bench.0);
+            let allocations = stoat_rt::allocation_count().saturating_sub(bench.1);
+            self.bench_paints = bench.2.wrapping_add(1);
+            if self.bench_paints % 16 == 0 {
+                crate::log::info!(
+                    "terminal",
+                    "bench paint rows={rows} wrapped={bench_wrapped} layout_us={bench_layout_us} draw_us={} allocs={allocations} scroll_back={}",
+                    total_us.saturating_sub(bench_layout_us),
+                    self.scroll_back
+                );
+            }
+        }
     }
 }

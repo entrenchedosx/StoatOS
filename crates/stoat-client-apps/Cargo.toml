@@ -19,6 +19,9 @@ shaped-notes = ["dep:stoat-text", "stoat-gfx/shaped-text"]
 # Declared so the shared browser source recognises the kernel's build mode.
 # This crate is the isolated userspace build and never enables it.
 legacy-desktop = []
+# Log where a Terminal paint spends its time (wrap/layout vs drawing) and how
+# many heap allocations it makes. Only `cargo xtask bench` enables this.
+paint-bench = []
 
 [dependencies]
 stoat-rt = { path = "../stoat-rt" }

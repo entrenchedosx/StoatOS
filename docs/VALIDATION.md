@@ -3070,9 +3070,10 @@ Notes, and 60 wheel notches over Terminal. It writes `build/bench/result.txt` an
 the command on that tree regenerates it. The normal validation lock still permits only one QEMU instance.
 
 Frame time is damage-to-present for each presented frame; the phase mean is over non-preempted frames and `p95` is
-the worst per-second p95. Allocations bracket the whole present path (damage collection, region planning and paint)
-with the kernel's lock-free heap counter. Idle CPU is loop time before `hlt` over wall time. The workload and guest
-configuration are identical before and after.
+the worst per-second p95. (The scroll pass below replaces those sampled figures with all-frame counters, because
+preemption left only the cheapest frames in the old sample.) Allocations bracket the whole present path (damage
+collection, region planning and paint) with the kernel's lock-free heap counter. Idle CPU is loop time before `hlt`
+over wall time. The workload and guest configuration are identical before and after.
 
 | Metric (TCG, 512 MiB, 1280x800) | b0fc90b5 | after | change |
 | --- | ---: | ---: | ---: |
@@ -3114,8 +3115,9 @@ configuration are identical before and after.
 * Drag latency is not fixed end-to-end: the pointer->geometry and geometry->present medians still show ~13-15 ms and
   ~55-58 ms under TCG for a 946x575 window region. Frame means and p95 improved, but the tail is still compositor work
   (window shadow, bevel light and content blend) rather than input handling.
-* Scroll varied between 8.7% and 35.0% faster across two runs of the final tree, with p95 unchanged at 20 ms; Terminal
-  text redraw, not the compositor, dominates it.
+* Scroll varied between 8.7% and 35.0% faster across two runs of the final tree, with p95 unchanged at 20 ms; that
+  measurement used the sampled-frame metric. The scroll pass below re-measures it with every presented frame and
+  attributes the cost to the compositor, not Terminal text redraw.
 * Launch p50 moved by 8.5% between runs (p95 unchanged at 188 ms); startup is dominated by process/ELF loading in the
   guest, not the compositor. The launch-window frame mean improved because the compositor no longer spends chrome
   time during it.
@@ -3123,26 +3125,93 @@ configuration are identical before and after.
 * The image is unchanged in architecture: initramfs **2547 KiB** against the unchanged **2856 KiB**
   `MODULE_BUDGET_KIB`, 128 MiB boot configuration preserved.
 
+### Scroll pass: all-frame accounting and the content-only composite
+
+The scroll figure in the table above was not reproducible. A fresh run on the exact `075d3ee2` tree measured a
+2,075 us scroll mean while the same seconds' stage counters reported 25-34 ms of window paint per frame. The bench
+harness was at fault: `note_frame` returned early for preempted frames, so `mean_us` and the percentiles described
+only the one to six frames per second that happened not to be preempted, and the 80-bucket x 250 us histogram
+saturated every p95 at 20,000 us. A second run of the same tree measured 15,314 us; a third measured 2,075 us. The
+20 ms p95 was the top bucket, not a measurement.
+
+`kernel/src/bench.rs` now records **every presented frame** into separate all-frame totals and a 1 ms x 512 bucket
+histogram (`mean_all_us`, `p95_all_us`, `max_all_us`, up to 512 ms). The original sampled fields are still emitted
+for continuity, but the comparison table now uses all frames. `bench/baseline-075d3ee2.txt` is a fresh run of the
+unchanged `075d3ee2` tree with these counters, and `bench/after-scroll.txt` is the final tree; the bench prints
+tables against both that baseline and the historical `b0fc90b5` file.
+
+App-side attribution came from a `paint-bench` userspace feature (enabled only by `cargo xtask bench`) that logs
+Terminal layout time, draw time, rows wrapped and heap allocations per paint. During scroll the Terminal wrapped
+11-15 lines per paint and spent 0.7-1.1 ms in layout, 0.3-1.5 ms drawing and about two allocations per paint. The
+application is not the scroll bottleneck.
+
+The compositor profile was: damage is the client rectangle; region planning outset it by `glass::MARGIN + GUARD`
+(64 px), so each scroll frame rebuilt the wallpaper (1.8-3.2 ms), drew the window shadow (about 4 ms), restored or
+rendered the glass body (7-9 ms), blended the client (about 10 ms) and drew the material light (about 2.6 ms). The
+window already keeps a retained glass body containing the backdrop, shadow and glass, and the damaged rectangle is
+wholly inside its client area, so all of that surrounding reconstruction was covered by the body a moment later.
+
+`WindowManager::cached_content` now accepts a rectangle wholly inside the topmost at-rest window's client when that
+window's retained body matches its frame, focus, elevation and backdrop epoch and no other window, ghost, taskbar
+panel, visible notification, tooltip, drag or switcher intersects it. `Desktop::paint_regions` adds such a rectangle
+without the 64 px blur margin, `paint_recomposed` skips wallpaper and icons, and `Window::paint_content` copies the
+retained body back over the rectangle, blends the client with the same shaped edge and title alpha, and draws the
+material light. It falls back to the general path if the body stops being reusable between planning and paint, and
+never applies to an animated, maximized, occluded or overlay-covered window.
+
+| All-frame metric (TCG, 512 MiB, 1280x800) | 075d3ee2 | after (median of 3) | after range | change |
+| --- | ---: | ---: | ---: | --- |
+| Idle frame mean | 1,786 us | **1,574 us** | 1,333-1,724 us | **-11.9%**, every run below baseline |
+| Idle frame p95 | 4,159 us | 4,796 us | 3,918-5,985 us | mixed, not claimed |
+| Idle allocations/frame | 0.00 | **0.00** | 0.00 | unchanged |
+| Drag frame mean | 54,319 us | 70,214 us | 56,575-72,170 us | path inactive, not attributable |
+| Drag frame p95 | 83,714 us | 144,958 us | 121,556-154,449 us | baseline repeats reach 154,367 us |
+| Scroll frame mean | 29,512 us | **14,699 us** | 8,818-20,800 us | **-50.2%**, every run below baseline |
+| Scroll frame p95 | 100,772 us | **81,568 us** | 38,871-123,205 us | -19.1% median, one run above |
+| Scroll allocations/frame | 0.09 | 0.06 | 0.03-0.12 | run noise |
+| Launch window frame mean | 30,115 us | 30,514 us | 27,183-31,897 us | no attributable change |
+| Launch window allocations/frame | 0.38 | 0.56 | 0.35-1.46 | no attributable change |
+| Launch latency p50 | 169.0 ms | - | 34-79 ms | run variance, not a compositor claim |
+| Launch latency p95 | 186.2 ms | - | 51-82 ms | run variance, not a compositor claim |
+
+The table uses the median of three complete runs of the final tree; `bench/after-scroll.txt` is the third run, kept
+rather than replaced with the best one. The scroll mean is lower in all three runs, but the all-frame p95 is not
+consistently lower: it measured 81,568 us, 38,871 us and 123,205 us, because a frame preempted for 10-100 ms anywhere
+in a second sets that second's p95. The mean and the steady seconds are the stable signal.
+
+The scroll mean includes the first seconds of the phase, while the three calculator launches are still settling; the
+steady-state seconds after that measure **6.7-8.8 ms** per scroll frame with `backdrop_us=0` in all three runs, versus
+roughly 30 ms before the change. Scroll CPU busy is 22.4-38.6% (median 30.6%) against 51.2-62.1% on the old path. The
+remaining scroll frame is the client blend over the retained body (about 5 ms), the material light (about 0.5-1 ms)
+and the Ring 3 Terminal paint (about 2 ms).
+
+After the three runs, the four compositor files were reverted to `075d3ee2` while keeping the corrected harness and
+re-measured in the same host session (`bench/baseline-075d3ee2-rerun.txt`): scroll 30,368 us mean, drag 64,131 us mean
+and 154,367 us p95, launch window 36,507 us, idle 2,010 us. That confirms the scroll difference on one host, and shows
+that drag and launch vary at least as much between runs of the old tree. This path requires an at-rest window and is
+disabled while dragging or launching, so no drag or launch-latency speedup is claimed; the launch p50/p95 spread on
+the same binary is 34-79 ms / 51-82 ms.
+
 ### Gates on the final tree
 
-All gates ran with the normal validation lock, one QEMU at a time, on the final tree.
+All gates ran with the normal validation lock, one QEMU at a time, against the content-only compositor change. The
+bench-only `paint-bench` feature and counter edits made afterwards are compiled out of every gate image; the boot
+image and host tests were rebuilt and rerun on the exact final tree.
 
 | Gate | Result | Evidence |
 | --- | --- | --- |
-| Build | PASS, initramfs **2547 KiB**, boot payload 5,737 KiB, image 66 MiB | `cargo xtask build`; `build/gates/build.log` |
+| Build | PASS, initramfs **2547 KiB**, boot payload 5,742 KiB, image 66 MiB | `cargo xtask build`; `build/gates/build.log` |
 | Host tests | **803 passed, 0 failed** across 29 suites | `cargo xtask test`; `build/gates/test.log` |
 | UX | **389 checks, 0 failed** | `cargo xtask ux --tcg`; `build/gates/ux.log` |
 | Apps | **68 checks, 0 failed** | `cargo xtask apps --tcg`; `build/gates/apps.log` |
 | Visual | **5 checks, 0 failed**, real 1280x800 composition | `cargo xtask visual`; `build/gates/visual.log` |
-| Smoke | **100 checks, 0 failed** | `cargo xtask smoke`; `build/gates/smoke-rerun.log` |
+| Smoke | **100 checks, 0 failed** | `cargo xtask smoke`; `build/gates/smoke.log` |
 | Boot limit at 128 MiB | **7/7** | `cargo xtask bootlimit --tcg`; `build/gates/bootlimit.log` |
 | App store | **32 checks, 0 failed** over three boots | `cargo xtask app-store --tcg`; `build/gates/app-store.log` |
-| Adversarial | **PASS**, 30 guest checks 0 failures, host fuzz 99,969 cases with no panic | `cargo xtask adversarial --tcg`; `build/gates/adversarial-rerun.log` |
-| Rustfmt | PASS on every changed `.rs` line (`crates/stoat-client-apps/src/apps/mod.rs` keeps its pre-existing module-order drift) | `rustfmt --check --edition 2024 --config skip_children=true` |
+| Adversarial | **PASS**, 30 guest checks 0 failures, host fuzz 99,969 cases with no panic | `cargo xtask adversarial --tcg`; `build/gates/adversarial.log` |
+| Rustfmt | PASS on every changed `.rs` file (`xtask/src/main.rs` and `crates/stoat-client-apps/src/apps/mod.rs` keep their pre-existing module-order drift) | `rustfmt --check --edition 2024 --config skip_children=true` |
 
-Two timing-sensitive checks failed on the first back-to-back pass and passed when rerun alone on the same binary:
-`smoke` timed out waiting for the scheduler fairness self-test (`preemption=Unfair`, 6.1 s of lost PIT ticks) and
-`adversarial`'s `ff-ipc` printed all 20 structured round trips but exited 1. Neither reproduces with the machine
-otherwise idle; both reruns are the evidence above. The known environment blockers from Phase 60 are unchanged:
-`browser` lacks the SpiderMonkey shell, `pkgflow` gets HTTP 404 from the remote catalogue, and `notes-package` lacks
-the FreeType sources.
+Every gate passed on its first run. Host tests and the image passed again after the bench-only edits (803 tests,
+2547 KiB initramfs). The known environment blockers from Phase 60 are
+unchanged: `browser` lacks the SpiderMonkey shell, `pkgflow` gets HTTP 404 from the remote catalogue, and
+`notes-package` lacks the FreeType sources.

@@ -68,6 +68,14 @@ impl Toasts {
         self.reduce_motion = on;
     }
 
+    /// Whether a visible card actually occupies `rect`. Unlike [`extent`](Self::extent),
+    /// which covers every position a card may take, this ignores the empty
+    /// space between the right edge and a window that ends just short of it.
+    pub fn occupies(&self, rect: Rect) -> bool {
+        let count = self.queue.visible().len();
+        (0..count).any(|index| self.card(index, count).intersects(&rect))
+    }
+
     /// Whether any notification is sliding in or out and needs repainting.
     pub fn is_animating(&self) -> bool {
         self.queue.visible().iter().any(|n| self.presence(n.expires_ms) < ONE)

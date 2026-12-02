@@ -812,7 +812,7 @@ pub fn build_image_with_resources(
     output_name: Option<&str>,
     resources: &[(String, Vec<u8>)],
 ) -> Result<PathBuf> {
-    let apps = build_userspace(release)?;
+    let apps = build_userspace_with(release, features.contains(&"bench"))?;
     let elf = build_kernel(release, features)?;
     let efi = limine::bootx64_efi()?;
 
@@ -1362,13 +1362,19 @@ fn userspace_flags() -> String {
 }
 
 pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
+    build_userspace_with(release, false)
+}
+
+/// Builds the userspace programs, optionally with the bench-only paint
+/// attribution hooks in the shared Terminal source.
+pub fn build_userspace_with(release: bool, paint_bench: bool) -> Result<Vec<(&'static str, PathBuf)>> {
     desktoppkgs::note_profile(release);
-    let apps = build_userspace_outputs(release)?;
+    let apps = build_userspace_outputs(release, paint_bench)?;
     check_app_isolation(&apps, release)?;
     Ok(apps)
 }
 
-fn build_userspace_outputs(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
+fn build_userspace_outputs(release: bool, paint_bench: bool) -> Result<Vec<(&'static str, PathBuf)>> {
     let root = util::repo_root();
     let target = root.join("target").join("userspace");
     let mut cmd = Command::new(util::cargo());
@@ -1395,6 +1401,9 @@ fn build_userspace_outputs(release: bool) -> Result<Vec<(&'static str, PathBuf)>
         .env("CARGO_PROFILE_RELEASE_STRIP", "symbols")
         .env("CARGO_PROFILE_DEV_STRIP", "symbols")
         .args(["build", "--package", "stoat-userspace", "--target", KERNEL_TARGET, "--bins"]);
+    if paint_bench {
+        cmd.args(["--features", "paint-bench"]);
+    }
     if release {
         cmd.arg("--release");
     }
@@ -1515,7 +1524,7 @@ pub fn build_shaped_notes(release: bool) -> Result<PathBuf> {
 /// a separate step from enforcing so a regression can be attributed before the
 /// threshold is touched.
 pub fn app_sizes(release: bool) -> Result<()> {
-    let mut apps = build_userspace_outputs(release)?;
+    let mut apps = build_userspace_outputs(release, false)?;
     apps.sort_unstable_by_key(|(name, _)| *name);
     for (name, path) in &apps {
         let size = std::fs::metadata(path)?.len();

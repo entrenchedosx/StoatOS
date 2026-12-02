@@ -44,6 +44,9 @@ struct Sample {
     total_us: u64,
     p95_us: u64,
     max_us: u64,
+    total_all_us: u64,
+    p95_all_us: u64,
+    max_all_us: u64,
     allocs: u64,
     regions: u64,
     busy_us: u64,
@@ -63,6 +66,9 @@ fn parse_samples(log: &str) -> Vec<Sample> {
             total_us: token(line, "total_us").unwrap_or(0),
             p95_us: token(line, "p95_us").unwrap_or(0),
             max_us: token(line, "max_us").unwrap_or(0),
+            total_all_us: token(line, "total_all_us").unwrap_or(0),
+            p95_all_us: token(line, "p95_all_us").unwrap_or(0),
+            max_all_us: token(line, "max_all_us").unwrap_or(0),
             allocs: token(line, "allocs").unwrap_or(0),
             regions: token(line, "regions").unwrap_or(0),
             busy_us: token(line, "busy_us").unwrap_or(0),
@@ -81,6 +87,9 @@ struct Phase {
     total_us: u64,
     worst_p95_us: u64,
     max_us: u64,
+    total_all_us: u64,
+    worst_p95_all_us: u64,
+    max_all_us: u64,
     allocs: u64,
     regions: u64,
     busy_us: u64,
@@ -97,6 +106,9 @@ impl Phase {
             phase.total_us += sample.total_us;
             phase.worst_p95_us = phase.worst_p95_us.max(sample.p95_us);
             phase.max_us = phase.max_us.max(sample.max_us);
+            phase.total_all_us += sample.total_all_us;
+            phase.worst_p95_all_us = phase.worst_p95_all_us.max(sample.p95_all_us);
+            phase.max_all_us = phase.max_all_us.max(sample.max_all_us);
             phase.allocs += sample.allocs;
             phase.regions += sample.regions;
             phase.busy_us += sample.busy_us;
@@ -107,6 +119,10 @@ impl Phase {
 
     fn frame_mean_us(&self) -> f64 {
         if self.sampled == 0 { 0.0 } else { self.total_us as f64 / self.sampled as f64 }
+    }
+
+    fn frame_mean_all_us(&self) -> f64 {
+        if self.frames == 0 { 0.0 } else { self.total_all_us as f64 / self.frames as f64 }
     }
 
     fn allocs_per_frame(&self) -> f64 {
@@ -263,6 +279,9 @@ pub fn run(opts: &Options) -> Result<()> {
         put(&format!("{name}.frame_mean_us"), phase.frame_mean_us());
         put(&format!("{name}.frame_worst_p95_us"), phase.worst_p95_us as f64);
         put(&format!("{name}.frame_max_us"), phase.max_us as f64);
+        put(&format!("{name}.frame_mean_all_us"), phase.frame_mean_all_us());
+        put(&format!("{name}.frame_worst_p95_all_us"), phase.worst_p95_all_us as f64);
+        put(&format!("{name}.frame_max_all_us"), phase.max_all_us as f64);
         put(&format!("{name}.allocs_per_frame"), phase.allocs_per_frame());
         put(&format!("{name}.regions_per_frame"), phase.regions_per_frame());
         put(&format!("{name}.cpu_busy_pct"), phase.cpu_pct());
@@ -290,14 +309,27 @@ pub fn run(opts: &Options) -> Result<()> {
         RESOLUTION.1,
         DATA_MIB
     );
+    println!("\nall presented frames, preempted ones included:");
     for (name, phase) in [("idle", idle), ("drag", drag), ("scroll", scroll), ("launch window", launch)] {
         println!(
-            "{name:<14} frames {:>4}  frame mean {:>8.0} us  worst p95 {:>8} us  allocs/frame {:>5.2}  regions/frame {:>4.2}  cpu {:>4.1}%",
+            "{name:<14} frames {:>4}  frame mean {:>8.0} us  worst p95 {:>8} us  max {:>8} us  allocs/frame {:>5.2}  regions/frame {:>4.2}  cpu {:>4.1}%",
             phase.frames,
-            phase.frame_mean_us(),
-            phase.worst_p95_us,
+            phase.frame_mean_all_us(),
+            phase.worst_p95_all_us,
+            phase.max_all_us,
             phase.allocs_per_frame(),
             phase.regions_per_frame(),
+            phase.cpu_pct()
+        );
+    }
+    println!("\nsampled frames only (no context switch during the frame; historical metric):");
+    for (name, phase) in [("idle", idle), ("drag", drag), ("scroll", scroll), ("launch window", launch)] {
+        println!(
+            "{name:<14} frames {:>4}  frame mean {:>8.0} us  worst p95 {:>8} us  max {:>8} us  cpu {:>4.1}%",
+            phase.sampled,
+            phase.frame_mean_us(),
+            phase.worst_p95_us,
+            phase.max_us,
             phase.cpu_pct()
         );
     }
@@ -336,7 +368,8 @@ pub fn run(opts: &Options) -> Result<()> {
             ("launch p50 (ms)", "launch.latency_p50_ms"),
             ("launch p95 (ms)", "launch.latency_p95_ms"),
         ];
-        println!("\n{:24} {:>12} {:>12} {:>10}", "metric", "b0fc90b5", "this tree", "change");
+        println!("\nsampled metric (only frames that were not preempted; historical baseline and p95 capped at 20 ms):");
+        println!("{:24} {:>12} {:>12} {:>10}", "metric", "b0fc90b5", "this tree", "change");
         for (label, key) in rows {
             let before = baseline.get(key).copied().unwrap_or(0.0);
             let after = out.iter().find(|(k, _)| k == key).map(|(_, v)| *v).unwrap_or(0.0);
@@ -345,6 +378,45 @@ pub fn run(opts: &Options) -> Result<()> {
         }
     } else {
         println!("\nno {}; run this command on that tree to write it", baseline_path.display());
+    }
+
+    // The previous phase's tree, measured with the all-frame counters added in
+    // this phase. Unlike the historical table above, both sides include frames
+    // that were preempted, so a faster scroll cannot come from dropping them.
+    let scroll_baseline = util::repo_root().join("bench").join("baseline-075d3ee2.txt");
+    if let Ok(text) = std::fs::read_to_string(&scroll_baseline) {
+        let baseline: HashMap<String, f64> = text
+            .lines()
+            .filter_map(|line| {
+                let (key, value) = line.split_once('=')?;
+                Some((key.trim().to_string(), value.trim().parse().ok()?))
+            })
+            .collect();
+        if baseline.contains_key("scroll.frame_mean_all_us") {
+            let rows = [
+                ("idle frame mean all (us)", "idle.frame_mean_all_us"),
+                ("idle frame p95 all (us)", "idle.frame_worst_p95_all_us"),
+                ("idle allocs/frame", "idle.allocs_per_frame"),
+                ("idle cpu busy %", "idle.cpu_busy_pct"),
+                ("drag frame mean all (us)", "drag.frame_mean_all_us"),
+                ("drag frame p95 all (us)", "drag.frame_worst_p95_all_us"),
+                ("drag allocs/frame", "drag.allocs_per_frame"),
+                ("scroll frame mean all (us)", "scroll.frame_mean_all_us"),
+                ("scroll frame p95 all (us)", "scroll.frame_worst_p95_all_us"),
+                ("scroll allocs/frame", "scroll.allocs_per_frame"),
+                ("launch frame mean all (us)", "launch_window.frame_mean_all_us"),
+                ("launch allocs/frame", "launch_window.allocs_per_frame"),
+                ("launch p50 (ms)", "launch.latency_p50_ms"),
+                ("launch p95 (ms)", "launch.latency_p95_ms"),
+            ];
+            println!("\n{:28} {:>12} {:>12} {:>10}", "all-frame metric", "075d3ee2", "this tree", "change");
+            for (label, key) in rows {
+                let before = baseline.get(key).copied().unwrap_or(0.0);
+                let after = out.iter().find(|(k, _)| k == key).map(|(_, v)| *v).unwrap_or(0.0);
+                let change = if before > 0.0 { (after - before) / before * 100.0 } else { 0.0 };
+                println!("{label:28} {before:>12.1} {after:>12.1} {change:>9.1}%");
+            }
+        }
     }
     println!("\nreport: {}", report_path.display());
     Ok(())

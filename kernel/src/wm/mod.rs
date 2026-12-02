@@ -192,6 +192,36 @@ impl WindowManager {
         self.windows.iter().any(|window| window.frame.intersects(&rect)) || self.ghosts.iter().any(|ghost| ghost.extent().intersects(&rect))
     }
 
+    /// The topmost window whose client contains `rect`, provided nothing is
+    /// drawn above that rectangle and the window's retained glass body can be
+    /// reused as-is. The compositor can then repaint just that client content
+    /// over the body instead of rebuilding the scene around it.
+    fn content_window(&self, rect: Rect) -> Option<usize> {
+        let index = self.windows.iter().rposition(|w| !w.is_minimized() && w.client_screen_rect().contains_rect(&rect))?;
+        if !self.windows[index].cached_glass_ready() {
+            return None;
+        }
+        if self.windows[index + 1..].iter().any(|w| !w.is_minimized() && w.frame.intersects(&rect)) {
+            return None;
+        }
+        if self.ghosts.iter().any(|ghost| ghost.extent().intersects(&rect)) {
+            return None;
+        }
+        Some(index)
+    }
+
+    /// Whether `rect` can be repainted as client content only.
+    pub fn cached_content(&self, rect: Rect) -> bool {
+        self.content_window(rect).is_some()
+    }
+
+    /// Repaints `rect` from a retained body plus the window's client surface.
+    /// Returns false when the general scene-aware path must be used.
+    pub fn paint_content(&mut self, canvas: &mut Canvas, rect: Rect) -> bool {
+        let Some(index) = self.content_window(rect) else { return false };
+        self.windows[index].paint_content(canvas, rect)
+    }
+
     pub fn windows(&self) -> &[Window] {
         &self.windows
     }
