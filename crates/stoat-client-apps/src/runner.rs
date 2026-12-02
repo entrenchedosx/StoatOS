@@ -4,6 +4,7 @@ use crate::{
     desktop::settings::Settings,
 };
 use alloc::{boxed::Box, format, string::String};
+use stoat_gfx::geom::Rect;
 use stoat_ui::{UiEvent, Window};
 
 /// Paint frames before the allocation audit starts. The first frames build
@@ -27,14 +28,14 @@ fn fetch_settings() -> Settings {
 /// submitted to the desktop, which decides whether to apply it; if the kernel
 /// refuses (the process lacks the capability) the local copy is rolled back so
 /// the application never displays settings that are not in force.
-fn dispatch(app: &mut dyn App, event: AppEvent, settings: &mut Settings, submitted: &mut u32, window: usize) -> bool {
+fn dispatch(app: &mut dyn App, event: AppEvent, settings: &mut Settings, submitted: &mut u32, window: usize) -> (bool, Option<Rect>) {
     let before = settings.clone();
     let mut ctx = AppCtx::with_window(stoat_rt::time_ms() as u64, settings, window);
     app.on_event(&event, &mut ctx);
     if let Some((title, message)) = app.take_notice() {
         ctx.notify(&title, &message);
     }
-    let (requests, redraw) = ctx.finish();
+    let (requests, redraw, damage) = ctx.finish();
     for request in requests {
         let result = match request {
             Request::Open { kind, arg } => stoat_rt::launch_app(kind as usize, arg.as_deref()),
@@ -55,9 +56,9 @@ fn dispatch(app: &mut dyn App, event: AppEvent, settings: &mut Settings, submitt
                 *settings = before;
             }
         }
-        return true;
+        return (true, None);
     }
-    redraw
+    (redraw, damage)
 }
 
 /// Executes the application `kind` entirely in Ring 3, built by `make` from the
@@ -117,6 +118,10 @@ fn run_boxed(kind: AppKind, app: Box<dyn App>, _argument: Option<String>) -> ! {
     crate::log::info!("app", "{} running in Ring 3 PID {} handle {}", kind.name(), stoat_rt::pid(), window.handle());
     let mut focused = true;
     let mut redraw = true;
+    // Present full windows unless every redraw in this batch named a smaller
+    // damage rectangle (a caret blink does).
+    let mut full_redraw = true;
+    let mut redraw_damage: Option<Rect> = None;
     let mut paints = 0u32;
     let mut paint_allocations = 0u64;
     let mut last_title = String::new();
@@ -146,6 +151,7 @@ fn run_boxed(kind: AppKind, app: Box<dyn App>, _argument: Option<String>) -> ! {
                         stoat_rt::exit(3);
                     }
                     redraw = true;
+                    full_redraw = true;
                     AppEvent::Resized(size)
                 }
                 UiEvent::Close => {
@@ -157,6 +163,7 @@ fn run_boxed(kind: AppKind, app: Box<dyn App>, _argument: Option<String>) -> ! {
                         crate::log::info!("app", "cancel close failed: {}", error.0);
                     }
                     redraw = true;
+                    full_redraw = true;
                     continue;
                 }
                 UiEvent::SettingsChanged(generation) => {
@@ -165,6 +172,7 @@ fn run_boxed(kind: AppKind, app: Box<dyn App>, _argument: Option<String>) -> ! {
                         if current != settings {
                             settings = current;
                             redraw = true;
+                            full_redraw = true;
                             crate::log::info!("app", "{} adopted desktop settings revision {generation}", kind.name());
                         }
                     }
@@ -184,16 +192,31 @@ fn run_boxed(kind: AppKind, app: Box<dyn App>, _argument: Option<String>) -> ! {
                 UiEvent::Overflow(_) => {
                     crate::log::info!("app", "input queue overflow; cancelling pointer interaction");
                     redraw = true;
+                    full_redraw = true;
                     AppEvent::PointerLeft
                 }
             };
-            redraw |= dispatch(app.as_mut(), event, &mut settings, &mut submitted, window.handle());
+            let (changed, damage) = dispatch(app.as_mut(), event, &mut settings, &mut submitted, window.handle());
+            if changed {
+                redraw = true;
+                match damage {
+                    Some(rect) => redraw_damage = Some(redraw_damage.map_or(rect, |existing| existing.union(&rect))),
+                    None => full_redraw = true,
+                }
+            }
         }
         let now = stoat_rt::time_ms() as u64;
         if let Some(interval) = app.tick_interval_ms()
             && now >= next_tick
         {
-            redraw |= dispatch(app.as_mut(), AppEvent::Tick, &mut settings, &mut submitted, window.handle());
+            let (changed, damage) = dispatch(app.as_mut(), AppEvent::Tick, &mut settings, &mut submitted, window.handle());
+            if changed {
+                redraw = true;
+                match damage {
+                    Some(rect) => redraw_damage = Some(redraw_damage.map_or(rect, |existing| existing.union(&rect))),
+                    None => full_redraw = true,
+                }
+            }
             next_tick = now.saturating_add(interval.max(1));
         }
         // An application may ask for faster ticks (the Terminal while a program
@@ -221,11 +244,17 @@ fn run_boxed(kind: AppKind, app: Box<dyn App>, _argument: Option<String>) -> ! {
             if PAINT_AUDIT_AT.contains(&paints) {
                 crate::log::info!("app", "{} paint budget frames={} allocations={}", kind.name(), paints, paint_allocations);
             }
-            if let Err(error) = window.present() {
+            let presented = match (full_redraw, redraw_damage) {
+                (false, Some(damage)) => window.present_damage(damage),
+                _ => window.present(),
+            };
+            if let Err(error) = presented {
                 crate::log::info!("app", "surface presentation failed: {}", error.0);
                 stoat_rt::exit(4);
             }
             redraw = false;
+            full_redraw = false;
+            redraw_damage = None;
         }
         let timeout = if app.tick_interval_ms().is_some() { next_tick.saturating_sub(stoat_rt::time_ms() as u64).min(1000) } else { 1000 };
         if let Err(error) = window.wait(timeout) {

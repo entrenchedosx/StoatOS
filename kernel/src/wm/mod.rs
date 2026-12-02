@@ -14,7 +14,7 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use stoat_gfx::canvas::Canvas;
-use stoat_gfx::geom::{Point, Rect, Region, Size};
+use stoat_gfx::geom::{MAX_REGION_RECTS, Point, Rect, Region, Size};
 use stoat_input::{Button, KeyEvent, PointerEvent, PointerKind};
 
 use crate::apps::{App, AppEvent, AppKind, Request};
@@ -185,6 +185,13 @@ impl WindowManager {
     }
 
     /// Windows in stacking order (bottom first).
+    /// True when a window or closing ghost overlaps `rect`. The panel's
+    /// retained body bakes the pixels behind it, so it may only be reused
+    /// while nothing is drawn in that strip.
+    pub fn covers(&self, rect: Rect) -> bool {
+        self.windows.iter().any(|window| window.frame.intersects(&rect)) || self.ghosts.iter().any(|ghost| ghost.extent().intersects(&rect))
+    }
+
     pub fn windows(&self) -> &[Window] {
         &self.windows
     }
@@ -262,9 +269,14 @@ impl WindowManager {
         core::mem::take(&mut self.tasks_changed)
     }
 
-    /// Takes the accumulated screen damage.
-    pub fn take_damage(&mut self) -> Vec<Rect> {
-        self.damage.take()
+    /// Copies the accumulated screen damage out and clears it. The region is
+    /// inline storage, so collecting damage does not allocate.
+    pub fn take_damage(&mut self) -> ([Rect; MAX_REGION_RECTS], usize) {
+        let mut out = [Rect::default(); MAX_REGION_RECTS];
+        let len = self.damage.rects().len();
+        out[..len].copy_from_slice(self.damage.rects());
+        self.damage.clear();
+        (out, len)
     }
 
     pub fn damage(&mut self, rect: Rect) {

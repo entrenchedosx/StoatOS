@@ -6,6 +6,7 @@
 mod adversarial;
 mod appstore;
 mod audiotest;
+mod bench;
 mod cbuild;
 mod cports;
 mod ctest;
@@ -494,6 +495,11 @@ fn real_main() -> Result<()> {
         "apps" => scenario07::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "sdk" => scenario09::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "perf" => scenario11::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
+        "bench" => bench::run(&bench::Options {
+            release: opts.release,
+            tcg: opts.tcg,
+            memory_mib: opts.memory_mib.unwrap_or(512),
+        }),
         "glassmulti" => glassmulti::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(1024)),
         "glasslab" => glasslab::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(1024)),
         "glasscheck" => {

@@ -15,6 +15,8 @@ mod acpi;
 mod apps;
 mod arch;
 mod audio;
+#[cfg(feature = "bench")]
+mod bench;
 mod boot;
 /// Network shim for the shared browser engine; only the legacy in-kernel
 /// browser compiles it. Ring 3 has its own implementation.
@@ -72,7 +74,7 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use display::Display;
-use stoat_gfx::geom::Rect;
+use stoat_gfx::geom::{MAX_REGION_RECTS, Rect};
 use wm::SystemAction;
 
 /// Kernel entry, called from `_start` on the boot stack with interrupts disabled.
@@ -274,6 +276,9 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
     let mut last_second = u64::MAX;
     let mut wall_clock = None;
     let mut first_frame = true;
+    // Reused recomposition-region buffer: a presented frame must not allocate
+    // for scratch space. Capacity is the damage region's own upper bound.
+    let mut regions_scratch: Vec<Rect> = Vec::with_capacity(MAX_REGION_RECTS);
     // Composition cost since the last report: frames, microseconds, pixels.
     let (mut stat_frames, mut stat_us, mut stat_max_us, mut stat_px, mut stat_since) = (0u64, 0u64, 0u64, 0u64, time::uptime_ms());
     // The cache-check image keeps one full-screen reference surface. It is
@@ -296,6 +301,10 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
     // all paint and a slow frame that is all copy need different fixes.
     let (mut stat_paint_max_us, mut stat_present_max_us) = (0u64, 0u64);
     loop {
+        // Benchmark builds time the part of the iteration that runs before the
+        // shell halts, so idle CPU can be reported next to the frame numbers.
+        #[cfg(feature = "bench")]
+        let iteration_started = time::tsc_now();
         // Console and log output produced by a system call is queued instead of
         // waited out with interrupts disabled; this is where it goes to the
         // wire, while the desktop can still be preempted between chunks.
@@ -304,6 +313,8 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
         process::desktop_idle(false);
         process::housekeeping();
         let now_ms = time::uptime_ms();
+        #[cfg(feature = "bench")]
+        bench::sample(now_ms);
         while let Some(event) = input::pop() {
             desktop.handle_input(event, time::uptime_ms());
         }
@@ -323,7 +334,10 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
             }
         }
 
-        let damage: Vec<Rect> = desktop.take_damage();
+        #[cfg(feature = "bench")]
+        let allocations_before = memory::heap::allocations();
+        let (damage, damage_len) = desktop.take_damage();
+        let damage = &damage[..damage_len];
         if !damage.is_empty() {
             let frame_start = time::uptime_ms();
             // Microsecond resolution for the frame-time distribution: whole
@@ -336,11 +350,17 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
                 damage.iter().fold(Rect::default(), |acc, r| acc.union(r)).area() as u64,
             );
             {
-                let regions = desktop.paint_regions(&damage);
+                desktop.paint_regions(damage, &mut regions_scratch);
                 let mut canvas = display.canvas();
-                for region in regions {
+                let painted_regions = regions_scratch.len() as u64;
+                for region in regions_scratch.iter().copied() {
                     desktop.paint_region(&mut canvas, region);
                 }
+                // Benchmark builds bracket the whole present path (damage,
+                // region planning and paint) so the report counts every heap
+                // allocation one presented frame made.
+                #[cfg(feature = "bench")]
+                bench::note_frame_paint(memory::heap::allocations().saturating_sub(allocations_before), painted_regions);
             }
             #[cfg(feature = "glass-cache-check")]
             if let Some(reference) = glass_reference.as_mut() {
@@ -365,7 +385,10 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
             let paint_us = painted.saturating_sub(frame_started) / per_us;
             let present_us = presented.saturating_sub(painted) / per_us;
             let frame_us = presented.saturating_sub(frame_started) / per_us;
-            latency::note_frame(frame_us, paint_us, present_us, process::context_switches() != switches_before);
+            let preempted = process::context_switches() != switches_before;
+            latency::note_frame(frame_us, paint_us, present_us, preempted);
+            #[cfg(feature = "bench")]
+            bench::note_frame(frame_us, paint_us, present_us, preempted);
             stat_paint_max_us = stat_paint_max_us.max(paint_us);
             stat_present_max_us = stat_present_max_us.max(present_us);
             stat_frames += 1;
@@ -473,6 +496,8 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
             }
         }
 
+        #[cfg(feature = "bench")]
+        bench::note_cpu(iteration_started);
         // Sleep until the next interrupt, but only if nothing arrived while we
         // were working: checking with interrupts masked and then executing
         // `sti; hlt` back to back cannot lose a wake-up.

@@ -15,7 +15,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write as _};
 
-use stoat_gfx::canvas::Canvas;
+use stoat_gfx::canvas::{Canvas, Surface};
 use stoat_gfx::color::Color;
 use stoat_gfx::font::Align;
 use stoat_gfx::geom::{Point, Rect, Size};
@@ -131,6 +131,9 @@ pub struct TaskbarState<'a> {
     pub audio: bool,
     pub volume: u32,
     pub muted: bool,
+    /// No window or closing ghost covers the panel's backdrop strip, so the
+    /// retained panel body still matches the scene behind it.
+    pub panel_clear: bool,
 }
 
 /// One pinned application in the dock.
@@ -196,6 +199,11 @@ pub struct Taskbar {
     bounces: Vec<Spring>,
     last_ms: Option<u64>,
     reduce_motion: bool,
+    /// The panel's static body: elevation shadow, glass, rim light and the
+    /// wordmark, rendered once per backdrop epoch. Repainting the panel is what
+    /// a clock tick used to cost; only the live text is drawn over this now.
+    body: Option<Surface>,
+    body_ready: bool,
 }
 
 impl Taskbar {
@@ -209,7 +217,15 @@ impl Taskbar {
             bounces: Vec::new(),
             last_ms: None,
             reduce_motion: false,
+            body: None,
+            body_ready: false,
         }
+    }
+
+    /// Drops the retained panel body. The wallpaper, theme, palette or glass
+    /// tier changed, so the glass under the panel's text is no longer valid.
+    pub fn invalidate_panel(&mut self) {
+        self.body_ready = false;
     }
 
     pub fn set_pins(&mut self, pins: Vec<PinEntry>) {
@@ -434,7 +450,7 @@ impl Taskbar {
 
     /* ------------------------------------------------------------- paint */
 
-    pub fn paint(&self, canvas: &mut Canvas, clip: Rect, state: &TaskbarState, theme: &Theme) {
+    pub fn paint(&mut self, canvas: &mut Canvas, clip: Rect, state: &TaskbarState, theme: &Theme) {
         let per_us = crate::time::tsc_per_us().max(1);
         let started = crate::time::tsc_now();
         self.paint_panel(canvas, clip, state, theme);
@@ -617,7 +633,48 @@ impl Taskbar {
         }
     }
 
-    fn paint_panel(&self, canvas: &mut Canvas, clip: Rect, state: &TaskbarState, theme: &Theme) {
+    /// Builds the panel's retained body if the backdrop or theme changed.
+    /// Returns false when it could not be built, in which case the caller
+    /// paints the panel directly, exactly as before the body existed.
+    fn ensure_panel_body(&mut self, canvas: &mut Canvas, panel: Rect, glass_rect: Rect, theme: &Theme) -> bool {
+        if self.body_ready {
+            return true;
+        }
+        // The body includes the pixels just below the panel so the blur at the
+        // glass's lower edge samples the real backdrop instead of clamping.
+        let region = Rect::new(0, 0, panel.w, panel.h + 40).intersection(&canvas.buffer_bounds());
+        if region.is_empty() {
+            return false;
+        }
+        let needs_surface = match self.body.as_ref() {
+            Some(body) => body.size().w != region.w || body.size().h != region.h,
+            None => true,
+        };
+        if needs_surface {
+            self.body = Surface::try_new(region.w, region.h).ok();
+        }
+        let Some(body) = self.body.as_mut() else { return false };
+        if !canvas.copy_out_rect(region, body, Point::new(0, 0)) {
+            return false;
+        }
+        let mut b = body.canvas();
+        let local_glass = glass_rect.translate(-region.x, -region.y);
+        let read = region.translate(-region.x, -region.y);
+        glass::shadow(&mut b, local_glass, 0, surfaces::PANEL, elevation::RAISED);
+        if !glass::render_body(&mut b, local_glass, 0, surfaces::PANEL, read, (0, 0)) {
+            return false;
+        }
+        glass::light(&mut b, local_glass, 0, surfaces::PANEL, Touch::default());
+        icons::draw_logo(&mut b, Rect::new(12, 6, 18, 18), theme);
+        b.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(40, 0, 110, PANEL_HEIGHT), Align::Left, "StoatOS", palette::text());
+        // A quiet accent mark separates the wordmark from the live context and
+        // ties the panel to the selected identity color.
+        b.fill_rounded_rect(Rect::new(130, PANEL_HEIGHT / 2 - 2, 4, 4), 2, theme.accent);
+        self.body_ready = true;
+        true
+    }
+
+    fn paint_panel(&mut self, canvas: &mut Canvas, clip: Rect, state: &TaskbarState, theme: &Theme) {
         let panel = self.panel();
         if !clip.intersects(&panel) {
             return;
@@ -626,13 +683,28 @@ impl Taskbar {
         // grid and the text over it must be recomputed from one readable
         // region, or a repaint of the focused-application label leaves a seam
         // beside the glyphs. Presentation is still limited to the damage.
-        let mut c = canvas.clipped(panel);
-        // The glass extends past the screen on three sides, so only its lower
-        // edge has a lens and catches light.
+        //
+        // The glass, shadow, rim light and wordmark never change while the
+        // wallpaper and theme hold, so they live in a retained body. A clock
+        // tick then copies the body and draws the new text instead of building
+        // the whole frosted panel again.
         let glass_rect = Rect::new(-24, -24, self.bar.w + 48, PANEL_HEIGHT + 24);
-        glass::shadow(&mut c, glass_rect, 0, surfaces::PANEL, elevation::RAISED);
-        glass::frost(&mut c, glass_rect, 0, surfaces::PANEL);
-        glass::light(&mut c, glass_rect, 0, surfaces::PANEL, Touch::default());
+        let retained = state.panel_clear && self.ensure_panel_body(canvas, panel, glass_rect, theme);
+        let mut c = canvas.clipped(panel);
+        if retained {
+            if let Some(body) = self.body.as_ref() {
+                c.blit_opaque(body, Rect::new(0, 0, panel.w, panel.h), Point::new(0, 0));
+            }
+        } else {
+            // The glass extends past the screen on three sides, so only its lower
+            // edge has a lens and catches light.
+            glass::shadow(&mut c, glass_rect, 0, surfaces::PANEL, elevation::RAISED);
+            glass::frost(&mut c, glass_rect, 0, surfaces::PANEL);
+            glass::light(&mut c, glass_rect, 0, surfaces::PANEL, Touch::default());
+            icons::draw_logo(&mut c, Rect::new(12, 6, 18, 18), theme);
+            c.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(40, 0, 110, PANEL_HEIGHT), Align::Left, "StoatOS", palette::text());
+            c.fill_rounded_rect(Rect::new(130, PANEL_HEIGHT / 2 - 2, 4, 4), 2, theme.accent);
+        }
         if state.hover == Some(TaskbarHit::Launcher) {
             c.fill_rounded_rect(self.launcher_button().inset_xy(1, 3), metrics::RADIUS_MD, Color::WHITE.with_alpha(22));
         }
@@ -642,11 +714,6 @@ impl Taskbar {
         if state.hover == Some(TaskbarHit::Volume) {
             c.fill_rounded_rect(self.volume_button().inset_xy(2, 3), metrics::RADIUS_MD, Color::WHITE.with_alpha(22));
         }
-        icons::draw_logo(&mut c, Rect::new(12, 6, 18, 18), theme);
-        c.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(40, 0, 110, PANEL_HEIGHT), Align::Left, "StoatOS", palette::text());
-        // A quiet accent mark separates the wordmark from the live context and
-        // ties the panel to the selected identity color.
-        c.fill_rounded_rect(Rect::new(130, PANEL_HEIGHT / 2 - 2, 4, 4), 2, theme.accent);
         // The context: the application in front, or the desktop itself.
         let context = state
             .focused

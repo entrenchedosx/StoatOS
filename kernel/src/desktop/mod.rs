@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 
 use stoat_gfx::canvas::{Canvas, Surface};
 use stoat_gfx::font::Align;
-use stoat_gfx::geom::{Point, Rect, Region, Size};
+use stoat_gfx::geom::{MAX_REGION_RECTS, Point, Rect, Region, Size};
 use stoat_gfx::spring::{ONE, Spring};
 use stoat_input::{Button, InputEvent, Key, KeyEvent, Modifiers, PointerEvent, PointerKind};
 use stoat_util::datetime::DateTime;
@@ -748,6 +748,7 @@ impl Desktop {
         let visible = self.glass_lab.toggle();
         self.clear_tooltip();
         self.wm.invalidate_glass();
+        self.taskbar.invalidate_panel();
         self.damage(self.screen);
         if visible {
             crate::log::info!(
@@ -763,6 +764,7 @@ impl Desktop {
     fn toggle_glass_lab_light(&mut self) {
         let light = self.glass_lab.toggle_light();
         self.wm.invalidate_glass();
+        self.taskbar.invalidate_panel();
         self.damage(self.screen);
         crate::log::info!("desktop", "glass lab appearance: {}", if light { "light" } else { "dark" });
     }
@@ -1033,6 +1035,8 @@ impl Desktop {
             }
         }
         self.shortcuts.refresh();
+        // Desktop icons are part of the backdrop the panel's glass samples.
+        self.taskbar.invalidate_panel();
         self.damage(Rect::new(0, 0, self.screen.w, self.taskbar.rect().y));
         self.wm.complete_desktop_drop(&mut env!(self, now_ms));
         crate::log::info!(
@@ -1279,6 +1283,7 @@ impl Desktop {
         // Everything behind the windows was redrawn: every cached glass body
         // now refracts pixels that no longer exist.
         self.wm.invalidate_glass();
+        self.taskbar.invalidate_panel();
         self.damage(self.screen);
         crate::log::info!("desktop", "desktop refreshed");
     }
@@ -1422,8 +1427,9 @@ impl Desktop {
         if self.persist_due.is_some_and(|due| now_ms >= due) {
             self.flush_settings();
         }
-        for rect in self.wm.take_damage() {
-            self.damage(rect);
+        let (wm_damage, wm_damage_len) = self.wm.take_damage();
+        for rect in &wm_damage[..wm_damage_len] {
+            self.damage(*rect);
         }
         // A window can close while the overlay is up.
         self.refresh_switcher();
@@ -1461,6 +1467,7 @@ impl Desktop {
             self.wallpaper = wallpaper::render(screen, new.wallpaper, &self.theme, taskbar::HEIGHT);
             self.wm.invalidate_all();
             self.wm.invalidate_glass();
+            self.taskbar.invalidate_panel();
             self.damage(self.screen);
             crate::log::info!(
                 "desktop",
@@ -1494,6 +1501,7 @@ impl Desktop {
             let tier = new.glass.tier(crate::memory::stats().usable_bytes);
             glass::set_tier(tier);
             self.wm.invalidate_all();
+            self.taskbar.invalidate_panel();
             self.damage(self.screen);
             crate::log::info!("desktop", "glass quality {} -> {}", new.glass.name(), tier.name());
         }
@@ -1505,6 +1513,7 @@ impl Desktop {
         if new.show_desktop_icons != old.show_desktop_icons {
             // The icon layer is part of the backdrop a window's glass samples.
             self.wm.invalidate_glass();
+            self.taskbar.invalidate_panel();
             self.damage(Rect::new(0, 0, self.screen.w, self.taskbar.rect().y));
         }
         if new.clock_24h != old.clock_24h {
@@ -1538,8 +1547,14 @@ impl Desktop {
         self.wm.is_animating()
     }
 
-    pub fn take_damage(&mut self) -> Vec<Rect> {
-        self.damage.take()
+    /// Copies the pending damage out and clears it. The region is inline
+    /// storage, so a presented frame does not allocate to collect damage.
+    pub fn take_damage(&mut self) -> ([Rect; MAX_REGION_RECTS], usize) {
+        let mut out = [Rect::default(); MAX_REGION_RECTS];
+        let len = self.damage.rects().len();
+        out[..len].copy_from_slice(self.damage.rects());
+        self.damage.clear();
+        (out, len)
     }
 
     pub fn has_damage(&self) -> bool {
@@ -1565,7 +1580,8 @@ impl Desktop {
     /// and a direct glass draw blurs the window into itself. Each region is
     /// therefore grown by the glass reach and overlapping regions are merged;
     /// the caller paints every region in full and presents only the raw damage.
-    pub fn paint_regions(&self, damage: &[Rect]) -> Vec<Rect> {
+    pub fn paint_regions(&self, damage: &[Rect], out: &mut Vec<Rect>) {
+        out.clear();
         // The nominal reach is enough for a point sample, but a bilinear read
         // at the last reachable pixel also needs its neighbouring texel. A
         // region that ends exactly at `MARGIN` makes that neighbour unavailable
@@ -1589,7 +1605,7 @@ impl Desktop {
             }
             regions.add(rect);
         }
-        regions.rects().to_vec()
+        out.extend_from_slice(regions.rects());
     }
 
     /// Paints one whole region returned by [`paint_regions`]. The region was
@@ -1700,6 +1716,13 @@ impl Desktop {
         let chrome_started = windows_ended;
 
         let (uptime_secs, wall_clock) = self.tray_inputs.unwrap_or((0, None));
+        // The panel's body includes the strip below it that its lower lens
+        // samples, so a window entering that strip must force a direct paint.
+        let panel_read = Rect::new(0, 0, self.screen.w, taskbar::PANEL_HEIGHT + 40);
+        // The glass lab animates the whole backdrop, so nothing behind the
+        // panel is static while it is visible. The same-frame reference paint
+        // must not read or mutate the retained body it is comparing against.
+        let panel_clear = !reference && !self.glass_lab.is_visible() && !self.wm.covers(panel_read);
         let state = TaskbarState {
             windows: self.wm.windows(),
             focused: self.wm.focused(),
@@ -1711,6 +1734,7 @@ impl Desktop {
             audio: crate::audio::present(),
             volume: crate::audio::volume(),
             muted: crate::audio::muted(),
+            panel_clear,
         };
         self.taskbar.paint(&mut c, rect, &state, &self.theme);
         let taskbar_done = crate::memory::heap::allocations();

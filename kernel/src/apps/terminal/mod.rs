@@ -180,6 +180,9 @@ pub struct Terminal {
     size: Size,
     blink: bool,
     focused: bool,
+    /// Where the block caret was last painted, so a blink can present only
+    /// that cell instead of recomposing the whole window.
+    caret_rect: Option<Rect>,
 }
 
 impl Default for Terminal {
@@ -212,6 +215,7 @@ impl Terminal {
             size: AppKind::Terminal.default_size(),
             blink: true,
             focused: true,
+            caret_rect: None,
         };
         term.lines.push(Line {
             spans: alloc::vec![
@@ -1178,18 +1182,30 @@ impl App for Terminal {
             }
             AppEvent::Resized(size) => self.size = size,
             AppEvent::Tick => {
-                let mut changed = self.pump(ctx);
+                let changed = self.pump(ctx);
+                let mut blinked = false;
                 if self.focused {
                     if ctx.now_ms.saturating_sub(self.last_blink_ms) >= BLINK_MS {
                         self.blink = !self.blink;
                         self.last_blink_ms = ctx.now_ms;
-                        changed = true;
+                        blinked = true;
                     }
-                } else if !self.blink {
+                } else {
+                    // An unfocused caret is never drawn, so only content still
+                    // needs a frame.
                     self.blink = true;
-                    changed = true;
                 }
-                if !changed {
+                if changed {
+                    ctx.invalidate();
+                    return;
+                }
+                if !blinked {
+                    return;
+                }
+                // A blink changes one cell: presenting only that rectangle
+                // keeps the compositor from recomposing the whole window.
+                if let Some(caret) = self.caret_rect {
+                    ctx.invalidate_rect(caret.outset(1));
                     return;
                 }
             }
@@ -1294,20 +1310,31 @@ impl App for Terminal {
             }
         }
 
-        // Caret on the prompt line (only when viewing the bottom).
-        if self.scroll_back == 0 && ctx.focused && self.blink {
+        // Caret on the prompt line (only when viewing the bottom). Its cell is
+        // remembered even while the caret is hidden, so the blink that shows
+        // it can present just this rectangle.
+        self.caret_rect = if self.scroll_back == 0 && ctx.focused {
             let prompt_row_from_bottom = prompt_rows_count - 1 - caret_row;
             if prompt_row_from_bottom < y_rows.len() {
                 let row_index = y_rows.len() - 1 - prompt_row_from_bottom;
                 let x = PADDING + (caret_index % cols) as i32 * cell;
                 let y = start_y + row_index as i32 * line_h;
-                view.fill_rect(Rect::new(x, y + 1, cell, line_h - 2), ctx.theme.accent.with_alpha(210));
-                // Redraw the glyph under the block caret in a dark colour for contrast.
-                if let Some(ch) = prompt_line.spans.iter().flat_map(|s| s.text.chars()).nth(caret_index) {
-                    let baseline = y + (line_h + face.cap_height()) / 2;
-                    let mut buf = [0u8; 4];
-                    view.draw_text_grid(face, x, baseline, ch.encode_utf8(&mut buf), ctx.theme.on_accent);
-                }
+                Some(Rect::new(x, y + 1, cell, line_h - 2))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(caret) = self.caret_rect
+            && self.blink
+        {
+            view.fill_rect(caret, ctx.theme.accent.with_alpha(210));
+            // Redraw the glyph under the block caret in a dark colour for contrast.
+            if let Some(ch) = prompt_line.spans.iter().flat_map(|s| s.text.chars()).nth(caret_index) {
+                let baseline = caret.y - 1 + (line_h + face.cap_height()) / 2;
+                let mut buf = [0u8; 4];
+                view.draw_text_grid(face, caret.x, baseline, ch.encode_utf8(&mut buf), ctx.theme.on_accent);
             }
         }
 

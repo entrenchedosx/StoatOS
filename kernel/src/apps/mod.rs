@@ -474,6 +474,12 @@ impl<'a> AppCtx<'a> {
         self.redraw = true;
     }
 
+    /// In-process applications share the compositor's surface, so a partial
+    /// invalidation repaints the same area it always did.
+    pub fn invalidate_rect(&mut self, _rect: Rect) {
+        self.invalidate();
+    }
+
     /// Queues a request for the desktop.
     pub fn request(&mut self, request: Request) {
         self.requests.push(request);

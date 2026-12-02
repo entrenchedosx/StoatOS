@@ -6,7 +6,7 @@ use crate::{
 use alloc::{boxed::Box, string::String, vec::Vec};
 use stoat_gfx::{
     canvas::Canvas,
-    geom::{Point, Size},
+    geom::{Point, Rect, Size},
 };
 use stoat_input::{KeyEvent, PointerEvent};
 
@@ -184,18 +184,31 @@ pub struct AppCtx<'a> {
     window: usize,
     requests: Vec<Request>,
     redraw: bool,
+    /// The part of the window that changed since the last present. `None`
+    /// means the whole window must be presented.
+    damage: Option<Rect>,
 }
 impl<'a> AppCtx<'a> {
     pub fn new(now_ms: u64, settings: &'a mut Settings) -> Self {
-        Self { now_ms, settings, window: 0, requests: Vec::new(), redraw: false }
+        Self { now_ms, settings, window: 0, requests: Vec::new(), redraw: false, damage: None }
     }
     /// The runner binds the process's GUI handle so the app can start and
     /// cancel cross-window drags without ever seeing a kernel pointer.
     pub fn with_window(now_ms: u64, settings: &'a mut Settings, window: usize) -> Self {
-        Self { now_ms, settings, window, requests: Vec::new(), redraw: false }
+        Self { now_ms, settings, window, requests: Vec::new(), redraw: false, damage: None }
     }
     pub fn invalidate(&mut self) {
         self.redraw = true;
+        self.damage = None;
+    }
+    /// Asks for a redraw but tells the compositor only `rect` changed, so a
+    /// blink or a caret move does not recompose the whole window.
+    pub fn invalidate_rect(&mut self, rect: Rect) {
+        self.redraw = true;
+        self.damage = Some(match self.damage {
+            Some(existing) => existing.union(&rect),
+            None => rect,
+        });
     }
     pub fn request(&mut self, request: Request) {
         self.requests.push(request);
@@ -233,8 +246,8 @@ impl<'a> AppCtx<'a> {
             crate::drag::cancel(self.window);
         }
     }
-    pub(crate) fn finish(self) -> (Vec<Request>, bool) {
-        (self.requests, self.redraw)
+    pub(crate) fn finish(self) -> (Vec<Request>, bool, Option<Rect>) {
+        (self.requests, self.redraw, self.damage)
     }
 }
 pub struct PaintCtx<'a> {

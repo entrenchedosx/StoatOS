@@ -3055,3 +3055,94 @@ Not measured in this phase: hardware acceleration, real hardware, or frame timin
 application set is now disk-delivered for images whose data volume is prepared by the host tooling; an installer
 medium that writes the packages itself, and a package repository over the network, remain future work (the
 `pkgflow` gate is blocked by the missing remote catalogue).
+
+## Phase 61 Desktop present path: measured, retained, allocation-free (2 December 2026)
+
+QEMU 11.1/OVMF, TCG, 512 MiB, 1280x800, 128 MiB data volume, debug (optimized) profile. This pass profiles the
+running desktop first, then fixes the dominant cost the profile found.
+
+### Reproducing the comparison
+
+`cargo xtask bench --tcg` builds the Product composition with a bench-only kernel counter module, boots one TCG
+guest, and drives: idle for 6 s after a 1.1 s warm-up, three `open calculator` launches, a 260-step title-bar drag of
+Notes, and 60 wheel notches over Terminal. It writes `build/bench/result.txt` and prints the table below against
+`bench/baseline-b0fc90b5.txt`. The baseline file was produced from commit `b0fc90b5` plus the same counters; running
+the command on that tree regenerates it. The normal validation lock still permits only one QEMU instance.
+
+Frame time is damage-to-present for each presented frame; the phase mean is over non-preempted frames and `p95` is
+the worst per-second p95. Allocations bracket the whole present path (damage collection, region planning and paint)
+with the kernel's lock-free heap counter. Idle CPU is loop time before `hlt` over wall time. The workload and guest
+configuration are identical before and after.
+
+| Metric (TCG, 512 MiB, 1280x800) | b0fc90b5 | after | change |
+| --- | ---: | ---: | ---: |
+| Idle frame mean | 18,411 us | **1,875 us** | **-89.8%** |
+| Idle frame p95 | 20,000 us | **4,064 us** | **-79.7%** |
+| Idle allocations/frame | 2.00 | **0.00** | **-100%** |
+| Idle CPU busy | 5.9% | **1.5%** | **-74.6%** |
+| Drag frame mean | 3,061 us | **697 us** | **-77.2%** |
+| Drag frame p95 | 20,000 us | **4,401 us** | **-78.0%** |
+| Drag allocations/frame | 2.24 | **0.24** | **-89.3%** |
+| Scroll frame mean | 23,543 us | **15,314 us** | **-35.0%** |
+| Scroll allocations/frame | 2.09 | **0.12** | **-94.3%** |
+| Launch window frame mean | 18,633 us | **12,634 us** | **-32.2%** |
+| Launch window allocations/frame | 2.54 | **0.62** | **-75.6%** |
+| Launch latency p50 | 186.8 ms | 170.9 ms | -8.5% (within run variance) |
+| Launch latency p95 | 187.7 ms | 188.1 ms | +0.2% (unchanged) |
+| Drag pointer->geometry p50 | 14,722 us | 12,778 us | -13.2% (within run variance) |
+| Drag geometry->present p50 | 56,944 us | 58,167 us | +2.1% (unchanged) |
+
+### What the profile found and what changed
+
+* **The panel's static glass dominated idle.** Painting a tray-only 6,840 px damage region still rebuilt the whole
+  panel body (elevation shadow, frosted glass, rim light, logo and wordmark): the `chrome_us` stage was 12,000-12,600
+  us of a 16,000 us frame. `Taskbar` now keeps that body in a `Surface` built once from the real backdrop, and a
+  clock tick blits it and draws only the live context, clock and audio text. It is invalidated on wallpaper, accent,
+  appearance, glass-tier, desktop-icon and glass-lab changes, and bypassed (direct paint, exactly the old path) while
+  any window or closing ghost covers the 68 px backdrop strip the lower lens samples.
+* **Damage and region planning allocated every frame.** `Region` now stores its bounded rectangle set inline
+  (`[Rect; 12]`) instead of a `Vec`; the window manager and desktop copy damage out of it, and `paint_regions` fills a
+  caller-owned buffer that the event loop reuses. The present path is now allocation-free in steady state.
+* **A caret blink recomposed the whole Terminal.** The SurfacePresent ABI already carried a damage rectangle, but
+  the application runner always presented the full window. `AppCtx::invalidate_rect` and
+  `Window::present_damage` now let an app name a smaller rectangle, and Terminal uses the caret cell. The kernel
+  copies only that rectangle between shared buffers and damages only it, so the 530 ms blink no longer costs a
+  225,213 px recomposition. Full `invalidate()` keeps the previous whole-window present for every other app.
+
+### Open items from the same profile
+
+* Drag latency is not fixed end-to-end: the pointer->geometry and geometry->present medians still show ~13-15 ms and
+  ~55-58 ms under TCG for a 946x575 window region. Frame means and p95 improved, but the tail is still compositor work
+  (window shadow, bevel light and content blend) rather than input handling.
+* Scroll varied between 8.7% and 35.0% faster across two runs of the final tree, with p95 unchanged at 20 ms; Terminal
+  text redraw, not the compositor, dominates it.
+* Launch p50 moved by 8.5% between runs (p95 unchanged at 188 ms); startup is dominated by process/ELF loading in the
+  guest, not the compositor. The launch-window frame mean improved because the compositor no longer spends chrome
+  time during it.
+* Only the software path was measured. No hardware acceleration is claimed or implemented here.
+* The image is unchanged in architecture: initramfs **2547 KiB** against the unchanged **2856 KiB**
+  `MODULE_BUDGET_KIB`, 128 MiB boot configuration preserved.
+
+### Gates on the final tree
+
+All gates ran with the normal validation lock, one QEMU at a time, on the final tree.
+
+| Gate | Result | Evidence |
+| --- | --- | --- |
+| Build | PASS, initramfs **2547 KiB**, boot payload 5,737 KiB, image 66 MiB | `cargo xtask build`; `build/gates/build.log` |
+| Host tests | **803 passed, 0 failed** across 29 suites | `cargo xtask test`; `build/gates/test.log` |
+| UX | **389 checks, 0 failed** | `cargo xtask ux --tcg`; `build/gates/ux.log` |
+| Apps | **68 checks, 0 failed** | `cargo xtask apps --tcg`; `build/gates/apps.log` |
+| Visual | **5 checks, 0 failed**, real 1280x800 composition | `cargo xtask visual`; `build/gates/visual.log` |
+| Smoke | **100 checks, 0 failed** | `cargo xtask smoke`; `build/gates/smoke-rerun.log` |
+| Boot limit at 128 MiB | **7/7** | `cargo xtask bootlimit --tcg`; `build/gates/bootlimit.log` |
+| App store | **32 checks, 0 failed** over three boots | `cargo xtask app-store --tcg`; `build/gates/app-store.log` |
+| Adversarial | **PASS**, 30 guest checks 0 failures, host fuzz 99,969 cases with no panic | `cargo xtask adversarial --tcg`; `build/gates/adversarial-rerun.log` |
+| Rustfmt | PASS on every changed `.rs` line (`crates/stoat-client-apps/src/apps/mod.rs` keeps its pre-existing module-order drift) | `rustfmt --check --edition 2024 --config skip_children=true` |
+
+Two timing-sensitive checks failed on the first back-to-back pass and passed when rerun alone on the same binary:
+`smoke` timed out waiting for the scheduler fairness self-test (`preemption=Unfair`, 6.1 s of lost PIT ticks) and
+`adversarial`'s `ff-ipc` printed all 20 structured round trips but exited 1. Neither reproduces with the machine
+otherwise idle; both reruns are the evidence above. The known environment blockers from Phase 60 are unchanged:
+`browser` lacks the SpiderMonkey shell, `pkgflow` gets HTTP 404 from the remote catalogue, and `notes-package` lacks
+the FreeType sources.

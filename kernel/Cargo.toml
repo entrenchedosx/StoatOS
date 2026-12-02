@@ -56,6 +56,10 @@ nvme-test = []
 # Test-only: skip PS/2 initialization so QMP host input can only reach the
 # guest through the real xHCI/USB HID path (`cargo xtask hardware`, q35-usb-hid).
 usb-input-test = []
+# Benchmark images only: log one `bench:` line per second with frame times,
+# the paint/present split, paint allocations, recomposition regions and shell
+# CPU time. Not part of a product image; `cargo xtask bench`.
+bench = []
 # Test-only: after every composed frame, paint the same desktop state into a
 # separate surface with all retained glass bodies bypassed and compare the two
 # complete framebuffers. Not part of a product image; `cargo xtask glasscheck`.

@@ -1,0 +1,142 @@
+//! Benchmark-only counters for the compositor (`--features bench`).
+//!
+//! Only images built by `cargo xtask bench` compile this module. Once a second
+//! the desktop logs one `bench:` line describing that second: composed frames,
+//! the frame-time distribution, the paint/present split, heap allocations made
+//! inside `Desktop::paint_region`, recomposition regions, and how much of the
+//! second the shell task spent running instead of halted. The same guest
+//! configuration can therefore be measured before and after a change without a
+//! host profiler, and the numbers come from the kernel's own clocks.
+
+use alloc::format;
+use alloc::string::String;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+/// Frame-time histogram bucket width, matching `/sys/latency`.
+const BUCKET_US: u64 = 250;
+const BUCKETS: usize = 80;
+
+static FRAMES: AtomicU64 = AtomicU64::new(0);
+static PREEMPTED: AtomicU64 = AtomicU64::new(0);
+static TOTAL_US: AtomicU64 = AtomicU64::new(0);
+static MAX_US: AtomicU64 = AtomicU64::new(0);
+static PAINT_SUM_US: AtomicU64 = AtomicU64::new(0);
+static PAINT_MAX_US: AtomicU64 = AtomicU64::new(0);
+static PRESENT_SUM_US: AtomicU64 = AtomicU64::new(0);
+static PRESENT_MAX_US: AtomicU64 = AtomicU64::new(0);
+static BUCKETS_US: [AtomicU64; BUCKETS] = [const { AtomicU64::new(0) }; BUCKETS];
+/// Successful heap allocations made between the brackets of `paint_region`.
+static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
+/// Recomposition regions painted, one per `Desktop::paint_region` call.
+static REGIONS: AtomicU64 = AtomicU64::new(0);
+/// TSC microseconds the desktop loop was running rather than halted.
+static BUSY_US: AtomicU64 = AtomicU64::new(0);
+static LAST_SAMPLE_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Records one composed frame. Preempted frames still count as frames, but
+/// their wall-clock duration is another task's CPU time, so they are not
+/// sampled in the distribution (the same rule `/sys/latency` uses).
+pub fn note_frame(frame_us: u64, paint_us: u64, present_us: u64, preempted: bool) {
+    FRAMES.fetch_add(1, Ordering::Relaxed);
+    if preempted {
+        PREEMPTED.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    TOTAL_US.fetch_add(frame_us, Ordering::Relaxed);
+    MAX_US.fetch_max(frame_us, Ordering::Relaxed);
+    PAINT_SUM_US.fetch_add(paint_us, Ordering::Relaxed);
+    PAINT_MAX_US.fetch_max(paint_us, Ordering::Relaxed);
+    PRESENT_SUM_US.fetch_add(present_us, Ordering::Relaxed);
+    PRESENT_MAX_US.fetch_max(present_us, Ordering::Relaxed);
+    let index = (frame_us / BUCKET_US).min(BUCKETS as u64 - 1) as usize;
+    if let Some(slot) = BUCKETS_US.get(index) {
+        slot.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Records what one whole present path allocated and how many regions it
+/// painted. The bracket covers damage collection, region planning and paint.
+pub fn note_frame_paint(allocations: u64, regions: u64) {
+    ALLOCATIONS.fetch_add(allocations, Ordering::Relaxed);
+    REGIONS.fetch_add(regions, Ordering::Relaxed);
+}
+
+/// Adds the span of one desktop-loop iteration that ran without halting.
+pub fn note_cpu(started_tsc: u64) {
+    if started_tsc == 0 {
+        return;
+    }
+    let ended = crate::time::tsc_now();
+    if ended <= started_tsc {
+        return;
+    }
+    let per_us = crate::time::tsc_per_us().max(1);
+    BUSY_US.fetch_add(ended.saturating_sub(started_tsc) / per_us, Ordering::Relaxed);
+}
+
+fn percentile(percent: u64, max_us: u64) -> u64 {
+    let total: u64 = BUCKETS_US.iter().map(|slot| slot.load(Ordering::Relaxed)).sum();
+    if total == 0 {
+        return 0;
+    }
+    let want = total.saturating_mul(percent).div_ceil(100);
+    let mut seen = 0u64;
+    for (index, slot) in BUCKETS_US.iter().enumerate() {
+        seen += slot.load(Ordering::Relaxed);
+        if seen >= want {
+            return ((index as u64 + 1) * BUCKET_US).min(max_us);
+        }
+    }
+    max_us
+}
+
+/// Logs the previous second's numbers once a second has elapsed.
+pub fn sample(now_ms: u64) {
+    let last = LAST_SAMPLE_MS.load(Ordering::Relaxed);
+    if last == 0 {
+        LAST_SAMPLE_MS.store(now_ms.max(1), Ordering::Relaxed);
+        return;
+    }
+    let elapsed_ms = now_ms.saturating_sub(last);
+    if elapsed_ms < 1_000 {
+        return;
+    }
+    LAST_SAMPLE_MS.store(now_ms, Ordering::Relaxed);
+    // Percentiles read the buckets and the maximum, so they are taken before
+    // any of those counters are reset.
+    let max_before = MAX_US.load(Ordering::Relaxed);
+    let p50 = percentile(50, max_before);
+    let p95 = percentile(95, max_before);
+    let p99 = percentile(99, max_before);
+    let frames = FRAMES.swap(0, Ordering::Relaxed);
+    let preempted = PREEMPTED.swap(0, Ordering::Relaxed);
+    let total_us = TOTAL_US.swap(0, Ordering::Relaxed);
+    let max_us = MAX_US.swap(0, Ordering::Relaxed);
+    let paint_sum = PAINT_SUM_US.swap(0, Ordering::Relaxed);
+    let paint_max = PAINT_MAX_US.swap(0, Ordering::Relaxed);
+    let present_sum = PRESENT_SUM_US.swap(0, Ordering::Relaxed);
+    let present_max = PRESENT_MAX_US.swap(0, Ordering::Relaxed);
+    for slot in &BUCKETS_US {
+        slot.store(0, Ordering::Relaxed);
+    }
+    let allocations = ALLOCATIONS.swap(0, Ordering::Relaxed);
+    let regions = REGIONS.swap(0, Ordering::Relaxed);
+    let busy_us = BUSY_US.swap(0, Ordering::Relaxed);
+    let (backdrop_us, windows_us, chrome_us) = crate::latency::paint_means();
+    let (_, glass_us, _, _) = crate::latency::window_paint_means();
+    let (damage_rects, damage_px, _) = crate::latency::damage_means();
+    // Means are over sampled (non-preempted) frames; preempted frames had no
+    // meaningful paint time of their own.
+    let sampled = frames.saturating_sub(preempted).max(1);
+    let text: String = format!(
+        "bench frames={frames} sampled={sampled} preempted={preempted} total_us={total_us} mean_us={} p50_us={p50} p95_us={p95} p99_us={p99} \
+         max_us={max_us} paint_mean_us={} paint_max_us={paint_max} present_mean_us={} present_max_us={present_max} \
+         allocs={allocations} regions={regions} busy_us={busy_us} wall_us={} backdrop_us={backdrop_us} \
+         windows_us={windows_us} glass_us={glass_us} chrome_us={chrome_us} damage_rects={damage_rects} damage_px={damage_px}",
+        total_us / sampled,
+        paint_sum / sampled,
+        present_sum / sampled,
+        elapsed_ms.saturating_mul(1_000),
+    );
+    crate::log::info!("desktop", "{text}");
+}

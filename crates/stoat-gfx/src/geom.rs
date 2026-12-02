@@ -1,7 +1,5 @@
 //! Integer geometry: points, sizes, rectangles and damage regions.
 
-use alloc::vec::Vec;
-
 /// A point in pixel coordinates.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Point {
@@ -251,36 +249,40 @@ pub const MAX_REGION_RECTS: usize = 12;
 ///
 /// The region is a *cover*, not an exact set: after merging it may include
 /// pixels that were never added, but it never omits one that was.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Region {
-    rects: Vec<Rect>,
+    // Inline storage: a damage region is planned on every presented frame, and
+    // the steady-state paint path must not touch the heap for scratch space.
+    rects: [Rect; MAX_REGION_RECTS],
+    len: usize,
+}
+
+impl Default for Region {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Region {
     pub const fn new() -> Self {
-        Self { rects: Vec::new() }
+        Self { rects: [Rect::new(0, 0, 0, 0); MAX_REGION_RECTS], len: 0 }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.rects.is_empty()
+        self.len == 0
     }
 
     pub fn rects(&self) -> &[Rect] {
-        &self.rects
+        &self.rects[..self.len]
     }
 
     pub fn clear(&mut self) {
-        self.rects.clear();
-    }
-
-    /// Moves the rectangles out, leaving the region empty.
-    pub fn take(&mut self) -> Vec<Rect> {
-        core::mem::take(&mut self.rects)
+        self.len = 0;
     }
 
     /// Bounding box of everything in the region.
     pub fn bounds(&self) -> Rect {
-        self.rects.iter().fold(Rect::default(), |acc, r| acc.union(r))
+        self.rects().iter().fold(Rect::default(), |acc, r| acc.union(r))
     }
 
     /// Adds a rectangle, merging it with existing ones where that wastes little.
@@ -294,7 +296,7 @@ impl Region {
         loop {
             let mut merged_any = false;
             let mut i = 0;
-            while i < self.rects.len() {
+            while i < self.len {
                 let existing = self.rects[i];
                 if existing.contains_rect(&incoming) {
                     return;
@@ -311,7 +313,8 @@ impl Region {
                 // pixel.
                 if !overlap.is_empty() || union.area() * 4 <= exact * 5 {
                     incoming = union;
-                    self.rects.swap_remove(i);
+                    self.len -= 1;
+                    self.rects[i] = self.rects[self.len];
                     merged_any = true;
                 } else {
                     i += 1;
@@ -321,17 +324,22 @@ impl Region {
                 break;
             }
         }
-        self.rects.push(incoming);
-        if self.rects.len() > MAX_REGION_RECTS {
-            let bounds = self.bounds();
-            self.rects.clear();
-            self.rects.push(bounds);
+        if self.len == MAX_REGION_RECTS {
+            let bounds = self.bounds().union(&incoming);
+            self.clear();
+            self.rects[0] = bounds;
+            self.len = 1;
+        } else {
+            self.rects[self.len] = incoming;
+            self.len += 1;
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec::Vec;
+
     use super::*;
 
     #[test]
