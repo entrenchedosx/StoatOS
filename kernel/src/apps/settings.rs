@@ -17,11 +17,9 @@ use stoat_input::{Button, Key, Modifiers, PointerEvent, PointerKind};
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
 use crate::desktop::settings::{GlassQuality, POINTER_SPEED_RANGE};
-use crate::ui::theme::{ACCENT_PRESETS, Fonts, Theme, palette};
+use crate::ui::theme::{ACCENT_PRESETS, Fonts, Theme, metrics, palette};
 use crate::ui::wallpaper::WallpaperStyle;
 use crate::ui::widgets;
-
-const MARGIN: i32 = 28;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target {
@@ -79,14 +77,14 @@ impl Layout {
     const MOUSE_HEADING: i32 = 456;
 
     fn new(size: Size) -> Self {
-        let swatches = core::array::from_fn(|i| Rect::new(MARGIN + i as i32 * 46, 74, 38, 38));
+        let swatches = core::array::from_fn(|i| Rect::new(metrics::PAGE_MARGIN + i as i32 * 46, 74, 38, 38));
         let card_count = WallpaperStyle::ALL.len() as i32;
-        let card_w = ((size.w - 2 * MARGIN - 12 * (card_count - 1)) / card_count).clamp(56, 170);
-        let cards = core::array::from_fn(|i| Rect::new(MARGIN + i as i32 * (card_w + 12), 142, card_w, 76));
-        let toggle = |y| Rect::new(size.w - MARGIN - 44, y, 44, 24);
-        let gap = 8;
-        let width = (size.w - 2 * MARGIN - 4 * gap) / 5;
-        let glass = core::array::from_fn(|i| Rect::new(MARGIN + i as i32 * (width + gap), 252, width, 30));
+        let card_w = ((size.w - 2 * metrics::PAGE_MARGIN - 12 * (card_count - 1)) / card_count).clamp(56, 170);
+        let cards = core::array::from_fn(|i| Rect::new(metrics::PAGE_MARGIN + i as i32 * (card_w + 12), 142, card_w, 76));
+        let toggle = |y| Rect::new(size.w - metrics::PAGE_MARGIN - 44, y, 44, 24);
+        let gap = metrics::SPACE_2;
+        let width = (size.w - 2 * metrics::PAGE_MARGIN - 4 * gap) / 5;
+        let glass = core::array::from_fn(|i| Rect::new(metrics::PAGE_MARGIN + i as i32 * (width + gap), 252, width, 30));
         Self {
             swatches,
             cards,
@@ -95,7 +93,7 @@ impl Layout {
             light_toggle: toggle(14),
             icons_toggle: toggle(376),
             clock_toggle: toggle(408),
-            slider: Rect::new(MARGIN, 512, size.w - 2 * MARGIN - 70, 20),
+            slider: Rect::new(metrics::PAGE_MARGIN, 512, size.w - 2 * metrics::PAGE_MARGIN - 70, 20),
         }
     }
 
@@ -279,7 +277,7 @@ impl App for SettingsApp {
         canvas.clear(palette::surface());
 
         // Appearance.
-        canvas.draw_text(Fonts::HEADING, Point::new(MARGIN, 16), "Appearance", palette::text());
+        canvas.draw_text(Fonts::TITLE, Point::new(metrics::PAGE_MARGIN, 16), "Appearance", palette::text());
         canvas.draw_text_in(
             Fonts::SMALL,
             Rect::new(layout.light_toggle.x - 112, layout.light_toggle.y, 100, layout.light_toggle.h),
@@ -288,21 +286,21 @@ impl App for SettingsApp {
             palette::text_dim(),
         );
         widgets::toggle(canvas, layout.light_toggle, settings.light, self.hover == Some(Target::Light), theme);
-        canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(MARGIN, Layout::ACCENT_LABEL), "Accent color", palette::text_dim());
+        canvas.draw_text(Fonts::LABEL, Point::new(metrics::PAGE_MARGIN, Layout::ACCENT_LABEL), "Accent color", palette::text_dim());
         for (i, (name, rgb)) in ACCENT_PRESETS.iter().enumerate() {
             let selected = settings.accent == i;
             widgets::swatch(canvas, layout.swatches[i], Color::hex(*rgb), selected, self.hover == Some(Target::Accent(i)));
             if selected {
-                canvas.draw_text(Fonts::SMALL, Point::new(MARGIN + 7 * 46 + 8, 84), name, palette::text());
+                canvas.draw_text(Fonts::SMALL, Point::new(metrics::PAGE_MARGIN + 7 * 46 + 8, 84), name, palette::text());
             }
         }
 
-        canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(MARGIN, Layout::WALLPAPER_LABEL), "Wallpaper", palette::text_dim());
+        canvas.draw_text(Fonts::LABEL, Point::new(metrics::PAGE_MARGIN, Layout::WALLPAPER_LABEL), "Wallpaper", palette::text_dim());
         let descriptor = "Procedural · follows your accent";
         let descriptor_w = Fonts::CAPTION.text_width(descriptor);
         canvas.draw_text(
             Fonts::CAPTION,
-            Point::new(self.size.w - MARGIN - descriptor_w, Layout::WALLPAPER_LABEL + 3),
+            Point::new(self.size.w - metrics::PAGE_MARGIN - descriptor_w, Layout::WALLPAPER_LABEL + 3),
             descriptor,
             palette::text_faint(),
         );
@@ -329,7 +327,7 @@ impl App for SettingsApp {
             } else {
                 palette::border()
             };
-            canvas.stroke_rounded_rect(preview, 8, if selected { 2 } else { 1 }, border);
+            canvas.stroke_rounded_rect(preview, metrics::RADIUS_MD, if selected { 2 } else { 1 }, border);
             canvas.draw_text_in(
                 Fonts::BODY,
                 Rect::new(card.x, card.bottom() - 22, card.w, 22),
@@ -339,10 +337,15 @@ impl App for SettingsApp {
             );
         }
 
-        canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(MARGIN, Layout::GLASS_LABEL), "Transparency", palette::text_dim());
+        canvas.draw_text(Fonts::LABEL, Point::new(metrics::PAGE_MARGIN, Layout::GLASS_LABEL), "Transparency", palette::text_dim());
         let hint = "Off makes windows solid, which is easier to read.";
         let hint_w = Fonts::SMALL.text_width(hint);
-        canvas.draw_text(Fonts::SMALL, Point::new(self.size.w - MARGIN - hint_w, Layout::GLASS_LABEL + 2), hint, palette::text_faint());
+        canvas.draw_text(
+            Fonts::SMALL,
+            Point::new(self.size.w - metrics::PAGE_MARGIN - hint_w, Layout::GLASS_LABEL + 2),
+            hint,
+            palette::text_faint(),
+        );
         for (i, quality) in GlassQuality::ALL.into_iter().enumerate() {
             let rect = layout.glass[i];
             let selected = settings.glass == quality;
@@ -353,29 +356,29 @@ impl App for SettingsApp {
         self.toggle_row(canvas, &layout, theme, Target::ReduceMotion, "Reduce animations", settings.reduce_motion);
 
         // Desktop.
-        canvas.hline(MARGIN, Layout::DESKTOP_HEADING - 8, self.size.w - 2 * MARGIN, palette::border());
-        canvas.draw_text(Fonts::HEADING, Point::new(MARGIN, Layout::DESKTOP_HEADING), "Desktop", palette::text());
+        canvas.hline(metrics::PAGE_MARGIN, Layout::DESKTOP_HEADING - 8, self.size.w - 2 * metrics::PAGE_MARGIN, palette::border());
+        canvas.draw_text(Fonts::TITLE, Point::new(metrics::PAGE_MARGIN, Layout::DESKTOP_HEADING), "Desktop", palette::text());
         self.toggle_row(canvas, &layout, theme, Target::DesktopIcons, "Show icons on the desktop", settings.show_desktop_icons);
         self.toggle_row(canvas, &layout, theme, Target::Clock24h, "Show time in 24-hour format", settings.clock_24h);
 
         // Mouse.
-        canvas.hline(MARGIN, Layout::MOUSE_HEADING - 8, self.size.w - 2 * MARGIN, palette::border());
-        canvas.draw_text(Fonts::HEADING, Point::new(MARGIN, Layout::MOUSE_HEADING), "Mouse", palette::text());
-        canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(MARGIN, Layout::MOUSE_HEADING + 30), "Pointer speed", palette::text_dim());
+        canvas.hline(metrics::PAGE_MARGIN, Layout::MOUSE_HEADING - 8, self.size.w - 2 * metrics::PAGE_MARGIN, palette::border());
+        canvas.draw_text(Fonts::TITLE, Point::new(metrics::PAGE_MARGIN, Layout::MOUSE_HEADING), "Mouse", palette::text());
+        canvas.draw_text(Fonts::LABEL, Point::new(metrics::PAGE_MARGIN, Layout::MOUSE_HEADING + 30), "Pointer speed", palette::text_dim());
         let (lo, hi) = POINTER_SPEED_RANGE;
         let slider = layout.slider;
         let track = Rect::new(slider.x, slider.y + slider.h / 2 - 3, slider.w, 6);
-        canvas.fill_rounded_rect(track, 3, palette::surface_pressed());
+        canvas.fill_rounded_rect(track, metrics::RADIUS_XS, palette::surface_pressed());
         let t = (settings.pointer_speed - lo) as i64 * slider.w as i64 / (hi - lo) as i64;
-        canvas.fill_rounded_rect(Rect::new(track.x, track.y, t as i32, track.h), 3, theme.accent);
+        canvas.fill_rounded_rect(Rect::new(track.x, track.y, t as i32, track.h), metrics::RADIUS_XS, theme.accent);
         let hot = self.hover == Some(Target::Slider) || self.dragging_slider;
         canvas.fill_circle(slider.x + t as i32, slider.y + slider.h / 2, if hot { 10 } else { 9 }, Color::WHITE);
         canvas.fill_circle(slider.x + t as i32, slider.y + slider.h / 2, 5, theme.accent);
         let speed = settings.pointer_speed;
         let label: String = format!("{}.{}×", speed / 16, speed % 16 * 10 / 16);
         canvas.draw_text_in(
-            Fonts::BODY_MEDIUM,
-            Rect::new(slider.right() + 12, slider.y, 56, slider.h),
+            Fonts::LABEL,
+            Rect::new(slider.right() + metrics::SPACE_3, slider.y, 56, slider.h),
             Align::Right,
             &label,
             palette::text(),
@@ -387,7 +390,7 @@ impl App for SettingsApp {
             let radius = match focus {
                 Target::Accent(_) => rect.w / 2,
                 Target::Light | Target::Slider | Target::ReduceMotion | Target::DesktopIcons | Target::Clock24h => rect.h / 2,
-                Target::Wallpaper(_) | Target::Glass(_) => 8,
+                Target::Wallpaper(_) | Target::Glass(_) => metrics::RADIUS_MD,
             };
             canvas.stroke_rounded_rect(rect.outset(2), radius + 2, 2, theme.accent.with_alpha(190));
         }
@@ -401,7 +404,7 @@ impl App for SettingsApp {
         } else {
             ("Changes take effect immediately but won't be kept after a restart (no data disk).", palette::text_dim())
         };
-        canvas.draw_text(Fonts::SMALL, Point::new(MARGIN, self.size.h - 26), text, color);
+        canvas.draw_text(Fonts::SMALL, Point::new(metrics::PAGE_MARGIN, self.size.h - 26), text, color);
     }
 }
 
@@ -413,7 +416,13 @@ impl SettingsApp {
             Target::DesktopIcons => layout.icons_toggle,
             _ => layout.clock_toggle,
         };
-        canvas.draw_text_in(Fonts::BODY, Rect::new(MARGIN, rect.y, rect.x - MARGIN, rect.h), Align::Left, label, palette::text());
+        canvas.draw_text_in(
+            Fonts::BODY,
+            Rect::new(metrics::PAGE_MARGIN, rect.y, rect.x - metrics::PAGE_MARGIN, rect.h),
+            Align::Left,
+            label,
+            palette::text(),
+        );
         widgets::toggle(canvas, rect, on, self.hover == Some(target), theme);
     }
 }

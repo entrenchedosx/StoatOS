@@ -23,7 +23,7 @@ use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
 use crate::dialog::{Dialog, DialogEvent};
 use crate::picker::{PickerEntry, PickerEvent, PickerFs, PickerModal, PickerMode};
 use crate::ui::cursor::CursorKind;
-use crate::ui::theme::{Fonts, palette};
+use crate::ui::theme::{Fonts, metrics, palette};
 use crate::ui::widgets::{self, ButtonKind, Interaction};
 
 const ROWS: usize = 200;
@@ -38,7 +38,7 @@ const HEADER_W: i32 = 42;
 const COL_HEADER_H: i32 = 24;
 const CELL_W: i32 = 92;
 const CELL_H: i32 = 24;
-const PAD: i32 = 8;
+const PAD: i32 = metrics::SPACE_2;
 const MAX_FORMULA_DEPTH: u8 = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,7 +134,6 @@ impl<'a> Evaluator<'a> {
     fn cell(&mut self, row: usize, col: usize) -> CellValue {
         self.value(row * COLS + col)
     }
-
 }
 
 #[derive(Clone, Debug)]
@@ -313,7 +312,10 @@ impl<'a> Parser<'a> {
             self.pos = start;
             return Ok(None);
         }
-        let row = core::str::from_utf8(&self.text[row_start..self.pos]).map_err(|_| CellError::Syntax)?.parse::<usize>().map_err(|_| CellError::Reference)?;
+        let row = core::str::from_utf8(&self.text[row_start..self.pos])
+            .map_err(|_| CellError::Syntax)?
+            .parse::<usize>()
+            .map_err(|_| CellError::Reference)?;
         if letters != 1 || column == 0 || column > COLS || row == 0 || row > ROWS {
             return Err(CellError::Reference);
         }
@@ -459,7 +461,12 @@ impl Selection {
     }
 
     fn range(self) -> (usize, usize, usize, usize) {
-        (min(self.anchor.0, self.cursor.0), min(self.anchor.1, self.cursor.1), max(self.anchor.0, self.cursor.0), max(self.anchor.1, self.cursor.1))
+        (
+            min(self.anchor.0, self.cursor.0),
+            min(self.anchor.1, self.cursor.1),
+            max(self.anchor.0, self.cursor.0),
+            max(self.anchor.1, self.cursor.1),
+        )
     }
 }
 
@@ -499,7 +506,12 @@ impl Layout {
             insert_column: button(PAD + 354, 62),
             delete_column: button(PAD + 424, 62),
             formula: Rect::new(0, TOOLBAR_H, size.w, FORMULA_H),
-            grid: Rect::new(HEADER_W, TOOLBAR_H + FORMULA_H + COL_HEADER_H, (size.w - HEADER_W).max(1), (size.h - TOOLBAR_H - FORMULA_H - COL_HEADER_H - STATUS_H).max(1)),
+            grid: Rect::new(
+                HEADER_W,
+                TOOLBAR_H + FORMULA_H + COL_HEADER_H,
+                (size.w - HEADER_W).max(1),
+                (size.h - TOOLBAR_H - FORMULA_H - COL_HEADER_H - STATUS_H).max(1),
+            ),
             status: Rect::new(0, size.h - STATUS_H, size.w, STATUS_H),
         }
     }
@@ -566,7 +578,9 @@ struct SheetFs;
 impl PickerFs for SheetFs {
     fn list(&self, dir: &str) -> Result<Vec<PickerEntry>, String> {
         crate::fs::with(|vfs| vfs.read_dir(dir))
-            .map(|entries| entries.into_iter().map(|entry| PickerEntry { name: entry.name, is_dir: entry.kind == NodeKind::Directory }).collect())
+            .map(|entries| {
+                entries.into_iter().map(|entry| PickerEntry { name: entry.name, is_dir: entry.kind == NodeKind::Directory }).collect()
+            })
             .map_err(|error| format!("Cannot read {dir}: {error}"))
     }
 
@@ -676,8 +690,12 @@ impl Sheet {
                     continue;
                 }
                 match &self.values[index] {
-                    CellValue::Number(number) => crate::log::info!("sheet", "value cell={} result={}", Self::cell_name(row, col), number_text(*number)),
-                    CellValue::Error(error) => crate::log::info!("sheet", "value cell={} error={}", Self::cell_name(row, col), error.text()),
+                    CellValue::Number(number) => {
+                        crate::log::info!("sheet", "value cell={} result={}", Self::cell_name(row, col), number_text(*number))
+                    }
+                    CellValue::Error(error) => {
+                        crate::log::info!("sheet", "value cell={} error={}", Self::cell_name(row, col), error.text())
+                    }
                     CellValue::Text(text) => crate::log::info!("sheet", "value cell={} text={:?}", Self::cell_name(row, col), text),
                     CellValue::Empty => {}
                 }
@@ -757,7 +775,11 @@ impl Sheet {
     fn move_by(&mut self, d_row: i32, d_col: i32, extend: bool) {
         self.commit_edit();
         let (row, col) = self.selection.cursor;
-        self.select((row as i32 + d_row).clamp(0, ROWS as i32 - 1) as usize, (col as i32 + d_col).clamp(0, COLS as i32 - 1) as usize, extend);
+        self.select(
+            (row as i32 + d_row).clamp(0, ROWS as i32 - 1) as usize,
+            (col as i32 + d_col).clamp(0, COLS as i32 - 1) as usize,
+            extend,
+        );
     }
 
     fn clear_selection(&mut self) {
@@ -1169,7 +1191,8 @@ impl Sheet {
         self.cells = vec![Cell::default(); ROWS * COLS];
         for (row, fields) in rows.iter().take(ROWS).enumerate() {
             for (col, field) in fields.iter().take(COLS).enumerate() {
-                self.cells[Self::index(row, col)].input = field.chars().filter(|character| !character.is_control()).take(MAX_CELL_CHARS).collect();
+                self.cells[Self::index(row, col)].input =
+                    field.chars().filter(|character| !character.is_control()).take(MAX_CELL_CHARS).collect();
             }
         }
         self.path = Some(full.clone());
@@ -1364,7 +1387,7 @@ impl App for Sheet {
         canvas.fill_rect(layout.formula, palette::surface_raised());
         canvas.hline(0, layout.formula.bottom() - 1, self.size.w, palette::border());
         let (row, col) = self.selection.cursor;
-        canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(PAD + 2, layout.formula.y + 8), &Self::cell_name(row, col), ctx.theme.accent);
+        canvas.draw_text(Fonts::STRONG, Point::new(PAD + 2, layout.formula.y + 8), &Self::cell_name(row, col), ctx.theme.accent);
         let input = self.edit.as_ref().map(|edit| edit.draft.as_str()).unwrap_or_else(|| self.selected_input());
         canvas.clipped(Rect::new(PAD + 62, layout.formula.y + 1, self.size.w - PAD - 64, FORMULA_H - 2)).draw_text(
             Fonts::MONO_SMALL,
@@ -1376,7 +1399,13 @@ impl App for Sheet {
         // Column headers.
         canvas.fill_rect(Rect::new(0, layout.grid.y - COL_HEADER_H, self.size.w, COL_HEADER_H), palette::surface_raised());
         canvas.fill_rect(Rect::new(0, layout.grid.y - COL_HEADER_H, HEADER_W, layout.grid.h), palette::surface_raised());
-        canvas.draw_text_in(Fonts::SMALL, Rect::new(0, layout.grid.y - COL_HEADER_H, HEADER_W, COL_HEADER_H), Align::Center, "#", palette::text_dim());
+        canvas.draw_text_in(
+            Fonts::SMALL,
+            Rect::new(0, layout.grid.y - COL_HEADER_H, HEADER_W, COL_HEADER_H),
+            Align::Center,
+            "#",
+            palette::text_dim(),
+        );
         let rows_visible = (layout.grid.h / CELL_H).max(1) as usize;
         let cols_visible = (layout.grid.w / CELL_W).max(1) as usize;
         for visible_col in 0..=cols_visible {
@@ -1424,15 +1453,12 @@ impl App for Sheet {
                 if col_index >= COLS {
                     break;
                 }
-                let rect = Rect::new(
-                    layout.grid.x + visible_col as i32 * CELL_W,
-                    layout.grid.y + visible_row as i32 * CELL_H,
-                    CELL_W,
-                    CELL_H,
-                );
+                let rect =
+                    Rect::new(layout.grid.x + visible_col as i32 * CELL_W, layout.grid.y + visible_row as i32 * CELL_H, CELL_W, CELL_H);
                 let selected = row_index >= row0 && row_index <= row1 && col_index >= col0 && col_index <= col1;
                 if selected {
-                    canvas.fill_rect(rect.inset(1), ctx.theme.accent.with_alpha(if row_index == row && col_index == col { 76 } else { 34 }));
+                    canvas
+                        .fill_rect(rect.inset(1), ctx.theme.accent.with_alpha(if row_index == row && col_index == col { 76 } else { 34 }));
                 }
                 if row_index == row && col_index == col {
                     canvas.stroke_rect(rect, 2, ctx.theme.accent);
@@ -1466,7 +1492,13 @@ impl App for Sheet {
             Rect::new(PAD, layout.status.y + 5, self.size.w - 2 * PAD, 18),
             Align::Left,
             &status,
-            if self.tone == Tone::Error { palette::danger() } else if self.tone == Tone::Ok { palette::success() } else { palette::text_dim() },
+            if self.tone == Tone::Error {
+                palette::danger()
+            } else if self.tone == Tone::Ok {
+                palette::success()
+            } else {
+                palette::text_dim()
+            },
         );
 
         let screen = Rect::new(0, 0, self.size.w, self.size.h);
@@ -1482,7 +1514,12 @@ impl App for Sheet {
 }
 
 fn csv_field(value: &str) -> String {
-    let quote = value.contains(',') || value.contains('"') || value.contains('\n') || value.contains('\r') || value.starts_with(' ') || value.ends_with(' ');
+    let quote = value.contains(',')
+        || value.contains('"')
+        || value.contains('\n')
+        || value.contains('\r')
+        || value.starts_with(' ')
+        || value.ends_with(' ');
     if !quote {
         return value.to_string();
     }

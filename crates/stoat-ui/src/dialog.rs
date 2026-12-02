@@ -13,12 +13,13 @@ use stoat_gfx::geom::{Point, Rect};
 use stoat_input::{Button, Key, KeyEvent, PointerEvent, PointerKind};
 use stoat_util::textsel;
 
-use crate::ui::theme::{Fonts, Theme, palette};
+use crate::ui::theme::{Fonts, Theme, metrics, palette};
 use crate::ui::widgets::{self, ButtonKind, Interaction};
 
 const WIDTH: i32 = 380;
-const BUTTON_H: i32 = 32;
-const PAD: i32 = 18;
+const BUTTON_H: i32 = metrics::CONTROL_H;
+const PAD: i32 = metrics::DIALOG_PAD;
+const GAP: i32 = metrics::SPACE_2;
 /// Characters per message line (the dialog uses a proportional face, so this
 /// is a conservative estimate).
 const MESSAGE_COLS: usize = 46;
@@ -77,11 +78,11 @@ impl Dialog {
         let height = PAD + 26 + 8 + body + 20 + BUTTON_H + PAD;
         let rect = Rect::new(screen.x + (screen.w - WIDTH) / 2, screen.y + (screen.h - height) / 2, WIDTH, height);
         let n = self.buttons.len() as i32;
-        let each = ((WIDTH - 2 * PAD - (n - 1) * 8) / n).clamp(60, 140);
-        let total = n * each + (n - 1) * 8;
+        let each = ((WIDTH - 2 * PAD - (n - 1) * GAP) / n).clamp(60, 140);
+        let total = n * each + (n - 1) * GAP;
         let x0 = rect.right() - PAD - total;
         let y = rect.bottom() - PAD - BUTTON_H;
-        (rect, (0..n).map(|i| Rect::new(x0 + i * (each + 8), y, each, BUTTON_H)).collect())
+        (rect, (0..n).map(|i| Rect::new(x0 + i * (each + GAP), y, each, BUTTON_H)).collect())
     }
 
     pub fn on_key(&mut self, ev: KeyEvent) -> DialogEvent {
@@ -134,11 +135,11 @@ impl Dialog {
     pub fn paint(&self, canvas: &mut Canvas<'_>, screen: Rect, theme: &Theme) {
         canvas.fill_rect(screen, Color::BLACK.with_alpha(130));
         let (rect, buttons) = self.layout(screen);
-        canvas.fill_rounded_rect(rect.translate(0, 4).outset(1), 12, Color::BLACK.with_alpha(80));
-        canvas.fill_rounded_rect(rect, 10, palette::surface_raised());
-        canvas.stroke_rounded_rect(rect, 10, 1, palette::border_strong());
+        canvas.fill_rounded_rect(rect.translate(0, 4).outset(1), metrics::RADIUS_XL, Color::BLACK.with_alpha(80));
+        canvas.fill_rounded_rect(rect, metrics::RADIUS_LG, palette::surface_raised());
+        canvas.stroke_rounded_rect(rect, metrics::RADIUS_LG, 1, palette::border_strong());
         canvas.draw_text_in(
-            Fonts::HEADING,
+            Fonts::TITLE,
             Rect::new(rect.x + PAD, rect.y + PAD, rect.w - 2 * PAD, 26),
             Align::Left,
             &self.title,

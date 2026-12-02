@@ -19,7 +19,7 @@ use super::{App, AppCtx, AppEvent, AppKind, DragPhase, PaintCtx};
 use crate::ui::cursor::CursorKind;
 use crate::ui::icons::{self, Glyph};
 use crate::ui::menu::{ContextMenu, MenuEvent, MenuItem};
-use crate::ui::theme::{Fonts, Theme, palette};
+use crate::ui::theme::{Fonts, Theme, metrics, palette};
 use crate::ui::widgets::{self, ButtonKind, Interaction};
 
 const TOOLBAR_H: i32 = 48;
@@ -40,12 +40,8 @@ const TRASH_INFO: &str = "/home/stoat/.Trash/.info";
 const TAB_H: i32 = 32;
 const MAX_TABS: usize = 8;
 const CLOSED_TAB_LIMIT: usize = 16;
-const PLACES: [(&str, &str); 4] = [
-    ("Home", HOME),
-    ("Desktop", "/home/stoat/Desktop"),
-    ("Documents", "/home/stoat/Documents"),
-    ("Trash", TRASH),
-];
+const PLACES: [(&str, &str); 4] =
+    [("Home", HOME), ("Desktop", "/home/stoat/Desktop"), ("Documents", "/home/stoat/Documents"), ("Trash", TRASH)];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target {
@@ -1549,16 +1545,13 @@ impl Files {
         let result = if let Some(reason) = error {
             Err(reason)
         } else {
-            builder
-                .finish()
-                .map_err(|error| error.detail())
-                .and_then(|bytes| {
-                    if bytes.len() > 24 * 1024 * 1024 {
-                        return Err(String::from("the archive is too large"));
-                    }
-                    write_file(&full, &bytes).map_err(|error| error.reason().to_string())?;
-                    Ok(bytes.len())
-                })
+            builder.finish().map_err(|error| error.detail()).and_then(|bytes| {
+                if bytes.len() > 24 * 1024 * 1024 {
+                    return Err(String::from("the archive is too large"));
+                }
+                write_file(&full, &bytes).map_err(|error| error.reason().to_string())?;
+                Ok(bytes.len())
+            })
         };
         match result {
             Ok(bytes) => {
@@ -2715,10 +2708,10 @@ impl Files {
             let active = index == self.active_tab;
             let hovered = self.hover == Some(Target::Tab(index));
             if active {
-                canvas.fill_rounded_rect(rect, 6, palette::surface());
+                canvas.fill_rounded_rect(rect, metrics::RADIUS_SM, palette::surface());
                 canvas.fill_rect(Rect::new(rect.x + 6, rect.bottom() - 2, (rect.w - 12).max(0), 2), theme.accent);
             } else if hovered {
-                canvas.fill_rounded_rect(rect, 6, palette::surface_hover());
+                canvas.fill_rounded_rect(rect, metrics::RADIUS_SM, palette::surface_hover());
             }
             let cwd = if active { &self.cwd } else { &self.tabs[index].cwd };
             let label = tab_label(cwd);
@@ -2732,14 +2725,14 @@ impl Files {
             if self.tabs.len() > 1 {
                 let close_hot = self.hover == Some(Target::TabClose(index));
                 if close_hot {
-                    canvas.fill_rounded_rect(close, 4, palette::surface_hover());
+                    canvas.fill_rounded_rect(close, metrics::RADIUS_XS, palette::surface_hover());
                 }
                 let close_color = if close_hot { palette::text() } else { palette::text_dim() };
                 icons::draw_glyph(canvas, Glyph::Close, close.centered(11, 11), close_color, theme);
             }
         }
         if state(Target::NewTab).hover {
-            canvas.fill_rounded_rect(layout.new_tab, 5, palette::surface_hover());
+            canvas.fill_rounded_rect(layout.new_tab, metrics::RADIUS_SM, palette::surface_hover());
         }
         canvas.draw_text_in(Fonts::BODY_MEDIUM, layout.new_tab, Align::Center, "+", palette::text());
         if !self.closed_tabs.is_empty() {
@@ -2869,8 +2862,8 @@ impl App for Files {
             let caret = text.char_indices().nth(editor.cursor()).map_or(text.len(), |(index, _)| index);
             widgets::text_input(canvas, layout.path, &text, "Folder path", Some(caret), ctx.focused && self.blink, theme);
             if *selected {
-                let inner = layout.path.inset_xy(8, 5);
-                canvas.fill_rounded_rect(inner, 3, theme.accent.with_alpha(65));
+                let inner = layout.path.inset_xy(metrics::SPACE_2, metrics::SPACE_1);
+                canvas.fill_rounded_rect(inner, metrics::RADIUS_XS, theme.accent.with_alpha(65));
             }
         } else {
             widgets::sunken(canvas, layout.path, 6);
@@ -2886,19 +2879,25 @@ impl App for Files {
             for (i, (rect, label, _)) in crumbs.iter().enumerate() {
                 let hovered = self.hover == Some(Target::Crumb(i));
                 if hovered {
-                    canvas.fill_rounded_rect(*rect, 5, palette::surface_hover());
+                    canvas.fill_rounded_rect(*rect, metrics::RADIUS_SM, palette::surface_hover());
                 }
                 let color = if i == last { palette::text() } else { palette::text_dim() };
                 canvas.draw_text_in(Fonts::BODY, *rect, Align::Center, label, color);
                 if i != last {
-                    canvas.draw_text_in(Fonts::BODY, Rect::new(rect.right(), rect.y, 14, rect.h), Align::Center, ">", palette::text_faint());
+                    canvas.draw_text_in(
+                        Fonts::BODY,
+                        Rect::new(rect.right(), rect.y, 14, rect.h),
+                        Align::Center,
+                        ">",
+                        palette::text_faint(),
+                    );
                 }
             }
             if !self.filter.is_empty() {
                 let note = format!("filter: {}", self.filter);
                 let width = Fonts::SMALL.text_width(&note) + 16;
                 let tag = Rect::new(layout.path.right() - width - 6, layout.path.y + 6, width, layout.path.h - 12);
-                canvas.fill_rounded_rect(tag, 5, theme.accent.with_alpha(70));
+                canvas.fill_rounded_rect(tag, metrics::RADIUS_SM, theme.accent.with_alpha(70));
                 canvas.draw_text_in(Fonts::SMALL, tag, Align::Center, &note, palette::text());
             }
         }
@@ -2911,10 +2910,10 @@ impl App for Files {
             let rect = layout.place_rect(i);
             let here = if *target == "/" { self.cwd == "/" } else { self.cwd == *target };
             if here {
-                canvas.fill_rounded_rect(rect, 6, palette::surface_hover());
+                canvas.fill_rounded_rect(rect, metrics::RADIUS_SM, palette::surface_hover());
                 canvas.fill_rounded_rect(Rect::new(rect.x, rect.y + 7, 3, rect.h - 14), 1, theme.accent);
             } else if self.hover == Some(Target::Place(i)) {
-                canvas.fill_rounded_rect(rect, 6, palette::surface_raised());
+                canvas.fill_rounded_rect(rect, metrics::RADIUS_SM, palette::surface_raised());
             }
             icons::draw_glyph(canvas, Glyph::Folder, Rect::new(rect.x + 10, rect.y + 6, 18, 18), palette::text(), theme);
             canvas.draw_text_in(
@@ -2941,10 +2940,10 @@ impl App for Files {
             let rect = layout.mount_rect(i);
             let here = self.cwd == mount.point;
             if here {
-                canvas.fill_rounded_rect(rect, 6, palette::surface_hover());
+                canvas.fill_rounded_rect(rect, metrics::RADIUS_SM, palette::surface_hover());
                 canvas.fill_rounded_rect(Rect::new(rect.x, rect.y + 7, 3, rect.h - 14), 1, theme.accent);
             } else if self.hover == Some(Target::Mount(i)) {
-                canvas.fill_rounded_rect(rect, 6, palette::surface_raised());
+                canvas.fill_rounded_rect(rect, metrics::RADIUS_SM, palette::surface_raised());
             }
             icons::draw_glyph(canvas, Glyph::Folder, Rect::new(rect.x + 10, rect.y + 6, 18, 18), palette::text_dim(), theme);
             canvas.draw_text_in(
@@ -3113,7 +3112,7 @@ impl Files {
         canvas.hline(header.x, header.bottom() - 1, header.w, palette::border());
         for (rect, target) in layout.sort_rects() {
             if self.hover == Some(target) {
-                canvas.fill_rounded_rect(rect, 4, palette::surface_hover());
+                canvas.fill_rounded_rect(rect, metrics::RADIUS_XS, palette::surface_hover());
             }
         }
         let name = match self.sort {
@@ -3174,13 +3173,19 @@ impl Files {
                 &mut view,
                 input,
                 &text,
-                if *archive { "Archive name" } else if *folder { "New folder name" } else { "New file name" },
+                if *archive {
+                    "Archive name"
+                } else if *folder {
+                    "New folder name"
+                } else {
+                    "New file name"
+                },
                 Some(caret),
                 self.blink,
                 theme,
             );
             if *selected {
-                view.fill_rounded_rect(input.inset_xy(8, 5), 3, theme.accent.with_alpha(65));
+                view.fill_rounded_rect(input.inset_xy(metrics::SPACE_2, metrics::SPACE_1), metrics::RADIUS_XS, theme.accent.with_alpha(65));
             }
             y += ROW_H;
             skipped_naming = true;
@@ -3192,15 +3197,19 @@ impl Files {
             let selected = self.is_selected(n);
             let hovered = self.hover == Some(Target::Row(n));
             if selected {
-                view.fill_rounded_rect(row.inset_xy(5, 2), 5, Color::hex(0x6AA9DA).with_alpha(if focused { 65 } else { 35 }));
-                view.fill_rounded_rect(Rect::new(row.x + 5, row.y + 7, 2, row.h - 14), 1, Color::hex(0x8CCBFA));
+                view.fill_rounded_rect(
+                    row.inset_xy(metrics::SPACE_1, 2),
+                    metrics::RADIUS_SM,
+                    palette::selection().with_alpha(if focused { 65 } else { 35 }),
+                );
+                view.fill_rounded_rect(Rect::new(row.x + 5, row.y + 7, 2, row.h - 14), 1, palette::selection_hi());
             } else if hovered {
-                view.fill_rounded_rect(row.inset_xy(5, 2), 5, Color::WHITE.with_alpha(10));
+                view.fill_rounded_rect(row.inset_xy(metrics::SPACE_1, 2), metrics::RADIUS_SM, Color::WHITE.with_alpha(10));
             } else if n % 2 == 1 {
                 view.fill_rect(row, Color::WHITE.with_alpha(4));
             }
             if self.drag.as_ref().and_then(|drag| drag.target) == Some(n) || self.external_target == Some(n) {
-                view.stroke_rounded_rect(row.inset(1), 4, 2, theme.accent);
+                view.stroke_rounded_rect(row.inset(1), metrics::RADIUS_XS, 2, theme.accent);
             }
             let glyph = if entry.kind == NodeKind::Directory { Glyph::Folder } else { Glyph::File };
             icons::draw_glyph(&mut view, glyph, Rect::new(row.x + 14, row.y + 6, 18, 18), palette::text(), theme);
@@ -3259,9 +3268,9 @@ impl Files {
         if rect.bottom() > self.size.h - 6 {
             rect.y = self.size.h - 6 - rect.h;
         }
-        canvas.fill_rounded_rect(rect.translate(0, 2), 8, Color::BLACK.with_alpha(100));
-        canvas.fill_rounded_rect(rect, 8, palette::surface_raised());
-        canvas.stroke_rounded_rect(rect, 8, 1, if drag.target.is_some() { theme.accent } else { palette::danger() });
+        canvas.fill_rounded_rect(rect.translate(0, 2), metrics::RADIUS_MD, Color::BLACK.with_alpha(100));
+        canvas.fill_rounded_rect(rect, metrics::RADIUS_MD, palette::surface_raised());
+        canvas.stroke_rounded_rect(rect, metrics::RADIUS_MD, 1, if drag.target.is_some() { theme.accent } else { palette::danger() });
         canvas.draw_text_in(Fonts::SMALL, rect.inset_xy(10, 0), Align::Left, &label, palette::text());
         let hint = if drag.copy { "copy" } else { "move" };
         canvas.draw_text_in(Fonts::SMALL, rect.inset_xy(10, 0), Align::Right, hint, palette::text_dim());
@@ -3280,7 +3289,13 @@ impl Files {
         let glyph = if entry.kind == NodeKind::Directory { Glyph::Folder } else { Glyph::File };
         icons::draw_glyph(&mut view, glyph, Rect::new(x, rect.y + 16, 40, 40), palette::text(), theme);
         view.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(x + 52, rect.y + 14, rect.w - 70, 22), Align::Left, &entry.name, palette::text());
-        view.draw_text_in(Fonts::SMALL, Rect::new(x + 52, rect.y + 36, rect.w - 70, 18), Align::Left, file_type(entry), palette::text_dim());
+        view.draw_text_in(
+            Fonts::SMALL,
+            Rect::new(x + 52, rect.y + 36, rect.w - 70, 18),
+            Align::Left,
+            file_type(entry),
+            palette::text_dim(),
+        );
 
         let mut y = rect.y + 70;
         let mut row = |label: &str, value: &str, view: &mut Canvas| {

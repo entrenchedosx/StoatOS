@@ -16,12 +16,12 @@ use stoat_util::field::Field;
 use stoat_util::textsel;
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
-use crate::ui::theme::{Fonts, palette};
+use crate::ui::theme::{Fonts, metrics, palette};
 use crate::ui::widgets;
 
 const SIDEBAR_W: i32 = 232;
 const ROW_H: i32 = 30;
-const PAD: i32 = 12;
+const PAD: i32 = metrics::SPACE_3;
 
 /// `(title, body)`; body lines starting with `- ` are list items.
 pub const TOPICS: &[(&str, &str)] = &[
@@ -343,7 +343,7 @@ impl App for Help {
         for (row, &topic) in self.matches.iter().enumerate() {
             let rect = self.row_rect(row);
             if row == self.selected {
-                canvas.fill_rounded_rect(rect, 6, palette::surface_hover());
+                canvas.fill_rounded_rect(rect, metrics::RADIUS_SM, palette::surface_hover());
                 canvas.fill_rounded_rect(Rect::new(rect.x, rect.y + 6, 3, rect.h - 12), 1, theme.accent);
             }
             let color = if row == self.selected { palette::text() } else { palette::text_dim() };
@@ -364,7 +364,7 @@ impl App for Help {
             canvas.draw_text_in(Fonts::BODY, body, Align::Left, "Nothing matches your search. Press Esc to clear it.", palette::text_dim());
             return;
         };
-        canvas.draw_text(Fonts::HEADING, Point::new(body.x, body.y), TOPICS[topic].0, palette::text());
+        canvas.draw_text(Fonts::TITLE, Point::new(body.x, body.y), TOPICS[topic].0, palette::text());
         let face = Fonts::MONO;
         let line_h = face.line_height + 4;
         let rows = self.visible_rows();

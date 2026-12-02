@@ -11,18 +11,19 @@ use stoat_util::notices::{MAX_VISIBLE, NoticeQueue};
 
 use stoat_gfx::spring::{ONE, ease_out_cubic, to_alpha};
 
-use crate::ui::glass::{self, Material, Touch};
-use crate::ui::theme::{Fonts, Theme, palette};
+use crate::ui::glass::{self, Touch};
+use crate::ui::motion::TOAST_SLIDE_MS;
+use crate::ui::theme::{Fonts, Theme, metrics, palette, surfaces};
 
 const WIDTH: i32 = 344;
 const HEIGHT: i32 = 74;
 const GAP: i32 = 10;
 const MARGIN: i32 = 14;
-const RADIUS: i32 = 10;
+const RADIUS: i32 = metrics::RADIUS_LG;
 const ACCENT_BAR: i32 = 4;
 /// How long a notification takes to slide in, and to slide away at the end of
 /// its life.
-const SLIDE_MS: u64 = 260;
+const SLIDE_MS: u64 = TOAST_SLIDE_MS;
 
 pub struct Toasts {
     queue: NoticeQueue,
@@ -110,8 +111,8 @@ impl Toasts {
             let presence = self.presence(notice.expires_ms);
             let card = card.translate((((ONE - presence) as i64 * 44) >> 16) as i32, 0);
             let fade = to_alpha(presence);
-            glass::shadow(&mut c, card, RADIUS, Material::Regular, ((230 * presence as i64) >> 16) as u32);
-            glass::frost_faded(&mut c, card, RADIUS, Material::Regular, fade);
+            glass::shadow(&mut c, card, RADIUS, surfaces::NOTIFICATION, ((230 * presence as i64) >> 16) as u32);
+            glass::frost_faded(&mut c, card, RADIUS, surfaces::NOTIFICATION, fade);
             c.fill_rounded_rect(Rect::new(card.x + 6, card.y + 12, ACCENT_BAR, card.h - 24), 2, theme.accent.fade(fade));
 
             let text_x = card.x + 6 + ACCENT_BAR + 12;
@@ -150,7 +151,7 @@ impl Toasts {
                     palette::text_dim().fade(fade),
                 );
             }
-            glass::light(&mut c, card, RADIUS, Material::Regular, Touch { dim: 255 - fade, ..Touch::default() });
+            glass::light(&mut c, card, RADIUS, surfaces::NOTIFICATION, Touch { dim: 255 - fade, ..Touch::default() });
         }
     }
 }

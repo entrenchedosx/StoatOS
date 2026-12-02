@@ -1,6 +1,6 @@
 //! Small application-owned control models, independent from the compositor.
 use crate::ui::{
-    theme::{Fonts, Theme, palette},
+    theme::{Fonts, Theme, metrics, palette},
     widgets,
 };
 use alloc::string::String;
@@ -145,12 +145,12 @@ impl Scroll {
 /// Shared row renderer for lists and menus; keyboard selection remains app state.
 pub fn list_row(canvas: &mut Canvas<'_>, rect: Rect, text: &str, selected: bool, hover: bool, theme: &Theme) {
     if selected {
-        canvas.fill_rounded_rect(rect, 8, theme.accent.with_alpha(62));
-        canvas.stroke_rounded_rect(rect, 8, 1, stoat_gfx::color::Color::WHITE.with_alpha(26));
+        canvas.fill_rounded_rect(rect, metrics::RADIUS_MD, theme.accent.with_alpha(62));
+        canvas.stroke_rounded_rect(rect, metrics::RADIUS_MD, 1, stoat_gfx::color::Color::WHITE.with_alpha(26));
     } else if hover {
-        canvas.fill_rounded_rect(rect, 8, stoat_gfx::color::Color::WHITE.with_alpha(18));
+        canvas.fill_rounded_rect(rect, metrics::RADIUS_MD, stoat_gfx::color::Color::WHITE.with_alpha(18));
     }
-    canvas.draw_text_in(Fonts::BODY, rect.inset(8), Align::Left, text, palette::text());
+    canvas.draw_text_in(Fonts::BODY, rect.inset(metrics::SPACE_2), Align::Left, text, palette::text());
 }
 pub fn menu_item(canvas: &mut Canvas<'_>, rect: Rect, label: &str, shortcut: &str, selected: bool, theme: &Theme) {
     list_row(canvas, rect, label, selected, false, theme);
@@ -231,8 +231,8 @@ impl Button {
             let state = widgets::Interaction { hover: self.hover, pressed: self.pressed && self.hover, focused };
             widgets::button(canvas, rect, &self.label, self.kind, state, theme);
         } else {
-            canvas.fill_rounded_rect(rect, 8, palette::surface());
-            canvas.stroke_rounded_rect(rect, 8, 1, stoat_gfx::color::Color::WHITE.with_alpha(16));
+            canvas.fill_rounded_rect(rect, metrics::RADIUS_MD, palette::surface());
+            canvas.stroke_rounded_rect(rect, metrics::RADIUS_MD, 1, stoat_gfx::color::Color::WHITE.with_alpha(16));
             canvas.draw_text_in(Fonts::BODY_MEDIUM, rect, Align::Center, &self.label, palette::text_faint());
         }
     }
@@ -407,10 +407,10 @@ pub enum MenuEvent {
     Dismissed,
 }
 
-const MENU_ITEM_HEIGHT: i32 = 28;
-const MENU_SEPARATOR_HEIGHT: i32 = 9;
-const MENU_PADDING: i32 = 4;
-const MENU_MIN_WIDTH: i32 = 160;
+const MENU_ITEM_HEIGHT: i32 = metrics::MENU_ROW_H;
+const MENU_SEPARATOR_HEIGHT: i32 = metrics::MENU_SEPARATOR_H;
+const MENU_PADDING: i32 = metrics::MENU_PAD;
+const MENU_MIN_WIDTH: i32 = metrics::MENU_MIN_W;
 
 /// A popup menu anchored at a point and kept inside a bounding rectangle. It
 /// is modal while open: the owner routes every pointer and key event to it

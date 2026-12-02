@@ -20,7 +20,7 @@ use stoat_util::textsel;
 use stoat_vfs::path;
 
 use crate::controls::{ListEvent, ListView, TextField, list_row};
-use crate::ui::theme::{Fonts, Theme, palette};
+use crate::ui::theme::{Fonts, Theme, metrics, palette};
 use crate::ui::widgets;
 
 /// The directory operations the picker needs.
@@ -57,7 +57,7 @@ pub enum PickerEvent {
     Cancelled,
 }
 
-pub const ROW_H: i32 = 28;
+pub const ROW_H: i32 = metrics::ROW_H;
 
 pub struct FilePicker {
     mode: PickerMode,
@@ -336,7 +336,7 @@ impl FilePicker {
         let path_rect = Rect::new(bounds.x, bounds.y, bounds.w, 28);
         canvas.draw_text_in(Fonts::BODY_MEDIUM, path_rect, Align::Left, &self.dir, palette::text());
         let list = self.list_rect(bounds);
-        canvas.fill_rounded_rect(list, 6, palette::surface_sunken());
+        canvas.fill_rounded_rect(list, metrics::CONTROL_RADIUS, palette::surface_sunken());
         self.list.clamp(self.entries.len(), list.h);
         for index in self.list.visible_rows(self.entries.len(), list.h) {
             let entry = &self.entries[index];
@@ -436,10 +436,10 @@ impl PickerModal {
         use widgets::{ButtonKind, Interaction};
         let (panel, body, cancel, confirm) = Self::layout(screen);
         canvas.fill_rect(screen, Color::BLACK.with_alpha(140));
-        canvas.fill_rounded_rect(panel, 10, palette::surface_raised());
-        canvas.stroke_rounded_rect(panel, 10, 1, palette::border_strong());
+        canvas.fill_rounded_rect(panel, metrics::RADIUS_LG, palette::surface_raised());
+        canvas.stroke_rounded_rect(panel, metrics::RADIUS_LG, 1, palette::border_strong());
         canvas.draw_text_in(
-            Fonts::HEADING,
+            Fonts::TITLE,
             Rect::new(panel.x + 16, panel.y + 10, panel.w - 32, 28),
             Align::Left,
             &self.title,

@@ -46,7 +46,12 @@ fn latest_line<'a>(log: &'a str, marker: &str) -> Option<&'a str> {
 
 fn local_rect(text: &str) -> Option<LocalRect> {
     let mut fields = text.split(',');
-    Some((fields.next()?.trim().parse().ok()?, fields.next()?.trim().parse().ok()?, fields.next()?.trim().parse().ok()?, fields.next()?.trim().parse().ok()?))
+    Some((
+        fields.next()?.trim().parse().ok()?,
+        fields.next()?.trim().parse().ok()?,
+        fields.next()?.trim().parse().ok()?,
+        fields.next()?.trim().parse().ok()?,
+    ))
 }
 
 fn local_point(d: &Driver<'_>, window: u32, rect: LocalRect) -> Result<(i32, i32)> {
@@ -85,14 +90,7 @@ fn latest_viewer_state(log: &str) -> Option<ViewerState> {
         }
     }
     let (width, height) = image?.split_once('x')?;
-    Some(ViewerState {
-        path: path?,
-        width: width.parse().ok()?,
-        height: height.parse().ok()?,
-        mode: mode?,
-        zoom: zoom?,
-        dest: dest?,
-    })
+    Some(ViewerState { path: path?, width: width.parse().ok()?, height: height.parse().ok()?, mode: mode?, zoom: zoom?, dest: dest? })
 }
 
 fn pixel_in_viewer(d: &Driver<'_>, window: u32, state: &ViewerState, fx: i32, fy: i32) -> Result<(i32, i32)> {
@@ -176,10 +174,7 @@ fn latest_sheet_state(log: &str) -> Option<SheetState> {
     // Serial logging can truncate the newest line. Walk backwards to the most
     // recent complete state record instead of treating one clipped tail as a
     // missing application state.
-    log.lines()
-        .rev()
-        .filter_map(|line| line.split_once("sheet: state ").map(|(_, rest)| rest))
-        .find_map(parse_sheet_state)
+    log.lines().rev().filter_map(|line| line.split_once("sheet: state ").map(|(_, rest)| rest)).find_map(parse_sheet_state)
 }
 
 fn parse_sheet_state(line: &str) -> Option<SheetState> {
@@ -313,9 +308,8 @@ fn latest_tabs(log: &str) -> Option<(usize, usize, Vec<(String, LocalRect, Local
     let line = latest_line(log, "files: tabs ")?;
     let mut parts = line.split(" | ");
     let meta = parts.next()?;
-    let field = |name: &str| -> Option<usize> {
-        meta.split_whitespace().find_map(|word| word.strip_prefix(&format!("{name}="))?.parse().ok())
-    };
+    let field =
+        |name: &str| -> Option<usize> { meta.split_whitespace().find_map(|word| word.strip_prefix(&format!("{name}="))?.parse().ok()) };
     let active = field("active")?;
     let count = field("count")?;
     let new = local_rect(meta.split_once(" new=")?.1.split_once(" reopen=")?.0)?;
@@ -424,12 +418,9 @@ pub fn fixture_resources() -> Result<Vec<(String, Vec<u8>)>> {
     let mut corrupt = good.clone();
     corrupt.truncate(corrupt.len().saturating_sub(11));
 
-    for (name, bytes) in [
-        ("ux-archive.zip", good),
-        ("arc-overwrite.zip", overwrite),
-        ("arc-hostile.zip", hostile),
-        ("arc-corrupt.zip", corrupt),
-    ] {
+    for (name, bytes) in
+        [("ux-archive.zip", good), ("arc-overwrite.zip", overwrite), ("arc-hostile.zip", hostile), ("arc-corrupt.zip", corrupt)]
+    {
         resources.push((format!("{FIXTURES}/{name}"), bytes));
     }
     // A file already in the overwrite destination. Extraction must leave it
@@ -471,7 +462,10 @@ pub fn fixture_resources() -> Result<Vec<(String, Vec<u8>)>> {
     resources.push((format!("{PDFS}/stoat.pdf"), include_bytes!("../../crates/stoat-client-apps/testdata/stoat.pdf").to_vec()));
     resources.push((format!("{PDFS}/malformed.pdf"), include_bytes!("../../crates/stoat-client-apps/testdata/malformed.pdf").to_vec()));
     resources.push((format!("{PDFS}/encrypted.pdf"), include_bytes!("../../crates/stoat-client-apps/testdata/encrypted.pdf").to_vec()));
-    resources.push((format!("{PDFS}/unsupported-font.pdf"), include_bytes!("../../crates/stoat-client-apps/testdata/unsupported-font.pdf").to_vec()));
+    resources.push((
+        format!("{PDFS}/unsupported-font.pdf"),
+        include_bytes!("../../crates/stoat-client-apps/testdata/unsupported-font.pdf").to_vec(),
+    ));
 
     // StoatSheet overwrite-cancel fixture. The workflow chooses this existing
     // name, confirms the overwrite warning and then cancels; these bytes must
@@ -1143,7 +1137,9 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let fixtures = files_goto(&mut d, files, FIXTURES)?;
     d.report.check(
         "H1 Files lists the archive fixtures",
-        ["ux-archive.zip", "arc-overwrite.zip", "arc-hostile.zip", "arc-corrupt.zip"].iter().all(|name| fixtures.iter().any(|entry| entry == name)),
+        ["ux-archive.zip", "arc-overwrite.zip", "arc-hostile.zip", "arc-corrupt.zip"]
+            .iter()
+            .all(|name| fixtures.iter().any(|entry| entry == name)),
         format!("{fixtures:?}"),
     );
     let archive = open_archive(&mut d, files, &fixtures, "ux-archive.zip", &format!("{FIXTURES}/ux-archive.zip"))?;
@@ -1213,11 +1209,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.qmp.send_key(&["ctrl", "shift", "a"], 40)?;
     d.qmp.type_text("roundtrip.zip")?;
     d.qmp.send_key(&["ret"], 40)?;
-    d.expect(
-        "H4 Ctrl+Shift+A creates a real ZIP from the selection",
-        mark,
-        &format!("files: created archive {ROUNDTRIP}"),
-    );
+    d.expect("H4 Ctrl+Shift+A creates a real ZIP from the selection", mark, &format!("files: created archive {ROUNDTRIP}"));
     let extracted = wait_listing(&mut d, EXTRACTED, mark)?;
     d.report.check("H4 the new archive is listed", extracted.iter().any(|name| name == "roundtrip.zip"), format!("{extracted:?}"));
     let created = open_archive(&mut d, files, &extracted, "roundtrip.zip", ROUNDTRIP)?;
@@ -1240,7 +1232,11 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.qmp.send_key(&["delete"], 40)?;
     d.expect("H6 Delete moves the archive to Trash", mark, &format!("files: trashed {ROUNDTRIP}"));
     let after_delete = wait_listing(&mut d, EXTRACTED, mark)?;
-    d.report.check("H6 the archive leaves its folder when trashed", !after_delete.iter().any(|name| name == "roundtrip.zip"), format!("{after_delete:?}"));
+    d.report.check(
+        "H6 the archive leaves its folder when trashed",
+        !after_delete.iter().any(|name| name == "roundtrip.zip"),
+        format!("{after_delete:?}"),
+    );
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "z"], 40)?;
     d.expect("H6 Ctrl+Z restores the archive", mark, "files: undo trash restored");
@@ -1438,7 +1434,11 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let mark = d.mark();
     d.qmp.send_key(&["alt", "left"], 40)?;
     let docs_back = wait_listing(&mut d, "/home/stoat/Documents", mark)?;
-    d.report.check("T8 the second tab's Back returns to Documents", docs_back.iter().any(|name| name == "arc-fixtures"), format!("{docs_back:?}"));
+    d.report.check(
+        "T8 the second tab's Back returns to Documents",
+        docs_back.iter().any(|name| name == "arc-fixtures"),
+        format!("{docs_back:?}"),
+    );
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "shift", "tab"], 40)?;
     d.expect("T8 returning to the first tab at /sys", mark, "files: tab switched active=1 cwd=/sys");
@@ -1543,12 +1543,25 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let mark = d.mark();
     with_super(&mut d, "d")?;
     d.expect("C7 Super+D again restores them", mark, "wm: show desktop: restored 3 window(s)");
-    // A tap of Super opens the launcher; Escape closes it.
+    // A tap of Super opens the launcher; Escape closes it. Repeat once to
+    // prove the open-close-open cycle stays bounded and leaves no ghost.
     let mark = d.mark();
     tap_super(&mut d)?;
     d.expect("C8 tapping Super opens the launcher", mark, "desktop: launcher opened");
     d.qmp.send_key(&["esc"], 40)?;
     d.expect("C8 Escape closes the launcher", mark, "desktop: launcher closed");
+    tap_super(&mut d)?;
+    d.expect("C8 a second tap reopens the launcher", mark, "desktop: launcher opened");
+    let second_close = d.mark();
+    d.qmp.send_key(&["esc"], 40)?;
+    d.expect("C8 the second Escape closes it again", second_close, "desktop: launcher closed");
+    let log = d.guest.log();
+    let tail = log.get(mark..).unwrap_or("");
+    d.report.check(
+        "C8 launcher open-close-open cycle is bounded",
+        tail.matches("desktop: launcher opened").count() == 2 && tail.matches("desktop: launcher closed").count() == 2,
+        format!("{} opens, {} closes", tail.matches("desktop: launcher opened").count(), tail.matches("desktop: launcher closed").count()),
+    );
     // Edge snapping by dragging.
     focus(&mut d, notes_now)?;
     let from = d.title_point(notes_now)?;
@@ -1642,14 +1655,26 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.click_at(files_row_point(&d, files_pictures, alpha_row)?)?;
     let mark = d.mark();
     d.double_click_at(files_row_point(&d, files_pictures, alpha_row)?)?;
-    d.expect("V1 double-clicking alpha.png launches the Image Viewer through the association", mark, &format!("files: open image {PICTURES}/alpha.png"));
-    d.expect("V1 the real PNG decoder reports the fixture's bytes and dimensions", mark, "viewer: decoded path=/home/stoat/Documents/pictures/alpha.png image=8x8 bytes=");
+    d.expect(
+        "V1 double-clicking alpha.png launches the Image Viewer through the association",
+        mark,
+        &format!("files: open image {PICTURES}/alpha.png"),
+    );
+    d.expect(
+        "V1 the real PNG decoder reports the fixture's bytes and dimensions",
+        mark,
+        "viewer: decoded path=/home/stoat/Documents/pictures/alpha.png image=8x8 bytes=",
+    );
     std::thread::sleep(Duration::from_millis(500));
     let alpha_window = latest_window(&d.guest.log(), "alpha.png").ok_or("alpha.png viewer window missing")?;
     app_identity(&mut d, alpha_window, "Image Viewer")?;
     let title_log = d.guest.log();
     let title_line = title_log.lines().rev().find(|line| line.contains("wm: open window") && line.contains("alpha.png")).unwrap_or("");
-    d.report.check("V1 the viewer chrome carries the filename and real dimensions", title_line.contains("alpha.png - 8x8"), title_line.to_string());
+    d.report.check(
+        "V1 the viewer chrome carries the filename and real dimensions",
+        title_line.contains("alpha.png - 8x8"),
+        title_line.to_string(),
+    );
     focus_window(&mut d, alpha_window)?;
     let log = d.guest.log();
     let fit = latest_viewer_state(&log).ok_or_else(|| {
@@ -1682,16 +1707,32 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     tap_key(&mut d, "equal")?;
     d.expect("V3 '+' zooms in from fit", mark, "viewer: state path=/home/stoat/Documents/pictures/alpha.png image=8x8 mode=zoom");
     let zoomed = latest_viewer_state(&d.guest.log()).ok_or("zoom state missing")?;
-    d.report.check("V3 zoom in grows the rendered image", zoomed.mode == "zoom" && zoomed.dest.2 > fit.dest.2, format!("fit={:?} zoomed={:?}", fit.dest, zoomed.dest));
+    d.report.check(
+        "V3 zoom in grows the rendered image",
+        zoomed.mode == "zoom" && zoomed.dest.2 > fit.dest.2,
+        format!("fit={:?} zoomed={:?}", fit.dest, zoomed.dest),
+    );
     let mark = d.mark();
     tap_key(&mut d, "1")?;
-    d.expect("V3 '1' selects pixel-accurate 100%", mark, "viewer: state path=/home/stoat/Documents/pictures/alpha.png image=8x8 mode=actual zoom=100");
+    d.expect(
+        "V3 '1' selects pixel-accurate 100%",
+        mark,
+        "viewer: state path=/home/stoat/Documents/pictures/alpha.png image=8x8 mode=actual zoom=100",
+    );
     let actual = latest_viewer_state(&d.guest.log()).ok_or("actual state missing")?;
-    d.report.check("V3 100% renders the 8x8 source at exactly 8x8 pixels", actual.mode == "actual" && actual.zoom == 100 && actual.dest.2 == 8 && actual.dest.3 == 8, format!("mode={} zoom={} dest={:?}", actual.mode, actual.zoom, actual.dest));
+    d.report.check(
+        "V3 100% renders the 8x8 source at exactly 8x8 pixels",
+        actual.mode == "actual" && actual.zoom == 100 && actual.dest.2 == 8 && actual.dest.3 == 8,
+        format!("mode={} zoom={} dest={:?}", actual.mode, actual.zoom, actual.dest),
+    );
     let shot = d.shot("04-11-image-alpha-100")?;
     let (x, y) = pixel_in_viewer(&d, alpha_window, &actual, 50, 50)?;
     let pixel = shot.pixel(x.max(0) as usize, y.max(0) as usize);
-    d.report.check("V3 the 100% framebuffer still shows decoded source pixels", color_near(pixel, (255, 255, 255)), format!("pixel={pixel:?}"));
+    d.report.check(
+        "V3 the 100% framebuffer still shows decoded source pixels",
+        color_near(pixel, (255, 255, 255)),
+        format!("pixel={pixel:?}"),
+    );
     let mark = d.mark();
     tap_key(&mut d, "0")?;
     d.expect("V3 '0' returns to fit", mark, "viewer: state path=/home/stoat/Documents/pictures/alpha.png image=8x8 mode=fit");
@@ -1701,17 +1742,33 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     tap_key(&mut d, "right")?;
     d.expect("V4 Right opens the next image in the folder", mark, &format!("viewer: decoded path={PICTURES}/beta.bmp image=4x4"));
     let beta = latest_viewer_state(&d.guest.log()).ok_or("beta state missing")?;
-    d.report.check("V4 next loaded the BMP named in the listing", beta.mode == "fit" && beta.path.ends_with("/beta.bmp"), beta.path.clone());
-    d.expect("V4 the window chrome follows the neighbouring file's name and dimensions", mark, &format!("wm: title window {alpha_window} \"beta.bmp - 4x4\""));
+    d.report.check(
+        "V4 next loaded the BMP named in the listing",
+        beta.mode == "fit" && beta.path.ends_with("/beta.bmp"),
+        beta.path.clone(),
+    );
+    d.expect(
+        "V4 the window chrome follows the neighbouring file's name and dimensions",
+        mark,
+        &format!("wm: title window {alpha_window} \"beta.bmp - 4x4\""),
+    );
     let shot = d.shot("04-12-image-beta-bmp")?;
     let (x, y) = pixel_in_viewer(&d, alpha_window, &beta, 50, 50)?;
     let pixel = shot.pixel(x.max(0) as usize, y.max(0) as usize);
-    d.report.check("V4 the BMP decoder's magenta source pixel reaches the framebuffer", color_near(pixel, (255, 0, 255)), format!("pixel={pixel:?}"));
+    d.report.check(
+        "V4 the BMP decoder's magenta source pixel reaches the framebuffer",
+        color_near(pixel, (255, 0, 255)),
+        format!("pixel={pixel:?}"),
+    );
     let mark = d.mark();
     tap_key(&mut d, "right")?;
     d.expect("V5 a corrupt PNG produces a readable error, not a crash", mark, &format!("viewer: error path={PICTURES}/broken.png"));
     d.expect("V5 the error explains that the file could not be displayed", mark, "Couldn't display broken.png");
-    d.expect("V5 the window survives with an error title", mark, &format!("wm: title window {alpha_window} \"broken.png - can't display\""));
+    d.expect(
+        "V5 the window survives with an error title",
+        mark,
+        &format!("wm: title window {alpha_window} \"broken.png - can't display\""),
+    );
     let mark = d.mark();
     tap_key(&mut d, "left")?;
     d.expect("V5 Previous recovers from a corrupt neighbour", mark, &format!("viewer: decoded path={PICTURES}/beta.bmp image=4x4"));
@@ -1722,14 +1779,26 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     focus(&mut d, files_pictures)?;
     let mark = d.mark();
     d.double_click_at(files_row_point(&d, files_pictures, jpg_row)?)?;
-    d.expect("V6 double-clicking a real .jpg launches the Image Viewer through the association", mark, &format!("files: open image {PICTURES}/photo.jpg"));
-    d.expect("V6 the JPEG decoder reports the real 32x24 pixel dimensions", mark, &format!("viewer: decoded path={PICTURES}/photo.jpg image=32x24 bytes="));
+    d.expect(
+        "V6 double-clicking a real .jpg launches the Image Viewer through the association",
+        mark,
+        &format!("files: open image {PICTURES}/photo.jpg"),
+    );
+    d.expect(
+        "V6 the JPEG decoder reports the real 32x24 pixel dimensions",
+        mark,
+        &format!("viewer: decoded path={PICTURES}/photo.jpg image=32x24 bytes="),
+    );
     std::thread::sleep(Duration::from_millis(500));
     let jpg_window = latest_window(&d.guest.log(), "photo.jpg").ok_or("photo.jpg viewer window missing")?;
     app_identity(&mut d, jpg_window, "Image Viewer")?;
     let title_log = d.guest.log();
     let title_line = title_log.lines().rev().find(|line| line.contains("wm: open window") && line.contains("photo.jpg")).unwrap_or("");
-    d.report.check("V6 the JPEG window title carries its true dimensions", title_line.contains("photo.jpg - 32x24"), title_line.to_string());
+    d.report.check(
+        "V6 the JPEG window title carries its true dimensions",
+        title_line.contains("photo.jpg - 32x24"),
+        title_line.to_string(),
+    );
     focus_window(&mut d, jpg_window)?;
     let jpg = latest_viewer_state(&d.guest.log()).ok_or("JPEG fit state missing")?;
     d.report.check(
@@ -1764,7 +1833,11 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let mark = d.mark();
     d.double_click_at(files_row_point(&d, files_pictures, bad_jpg)?)?;
     d.expect("V6 a malformed JPEG is routed to the viewer", mark, &format!("files: open image {PICTURES}/unsupported.jpg"));
-    d.expect("V6 the viewer reports the malformed JPEG instead of rendering it", mark, &format!("viewer: error path={PICTURES}/unsupported.jpg"));
+    d.expect(
+        "V6 the viewer reports the malformed JPEG instead of rendering it",
+        mark,
+        &format!("viewer: error path={PICTURES}/unsupported.jpg"),
+    );
     d.expect("V6 the malformed JPEG error is readable", mark, "unsupported image format");
     std::thread::sleep(Duration::from_millis(400));
     let bad_window = latest_window(&d.guest.log(), "unsupported.jpg").ok_or("malformed JPEG window missing")?;
@@ -1780,7 +1853,13 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
 
     // A path-based launch uses the same shared association predicate.
     let mark = d.mark();
-    run_in_terminal(&mut d, terminal, &format!("image {PICTURES}/alpha.png"), "V8 the terminal opens an image by path", "terminal: open image /home/stoat/Documents/pictures/alpha.png")?;
+    run_in_terminal(
+        &mut d,
+        terminal,
+        &format!("image {PICTURES}/alpha.png"),
+        "V8 the terminal opens an image by path",
+        "terminal: open image /home/stoat/Documents/pictures/alpha.png",
+    )?;
     d.expect("V8 the path launch decodes the same real file", mark, &format!("viewer: decoded path={PICTURES}/alpha.png image=8x8"));
     std::thread::sleep(Duration::from_millis(400));
     let path_window = latest_window(&d.guest.log(), "alpha.png").ok_or("terminal-launched viewer missing")?;
@@ -1839,15 +1918,27 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     focus(&mut d, pdf_files)?;
     let mark = d.mark();
     d.double_click_at(files_row_point(&d, pdf_files, stoat_row)?)?;
-    d.expect("P2 double-clicking stoat.pdf launches the PDF Reader through the association", mark, &format!("files: open pdf {PDFS}/stoat.pdf"));
-    d.expect("P2 the PDF parser reads the real two-page document from disk", mark, &format!("pdf: opened path={PDFS}/stoat.pdf bytes=2199 pages=2"));
+    d.expect(
+        "P2 double-clicking stoat.pdf launches the PDF Reader through the association",
+        mark,
+        &format!("files: open pdf {PDFS}/stoat.pdf"),
+    );
+    d.expect(
+        "P2 the PDF parser reads the real two-page document from disk",
+        mark,
+        &format!("pdf: opened path={PDFS}/stoat.pdf bytes=2199 pages=2"),
+    );
     d.expect("P2 page 1 is rendered at the fitted scale", mark, &format!("pdf: rendered path={PDFS}/stoat.pdf page=1 scale="));
     std::thread::sleep(Duration::from_millis(600));
     let pdf_window = latest_window(&d.guest.log(), "stoat.pdf").ok_or("PDF Reader window missing")?;
     app_identity(&mut d, pdf_window, "PDF Reader")?;
     let title_log = d.guest.log();
     let title_line = title_log.lines().rev().find(|line| line.contains("wm: open window") && line.contains("stoat.pdf")).unwrap_or("");
-    d.report.check("P2 the PDF window title carries the document and page count", title_line.contains("stoat.pdf - 1/2 - PDF Reader"), title_line.to_string());
+    d.report.check(
+        "P2 the PDF window title carries the document and page count",
+        title_line.contains("stoat.pdf - 1/2 - PDF Reader"),
+        title_line.to_string(),
+    );
     focus_window(&mut d, pdf_window)?;
     let page_one = latest_pdf_state(&d.guest.log()).ok_or("PDF page 1 state missing")?;
     d.report.check(
@@ -1888,7 +1979,11 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect("P3 Right re-renders the second page", mark, &format!("pdf: rendered path={PDFS}/stoat.pdf page=2 scale="));
     d.expect("P3 the title follows the page change", mark, &format!("wm: title window {pdf_window} \"stoat.pdf - 2/2 - PDF Reader\""));
     let page_two = latest_pdf_state(&d.guest.log()).ok_or("PDF page 2 state missing")?;
-    d.report.check("P3 navigation reports page 2 of 2", page_two.page == 2 && page_two.pages == 2, format!("page={} pages={}", page_two.page, page_two.pages));
+    d.report.check(
+        "P3 navigation reports page 2 of 2",
+        page_two.page == 2 && page_two.pages == 2,
+        format!("page={} pages={}", page_two.page, page_two.pages),
+    );
     let page_two_shot = d.shot("04-18-pdf-page2")?;
     let page_crop = (
         page_one.dest.0 + d.frame(pdf_window)?.0 + 1,
@@ -1923,7 +2018,11 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
         page_one.dest.3.min(zoomed.dest.3),
     );
     let zoom_changed = region_mismatch(&page_one_shot, &zoom_shot, zoom_crop, 40);
-    d.report.check("P4 the zoomed framebuffer is not the fitted bitmap stretched", zoom_changed > 1000, format!("changed_pixels={zoom_changed}"));
+    d.report.check(
+        "P4 the zoomed framebuffer is not the fitted bitmap stretched",
+        zoom_changed > 1000,
+        format!("changed_pixels={zoom_changed}"),
+    );
 
     // The zoomed page is taller than the viewport, so Down moves the view and
     // publishes a nonzero scroll offset.
@@ -1937,7 +2036,11 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     tap_key(&mut d, "0")?;
     d.expect("P5 '0' returns to fit and re-renders", mark, "mode=fit");
     let fitted_again = latest_pdf_state(&d.guest.log()).ok_or("PDF fit-again state missing")?;
-    d.report.check("P5 fit restores the original page surface", fitted_again.pixels == page_one.pixels, format!("fitted={:?} page1={:?}", fitted_again.pixels, page_one.pixels));
+    d.report.check(
+        "P5 fit restores the original page surface",
+        fitted_again.pixels == page_one.pixels,
+        format!("fitted={:?} page1={:?}", fitted_again.pixels, page_one.pixels),
+    );
 
     let mark = d.mark();
     tap_key(&mut d, "home")?;
@@ -1953,10 +2056,9 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
 
     // Malformed, encrypted and unsupported documents must be visible errors,
     // not blank windows. Each is opened from the same Files association.
-    for (name, needle) in [
-        ("malformed.pdf", "PDF has no parseable objects"),
-        ("encrypted.pdf", "encrypted PDF documents are not supported"),
-    ] {
+    for (name, needle) in
+        [("malformed.pdf", "PDF has no parseable objects"), ("encrypted.pdf", "encrypted PDF documents are not supported")]
+    {
         let row = pdfs.iter().position(|entry| entry == name).ok_or("PDF fixture missing")?;
         focus(&mut d, pdf_files)?;
         let mark = d.mark();
@@ -1968,7 +2070,11 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
         let window = latest_window(&d.guest.log(), name).ok_or_else(|| format!("{name} error window missing"))?;
         let title_log = d.guest.log();
         let title = title_log.lines().rev().find(|line| line.contains("wm: open window") && line.contains(name)).unwrap_or("");
-        d.report.check(&format!("P8 {name} shows a can't-display title instead of a blank window"), title.contains("can't display"), title.to_string());
+        d.report.check(
+            &format!("P8 {name} shows a can't-display title instead of a blank window"),
+            title.contains("can't display"),
+            title.to_string(),
+        );
         focus(&mut d, window)?;
         let mark = d.mark();
         d.qmp.send_key(&["alt", "f4"], 60)?;
@@ -2067,7 +2173,15 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
         format!("digest={before_digest:#x} used={:?} selection={}", state.used, state.selection),
     );
 
-    sheet_input(&mut d, sheet_window, 1, 1, "8", "W4 editing the referenced quantity recalculates its dependent", Some("sheet: value cell=D2 result=24"))?;
+    sheet_input(
+        &mut d,
+        sheet_window,
+        1,
+        1,
+        "8",
+        "W4 editing the referenced quantity recalculates its dependent",
+        Some("sheet: value cell=D2 result=24"),
+    )?;
     sheet_select(&mut d, sheet_window, 0, 0)?;
     let state = latest_sheet_state(&d.guest.log()).ok_or("StoatSheet grid geometry missing after the formula edit")?;
     let d2_rect_after = sheet_cell_rect(&d, sheet_window, &state, 1, 3)?;
@@ -2096,11 +2210,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.qmp.send_key(&["ctrl", "a"], 40)?;
     d.qmp.type_text("sheet-budget.csv")?;
     d.qmp.send_key(&["ret"], 40)?;
-    d.expect(
-        "W5 saving writes CSV bytes through the VFS",
-        mark,
-        &format!("sheet: saved path={SHEET} bytes={}", SHEET_CSV.len()),
-    );
+    d.expect("W5 saving writes CSV bytes through the VFS", mark, &format!("sheet: saved path={SHEET} bytes={}", SHEET_CSV.len()));
     focus(&mut d, terminal)?;
     let mark = d.mark();
     d.type_line(&format!("c-cat {SHEET}"))?;
@@ -2245,6 +2355,21 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     }
     d.qmp.send_key(&["spc"], 40)?;
     d.expect("G1 Tab and Space switch on Reduce animations without the mouse", mark, "desktop: reduced motion on");
+    d.report.check(
+        "G1a enabling reduced motion settles live overlays, dock and window chrome",
+        d.guest.log().get(mark..).is_some_and(|tail| tail.contains("reduced motion settled overlays, dock and window chrome")),
+        "",
+    );
+    // Open the launcher while reduced motion is on: it must be at its settled
+    // geometry on the first painted frame, and the capture is the evidence.
+    let mark = d.mark();
+    tap_super(&mut d)?;
+    d.expect("G1a the launcher opens", mark, "desktop: launcher opened");
+    d.expect("G1a reduced motion settles the launcher immediately", mark, "desktop: launcher settled immediately (reduced motion)");
+    d.shot("04-14-reduced-motion-settled")?;
+    d.qmp.send_key(&["esc"], 40)?;
+    d.expect("G1a Escape closes the settled launcher", mark, "desktop: launcher closed");
+    focus(&mut d, settings)?;
     let mark = d.mark();
     d.qmp.send_key(&["spc"], 40)?;
     d.expect("G2 Space switches it off again", mark, "desktop: reduced motion off");
@@ -2272,6 +2397,74 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     // under TCG emulation, which runs several times slower than hardware, so
     // they show relative cost and regressions, not real-machine latency.
     let log = d.guest.log();
+    // The shell reports allocations made by repaints taken with every spring
+    // and window at rest. That is the steady-state hot path and must be zero.
+    // The settled audit counts two windows of shell-only repaints. The first
+    // includes one-time glass/glyph cache construction; the second must add
+    // nothing, or the steady-state path is allocating on every repaint. Window
+    // glass bodies are built once per window and are excluded from this figure;
+    // the app-level budget below covers their paint work.
+    let shell_chrome = |line: &str| -> Option<u64> {
+        let backdrop = line.split("backdrop=").nth(1).and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse::<u64>().ok())?;
+        let chrome = line.split("chrome=").nth(1).and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse::<u64>().ok())?;
+        Some(backdrop + chrome)
+    };
+    let mut shell_early = None;
+    let mut shell_late = None;
+    for line in log.lines().filter(|line| line.contains("desktop: paint budget settled")) {
+        let frames = line.split("regions=").nth(1).and_then(|rest| rest.split_whitespace().next()).and_then(|n| n.parse::<u32>().ok());
+        match frames {
+            Some(20) => shell_early = shell_chrome(line),
+            Some(40) => shell_late = shell_chrome(line),
+            _ => {}
+        }
+    }
+    d.report.check(
+        "shell chrome and backdrop settle without allocating",
+        shell_early.is_some() && shell_late == shell_early,
+        format!("20 settled repaints={shell_early:?}, 40 settled repaints={shell_late:?}"),
+    );
+    // Application paint allocations are per redraw, not per compositor frame.
+    // Bound the marginal rate over the 16 -> 64 paint window so a regression is
+    // visible, while the shell's own settled path above is held to zero.
+    struct AppBudget<'a> {
+        pid: u64,
+        name: &'a str,
+        early: u64,
+        late: Option<u64>,
+    }
+    let mut budgets: Vec<AppBudget> = Vec::new();
+    for line in log.lines().filter(|line| line.contains(" paint budget ") && !line.contains("desktop: paint budget")) {
+        let Some(rest) = line.split("app: ").nth(1) else { continue };
+        let Some(name) = rest.split(" paint budget").next() else { continue };
+        let Some(pid) = line.split("pid=").nth(1).and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse::<u64>().ok()) else {
+            continue;
+        };
+        let frames = rest.split("frames=").nth(1).and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse::<u32>().ok());
+        let allocations = rest.split("allocations=").nth(1).and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse::<u64>().ok());
+        let (Some(frames), Some(allocations)) = (frames, allocations) else { continue };
+        match frames {
+            16 => budgets.push(AppBudget { pid, name, early: allocations, late: None }),
+            64 => {
+                if let Some(entry) = budgets.iter_mut().rev().find(|e| e.pid == pid && e.name == name && e.late.is_none()) {
+                    entry.late = Some(allocations);
+                }
+            }
+            _ => {}
+        }
+    }
+    let measured: Vec<(&str, u64)> =
+        budgets.iter().filter_map(|b| b.late.map(|late| (b.name, late.saturating_sub(b.early) / 48))).collect();
+    let worst = measured.iter().map(|(_, per_paint)| *per_paint).max().unwrap_or(0);
+    d.report.check(
+        "application paint paths stay inside their per-redraw allocation budget",
+        measured.len() >= 3 && worst <= 96,
+        format!(
+            "{} app(s) measured over 48 redraws, worst {worst} allocations/paint: {}",
+            measured.len(),
+            measured.iter().map(|(n, r)| format!("{n}={r}")).collect::<Vec<_>>().join(", ")
+        ),
+    );
     let stamp = |line: &str| -> Option<f64> { line.trim_start().strip_prefix('[')?.split(']').next()?.trim().parse().ok() };
     let mut launches: Vec<(String, f64)> = Vec::new();
     for line in log.lines() {

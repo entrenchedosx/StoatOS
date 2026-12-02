@@ -20,10 +20,10 @@ use stoat_ui::tabs::{TabBar, TabEvent};
 use stoat_util::human;
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
-use crate::ui::theme::{Fonts, palette};
+use crate::ui::theme::{Fonts, metrics, palette};
 use crate::ui::widgets::ButtonKind;
 
-const PAD: i32 = 16;
+const PAD: i32 = metrics::SPACE_4;
 const HEADER_HEIGHT: i32 = 66;
 const TAB_HEIGHT: i32 = 30;
 const ROW_HEIGHT: i32 = 26;
@@ -706,7 +706,7 @@ impl App for Processes {
         let lay = layout(size);
         canvas.clear(palette::surface());
         canvas.fill_rect(Rect::new(0, 0, size.w, HEADER_HEIGHT), palette::surface_raised());
-        canvas.draw_text(Fonts::HEADING, Point::new(PAD + 2, 10), "Processes", palette::text());
+        canvas.draw_text(Fonts::TITLE, Point::new(PAD + 2, 10), "Processes", palette::text());
         let memory: u64 = self.rows.iter().map(ProcessRow::memory_bytes).sum();
         let summary = format!("{} running · {} of memory in use", self.rows.len(), human::bytes(memory));
         canvas.draw_text(Fonts::SMALL, Point::new(PAD + 2, 40), &summary, palette::text_dim());
@@ -755,9 +755,9 @@ impl App for Processes {
                 let rect = self.list.row_rect(lay.list, index);
                 let selected = self.list.selected == Some(index);
                 if selected {
-                    view.fill_rounded_rect(rect.inset(1), 4, ctx.theme.accent.with_alpha(46));
+                    view.fill_rounded_rect(rect.inset(1), metrics::RADIUS_XS, ctx.theme.accent.with_alpha(46));
                 } else if self.list.hover == Some(index) {
-                    view.fill_rounded_rect(rect.inset(1), 4, palette::surface_hover());
+                    view.fill_rounded_rect(rect.inset(1), metrics::RADIUS_XS, palette::surface_hover());
                 }
                 let dim = row.state.starts_with("Terminated");
                 let ink = if dim { palette::text_faint() } else { palette::text() };

@@ -143,6 +143,20 @@ pub fn time_ms() -> usize {
 pub fn time_us() -> u64 {
     call(number::MONOTONIC_US, 0, 0, 0, 0).map_or_else(|_| (time_ms() as u64).saturating_mul(1000), |us| us as u64)
 }
+/// Successful heap allocations in this process. The application runner uses it
+/// to prove that a paint path does not allocate after its warm-up frames.
+#[cfg(all(target_os = "none", not(test)))]
+pub fn allocation_count() -> u64 {
+    allocator::allocation_count()
+}
+
+/// Host builds have no userspace allocator; the paint-budget check only runs in
+/// the guest.
+#[cfg(any(not(target_os = "none"), test))]
+pub fn allocation_count() -> u64 {
+    0
+}
+
 /// Committed memory belonging to the calling process. Shared surfaces are
 /// excluded, and heap_bytes includes reserved allocator arenas.
 pub fn memory_info() -> Result<protocol::MemoryInfo> {
@@ -768,13 +782,7 @@ pub mod posix {
     /// lengths and counts it carries, and `root` must be a valid path string.
     pub unsafe fn sandbox_spawnv_raw(spec: &SpawnSpec, root: &str) -> Result<usize> {
         let bytes = spec.to_bytes();
-        call(
-            number::SANDBOX_SPAWN,
-            bytes.as_ptr() as usize,
-            bytes.len(),
-            root.as_ptr() as usize,
-            root.len(),
-        )
+        call(number::SANDBOX_SPAWN, bytes.as_ptr() as usize, bytes.len(), root.as_ptr() as usize, root.len())
     }
 
     /// Seconds and nanoseconds on clock 0 (wall clock) or 1 (monotonic).

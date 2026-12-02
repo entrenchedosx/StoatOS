@@ -15,18 +15,18 @@ use stoat_util::dockpins::PinRecord;
 use crate::apps::AppKind;
 use stoat_gfx::spring::{ONE, lerp, to_alpha};
 
-use crate::ui::glass::{self, Material, Touch};
+use crate::ui::glass::{self, Touch};
 use crate::ui::icons::{self, Glyph};
-use crate::ui::theme::{Fonts, Theme, palette};
+use crate::ui::theme::{Fonts, Theme, elevation, metrics, palette, surfaces};
 use crate::ui::widgets::{ButtonKind, Interaction, button, separator};
 
 const WIDTH: i32 = 352;
-const PADDING: i32 = 10;
+const PADDING: i32 = metrics::OVERLAY_PAD;
 const HEADER_H: i32 = 62;
 const ROW_H: i32 = 46;
 const FOOTER_H: i32 = 56;
-const RADIUS: i32 = 14;
-const SHADOW_BLUR: i32 = 24;
+const RADIUS: i32 = metrics::RADIUS_OVERLAY;
+const SHADOW_BLUR: i32 = elevation::OVERLAY_SHADOW_BLUR;
 /// Most application rows shown at once. A longer list is searched, not scrolled.
 const MAX_ROWS: usize = 12;
 
@@ -395,21 +395,21 @@ impl Launcher {
                 self.panel.inset(RADIUS),
             );
         }
-        glass::frost_faded(&mut outer, shown, RADIUS, Material::Frosted, fade);
+        glass::frost_faded(&mut outer, shown, RADIUS, surfaces::LAUNCHER, fade);
         {
             let mut c = outer.clipped(shown);
 
             // Header.
             let header = Rect::new(self.panel.x + PADDING, self.panel.y + PADDING, WIDTH - 2 * PADDING, HEADER_H - 6);
             icons::draw_logo(&mut c, Rect::new(header.x + 4, header.y + 8, 40, 40), theme);
-            c.draw_text(Fonts::HEADING, Point::new(header.x + 56, header.y + 6), "StoatOS", palette::text());
+            c.draw_text(Fonts::TITLE, Point::new(header.x + 56, header.y + 6), "StoatOS", palette::text());
             // A real search field, rather than a line of hint text: the whole
             // header now says what the keyboard does and where typing goes.
             let search = Rect::new(header.x + 4, header.y + 28, header.w - 8, 22);
-            c.fill_rounded_rect(search, 6, Color::BLACK.with_alpha(38));
+            c.fill_rounded_rect(search, metrics::CONTROL_RADIUS, Color::BLACK.with_alpha(38));
             c.stroke_rounded_rect(
                 search,
-                6,
+                metrics::CONTROL_RADIUS,
                 1,
                 if self.query.is_empty() { Color::WHITE.with_alpha(18) } else { theme.accent.with_alpha(150) },
             );
@@ -429,8 +429,8 @@ impl Launcher {
             for (i, kind) in self.matches.iter().enumerate() {
                 let row = self.row_rect(i);
                 if self.hover == Some(Item::App(i)) {
-                    c.fill_rounded_rect(row, 10, theme.accent.with_alpha(30));
-                    c.stroke_rounded_rect(row, 10, 1, theme.accent.with_alpha(90));
+                    c.fill_rounded_rect(row, metrics::RADIUS_LG, theme.accent.with_alpha(30));
+                    c.stroke_rounded_rect(row, metrics::RADIUS_LG, 1, theme.accent.with_alpha(90));
                     c.fill_rounded_rect(Rect::new(row.x, row.y + 7, 3, row.h - 14), 1, theme.accent);
                 }
                 let icon_rect = Rect::new(row.x + 10, row.y + (row.h - 36) / 2, 36, 36);
@@ -442,7 +442,7 @@ impl Launcher {
                 c.draw_text(Fonts::SMALL, Point::new(row.x + 58, row.y + 23), kind.description(), palette::text_dim());
                 if kind.record().is_some_and(|record| self.pinned.contains(&record)) {
                     let tag = Rect::new(row.right() - 54, row.y + (row.h - 18) / 2, 46, 18);
-                    c.fill_rounded_rect(tag, 5, theme.accent.with_alpha(60));
+                    c.fill_rounded_rect(tag, metrics::RADIUS_SM, theme.accent.with_alpha(60));
                     c.draw_text_in(Fonts::CAPTION, tag, stoat_gfx::font::Align::Center, "Pinned", palette::text());
                 }
             }
@@ -466,6 +466,6 @@ impl Launcher {
             icons::draw_glyph(&mut c, Glyph::Restart, Rect::new(r.x + 12, r.y + 9, 16, 16), palette::text_dim(), theme);
             icons::draw_glyph(&mut c, Glyph::Power, Rect::new(s.x + 12, s.y + 9, 16, 16), palette::danger(), theme);
         }
-        glass::light(&mut outer, shown, RADIUS, Material::Frosted, Touch { dim: 255 - fade, ..Touch::default() });
+        glass::light(&mut outer, shown, RADIUS, surfaces::LAUNCHER, Touch { dim: 255 - fade, ..Touch::default() });
     }
 }

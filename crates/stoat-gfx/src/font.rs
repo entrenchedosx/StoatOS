@@ -5,6 +5,7 @@
 //! Proportional text keeps a 26.6 fixed-point pen so spacing is even despite
 //! whole-pixel glyph bitmaps.
 
+use alloc::borrow::Cow;
 use alloc::string::String;
 
 use crate::canvas::Canvas;
@@ -223,8 +224,12 @@ impl Canvas<'_> {
     /// Draws `text` inside `rect`: vertically centred on the cap height,
     /// horizontally aligned, shortened with an ellipsis if too wide.
     pub fn draw_text_in(&mut self, face: &FontFace, rect: Rect, align: Align, text: &str, color: Color) {
-        let fitted = face.ellipsize(text, rect.w);
-        let width = face.text_width(&fitted);
+        // The common case is a label that already fits. Borrow it instead of
+        // building an owned String for every drawn control: this is the shared
+        // app and shell paint path, and a label that fits must not allocate.
+        let natural = face.text_width(text);
+        let fitted = if natural <= rect.w { Cow::Borrowed(text) } else { Cow::Owned(face.ellipsize(text, rect.w)) };
+        let width = if natural <= rect.w { natural } else { face.text_width(&fitted) };
         let x = match align {
             Align::Left => rect.x,
             Align::Center => rect.x + (rect.w - width) / 2,

@@ -5,7 +5,7 @@
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;
 use core::ptr::{self, NonNull};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use linked_list_allocator::Heap;
 
 const PAGE: usize = 4096;
@@ -33,6 +33,15 @@ unsafe impl Sync for Allocator {}
 #[global_allocator]
 static ALLOCATOR: Allocator = Allocator { locked: AtomicBool::new(false), arenas: UnsafeCell::new([const { Arena::empty() }; ARENAS]) };
 
+/// Successful allocations in this process. The paint loop brackets each frame
+/// with this counter; it is lock-free and costs one relaxed increment per
+/// allocation.
+static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
+
+pub fn allocation_count() -> u64 {
+    ALLOCATIONS.load(Ordering::Relaxed)
+}
+
 impl Allocator {
     fn lock(&self) {
         while self.locked.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
@@ -58,6 +67,7 @@ unsafe impl GlobalAlloc for Allocator {
             let arenas = unsafe { &mut *self.arenas.get() };
             for arena in arenas.iter_mut().filter(|arena| arena.base != 0) {
                 if let Ok(block) = arena.heap.allocate_first_fit(layout) {
+                    ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
                     self.unlock();
                     return block.as_ptr();
                 }
@@ -72,6 +82,9 @@ unsafe impl GlobalAlloc for Allocator {
                     arena.heap.init(base as *mut u8, ARENA_PAGES * PAGE);
                 }
                 let block = arena.heap.allocate_first_fit(layout).map_or(ptr::null_mut(), NonNull::as_ptr);
+                if !block.is_null() {
+                    ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+                }
                 self.unlock();
                 return block;
             }
@@ -97,6 +110,7 @@ unsafe impl GlobalAlloc for Allocator {
             p.sub(2).write(base);
             p.sub(1).write(pages);
         }
+        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
         address as *mut u8
     }
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {

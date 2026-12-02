@@ -33,7 +33,7 @@ use crate::drivers::ps2;
 use crate::ui::cursor::{CursorKind, Cursors};
 use crate::ui::glass::{self};
 use crate::ui::menu::{ContextMenu, MenuEvent, MenuItem};
-use crate::ui::motion::{OVERLAY_OPEN, OVERLAY_SHADOW, TOOLTIP_DELAY_MS};
+use crate::ui::motion::{self, OVERLAY_OPEN, OVERLAY_SHADOW, TOOLTIP_DELAY_MS};
 use crate::ui::theme::{Fonts, Theme, palette};
 use crate::ui::wallpaper;
 use crate::ui::widgets;
@@ -49,6 +49,11 @@ use toast::Toasts;
 
 /// Quiet time after the last settings change before they are written to disk.
 const SETTINGS_PERSIST_DELAY_MS: u64 = 500;
+/// Paint passes before the shell paint allocation audit starts. The first
+/// passes build retained window bodies and glass caches.
+const PAINT_AUDIT_WARMUP: u32 = 3;
+/// Paint pass at which the shell reports its post-warm-up allocations.
+const PAINT_AUDIT_FRAMES: u32 = 24;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum MenuOwner {
@@ -121,6 +126,34 @@ pub struct Desktop {
     launcher_anim: Spring,
     /// Uptime at the last `update`, for the springs above.
     anim_ms: Option<u64>,
+    /// Paint passes since boot and the heap allocations they made after the
+    /// warm-up. Read by the headless budget gate.
+    paints: u32,
+    paint_allocations: u64,
+    /// Paint passes taken while no spring or window animation is moving, and
+    /// the allocations those settled repaints made. This is the steady-state
+    /// hot path the budget gate requires to be allocation-free.
+    settled_paints: u32,
+    settled_allocations: u64,
+    /// Cumulative reports at two settled checkpoints. Equal totals mean the
+    /// second window painted without allocating; a larger later total is
+    /// per-repaint churn, not one-time cache warm-up.
+    settled_audit_at: [u32; 5],
+    /// App surface presentations seen by the shell. A repaint immediately after
+    /// one includes a window's new pixels, so it is not the pure shell path the
+    /// settled audit is meant to measure.
+    last_presentations: u64,
+    /// Allocation breakdown of the most recent paint, and the settled totals.
+    last_backdrop_alloc: u64,
+    last_window_alloc: u64,
+    last_chrome_alloc: u64,
+    last_taskbar_alloc: u64,
+    last_overlay_alloc: u64,
+    settled_backdrop_alloc: u64,
+    settled_window_alloc: u64,
+    settled_chrome_alloc: u64,
+    settled_taskbar_alloc: u64,
+    settled_overlay_alloc: u64,
 }
 
 /// Builds an [`Env`] borrowing only the fields it needs, so the window manager
@@ -205,6 +238,22 @@ impl Desktop {
             tooltip_anim: Spring::at(ONE),
             launcher_anim: Spring::at(ONE),
             anim_ms: None,
+            paints: 0,
+            paint_allocations: 0,
+            settled_paints: 0,
+            settled_allocations: 0,
+            settled_audit_at: [12, 20, 40, 60, 80],
+            last_presentations: 0,
+            last_backdrop_alloc: 0,
+            last_window_alloc: 0,
+            last_chrome_alloc: 0,
+            last_taskbar_alloc: 0,
+            last_overlay_alloc: 0,
+            settled_backdrop_alloc: 0,
+            settled_window_alloc: 0,
+            settled_chrome_alloc: 0,
+            settled_taskbar_alloc: 0,
+            settled_overlay_alloc: 0,
         };
         desktop.wm.set_reduce_motion(desktop.settings.reduce_motion);
         desktop.toasts.set_reduce_motion(desktop.settings.reduce_motion);
@@ -464,10 +513,13 @@ impl Desktop {
             if let Some(tooltip) = &mut self.tooltip {
                 tooltip.visible = true;
             }
-            self.tooltip_anim = if self.settings.reduce_motion { Spring::at(ONE) } else { Spring::from_to(0, ONE) };
+            self.tooltip_anim = motion::enter(self.settings.reduce_motion);
             self.damage(card.outset(OVERLAY_SHADOW));
             let label = self.tooltip.as_ref().map_or("", |tooltip| tooltip.label.as_str());
             crate::log::info!("desktop", "tooltip shown: {label}");
+            if self.settings.reduce_motion {
+                crate::log::info!("desktop", "tooltip settled immediately (reduced motion)");
+            }
         }
     }
 
@@ -672,10 +724,13 @@ impl Desktop {
             });
             self.launcher.set_installed(installed);
             self.launcher.open();
-            self.launcher_anim = if self.settings.reduce_motion { Spring::at(ONE) } else { Spring::from_to(0, ONE) };
+            self.launcher_anim = motion::enter(self.settings.reduce_motion);
             self.launcher.set_progress(self.launcher_anim.value);
             self.damage(self.launcher.extent());
             crate::log::info!("desktop", "launcher opened");
+            if self.settings.reduce_motion {
+                crate::log::info!("desktop", "launcher settled immediately (reduced motion)");
+            }
         }
         let button = self.taskbar.launcher_button();
         self.damage(button);
@@ -1115,9 +1170,12 @@ impl Desktop {
 
     /// The menu was just opened: start it growing out of its anchor.
     fn menu_opened(&mut self) {
-        self.menu_anim = if self.settings.reduce_motion { Spring::at(ONE) } else { Spring::from_to(0, ONE) };
+        self.menu_anim = motion::enter(self.settings.reduce_motion);
         let extent = self.menu_extent();
         self.damage(extent);
+        if self.settings.reduce_motion {
+            crate::log::info!("desktop", "context menu settled immediately (reduced motion)");
+        }
     }
 
     /// Everything the open menu can paint: its rectangle and its shadow.
@@ -1410,6 +1468,20 @@ impl Desktop {
             self.wm.set_reduce_motion(new.reduce_motion);
             self.taskbar.set_reduce_motion(new.reduce_motion);
             self.toasts.set_reduce_motion(new.reduce_motion);
+            if new.reduce_motion {
+                // Finish anything already in flight. Reduced motion means the
+                // next painted frame is the settled one, not a new animation.
+                self.menu_anim.snap(ONE);
+                self.tooltip_anim.snap(ONE);
+                self.launcher_anim.snap(ONE);
+                self.launcher.set_progress(ONE);
+                self.damage(self.menu_extent());
+                self.damage(self.launcher.extent());
+                if let Some(tooltip) = self.tooltip.as_ref().filter(|tooltip| tooltip.visible) {
+                    self.damage(self.tooltip_card(tooltip).outset(OVERLAY_SHADOW));
+                }
+                crate::log::info!("desktop", "reduced motion settled overlays, dock and window chrome");
+            }
             crate::log::info!("desktop", "reduced motion {}", if new.reduce_motion { "on" } else { "off" });
         }
         if new.glass != old.glass {
@@ -1518,7 +1590,56 @@ impl Desktop {
     /// already expanded to a glass-safe boundary and merged so regions never
     /// overlap; this is a complete scene reconstruction inside it.
     pub fn paint_region(&mut self, canvas: &mut Canvas, region: Rect) {
+        // Bracket the hot paint path with the lock-free kernel counter. The
+        // settled report is the budget gate: while no spring or window is
+        // moving, a repaint must not allocate. The earlier warm-up line is
+        // diagnostic (retained glass bodies are built then) and is not the
+        // steady-state claim.
+        let presentations = self.wm.presentations();
+        let settled = !self.wm.is_animating()
+            && self.menu_anim.at_rest()
+            && self.tooltip_anim.at_rest()
+            && self.launcher_anim.at_rest()
+            && !self.glass_lab.is_visible();
+        // `presentations` changes only when a client publishes new pixels. The
+        // first repaint after that carries the window body, so it is excluded
+        // from the pure shell figure.
+        let shell_only = settled && presentations == self.last_presentations;
+        self.last_presentations = presentations;
+        let allocations = crate::memory::heap::allocations();
         self.paint_recomposed(canvas, region, false);
+        let used = crate::memory::heap::allocations().saturating_sub(allocations);
+        self.paints = self.paints.saturating_add(1);
+        if self.paints > PAINT_AUDIT_WARMUP {
+            self.paint_allocations = self.paint_allocations.saturating_add(used);
+        }
+        if self.paints == PAINT_AUDIT_FRAMES {
+            crate::log::info!("desktop", "paint warm-up regions={} allocations={}", self.paints, self.paint_allocations);
+        }
+        if shell_only {
+            self.settled_paints = self.settled_paints.saturating_add(1);
+            if self.settled_paints > PAINT_AUDIT_WARMUP {
+                self.settled_allocations = self.settled_allocations.saturating_add(used);
+                self.settled_backdrop_alloc = self.settled_backdrop_alloc.saturating_add(self.last_backdrop_alloc);
+                self.settled_window_alloc = self.settled_window_alloc.saturating_add(self.last_window_alloc);
+                self.settled_chrome_alloc = self.settled_chrome_alloc.saturating_add(self.last_chrome_alloc);
+                self.settled_taskbar_alloc = self.settled_taskbar_alloc.saturating_add(self.last_taskbar_alloc);
+                self.settled_overlay_alloc = self.settled_overlay_alloc.saturating_add(self.last_overlay_alloc);
+            }
+            if self.settled_audit_at.contains(&self.settled_paints) {
+                crate::log::info!(
+                    "desktop",
+                    "paint budget settled regions={} allocations={} backdrop={} windows={} chrome={} taskbar={} overlays={}",
+                    self.settled_paints,
+                    self.settled_allocations,
+                    self.settled_backdrop_alloc,
+                    self.settled_window_alloc,
+                    self.settled_chrome_alloc,
+                    self.settled_taskbar_alloc,
+                    self.settled_overlay_alloc
+                );
+            }
+        }
     }
 
     #[cfg(feature = "glass-cache-check")]
@@ -1548,6 +1669,7 @@ impl Desktop {
         // repaint touches are timed separately; a single total cannot say
         // whether the backdrop, the windows or the shell is the cost.
         let per_us = crate::time::tsc_per_us().max(1);
+        let alloc_backdrop = crate::memory::heap::allocations();
         let backdrop_started = crate::time::tsc_now();
         if self.glass_lab.is_visible() {
             self.glass_lab.paint(&mut c, self.screen, &self.theme);
@@ -1558,6 +1680,8 @@ impl Desktop {
             }
         }
         let windows_started = crate::time::tsc_now();
+        let alloc_windows = crate::memory::heap::allocations();
+        self.last_backdrop_alloc = alloc_windows.saturating_sub(alloc_backdrop);
         crate::latency::note_paint(crate::latency::PAINT_BACKDROP, windows_started.saturating_sub(backdrop_started) / per_us);
         if reference {
             self.wm.paint_reference(&mut c, rect, &self.theme);
@@ -1565,6 +1689,7 @@ impl Desktop {
             self.wm.paint(&mut c, rect, &self.theme);
         }
         let windows_ended = crate::time::tsc_now();
+        self.last_window_alloc = crate::memory::heap::allocations().saturating_sub(alloc_windows);
         crate::latency::note_paint(crate::latency::PAINT_WINDOWS, windows_ended.saturating_sub(windows_started) / per_us);
         let chrome_started = windows_ended;
 
@@ -1582,6 +1707,8 @@ impl Desktop {
             muted: crate::audio::muted(),
         };
         self.taskbar.paint(&mut c, rect, &state, &self.theme);
+        let taskbar_done = crate::memory::heap::allocations();
+        self.last_taskbar_alloc = taskbar_done.saturating_sub(alloc_windows).saturating_sub(self.last_window_alloc);
         let overlays_started = crate::time::tsc_now();
         self.launcher.paint(&mut c, rect, &self.theme);
         self.toasts.paint(&mut c, rect, &self.theme);
@@ -1591,6 +1718,7 @@ impl Desktop {
         // Menus are overlays: they paint above windows, taskbar and toasts.
         self.menu.paint_reveal(&mut c, &self.theme, self.menu_anim.value);
         let drag_started = crate::time::tsc_now();
+        self.last_overlay_alloc = crate::memory::heap::allocations().saturating_sub(taskbar_done);
         crate::latency::note_paint(crate::latency::PAINT_CHROME_OVERLAYS, drag_started.saturating_sub(overlays_started) / per_us);
 
         // Destination outline and the compositor-owned drag preview. Both are
@@ -1625,6 +1753,7 @@ impl Desktop {
             }
         }
         let chrome_ended = crate::time::tsc_now();
+        self.last_chrome_alloc = crate::memory::heap::allocations().saturating_sub(alloc_windows).saturating_sub(self.last_window_alloc);
         crate::latency::note_paint(crate::latency::PAINT_CHROME_CURSOR, chrome_ended.saturating_sub(cursor_started) / per_us);
         crate::latency::note_paint(crate::latency::PAINT_CHROME, chrome_ended.saturating_sub(chrome_started) / per_us);
     }

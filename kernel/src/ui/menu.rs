@@ -17,14 +17,14 @@ use stoat_gfx::geom::Rect as GeomRect;
 use stoat_gfx::liquid::Hotspot;
 use stoat_gfx::spring::{ONE, lerp, to_alpha};
 
-use crate::ui::glass::{self, Material, Touch};
-use crate::ui::theme::{Fonts, Theme, palette};
+use crate::ui::glass::{self, Touch};
+use crate::ui::theme::{Fonts, Theme, metrics, palette, surfaces};
 
 /// Corner radius of a menu.
-const RADIUS: i32 = 14;
-const ITEM_H: i32 = 28;
-const SEP_H: i32 = 9;
-const PAD: i32 = 4;
+const RADIUS: i32 = metrics::RADIUS_OVERLAY;
+const ITEM_H: i32 = metrics::MENU_ROW_H;
+const SEP_H: i32 = metrics::MENU_SEPARATOR_H;
+const PAD: i32 = metrics::MENU_PAD;
 const MIN_W: i32 = 168;
 
 /// One entry of a [`ContextMenu`].
@@ -244,8 +244,8 @@ impl ContextMenu {
             GeomRect::new(lerp(seed.x, full.x, t), lerp(seed.y, full.y, t), lerp(seed.w, full.w, t), lerp(seed.h, full.h, t))
         };
         let fade = to_alpha(t.max(ONE / 4));
-        glass::shadow(canvas, shown, RADIUS, Material::Smoked, ((256 * t as i64) >> 16) as u32);
-        glass::frost_faded(canvas, shown, RADIUS, Material::Smoked, fade);
+        glass::shadow(canvas, shown, RADIUS, surfaces::MENU, ((256 * t as i64) >> 16) as u32);
+        glass::frost_faded(canvas, shown, RADIUS, surfaces::MENU, fade);
         {
             let mut c = canvas.clipped(shown);
             for (index, item) in self.items.iter().enumerate() {
@@ -254,8 +254,8 @@ impl ContextMenu {
                     c.hline(rect.x + 10, rect.y - SEP_H / 2, rect.w - 20, Color::WHITE.with_alpha(26));
                 }
                 if self.highlight == Some(index) && item.enabled {
-                    c.fill_rounded_rect(rect, 8, theme.accent.with_alpha(70));
-                    c.stroke_rounded_rect(rect, 8, 1, Color::WHITE.with_alpha(34));
+                    c.fill_rounded_rect(rect, metrics::RADIUS_MD, theme.accent.with_alpha(70));
+                    c.stroke_rounded_rect(rect, metrics::RADIUS_MD, 1, Color::WHITE.with_alpha(34));
                 }
                 let color = if item.enabled { palette::text() } else { palette::text_faint() };
                 c.draw_text_in(Fonts::BODY, rect.inset_xy(12, 0), Align::Left, item.label, color);
@@ -267,7 +267,7 @@ impl ContextMenu {
         // The rim catches light beside the highlighted entry.
         let hot =
             self.highlight.filter(|_| t >= ONE).map(|i| Hotspot { x: full.x, y: self.item_rect(i).center().y, radius: 56, strength: 150 });
-        glass::light(canvas, shown, RADIUS, Material::Smoked, Touch { boost: 0, hot, tilt: (0, 0), dim: 255 - fade });
+        glass::light(canvas, shown, RADIUS, surfaces::MENU, Touch { boost: 0, hot, tilt: (0, 0), dim: 255 - fade });
     }
 }
 

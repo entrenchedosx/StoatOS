@@ -10,10 +10,10 @@
 //! Hit testing uses the icons' *resting* slots, so a target never moves under
 //! the pointer that is aiming at it.
 
-use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::fmt::{self, Write as _};
 
 use stoat_gfx::canvas::Canvas;
 use stoat_gfx::color::Color;
@@ -27,10 +27,10 @@ use stoat_util::datetime::{DateTime, MONTH_NAMES};
 use stoat_util::dockpins::{self, PinRecord};
 
 use crate::apps::AppKind;
-use crate::ui::glass::{self, Material, Touch};
+use crate::ui::glass::{self, Touch};
 use crate::ui::icons;
 use crate::ui::motion::{DOCK_BOUNCE, DOCK_FOLLOW};
-use crate::ui::theme::{Fonts, Theme, palette};
+use crate::ui::theme::{Fonts, Theme, elevation, metrics, palette, surfaces};
 use crate::wm::window::{Window, WindowId};
 
 pub const HEIGHT: i32 = 66;
@@ -43,7 +43,7 @@ const MIN_TASK_W: i32 = 20;
 const TRAY_UPTIME_W: i32 = 100;
 const TRAY_CLOCK_W: i32 = 104;
 /// Corner radius of the dock pill.
-const DOCK_RADIUS: i32 = 22;
+const DOCK_RADIUS: i32 = metrics::RADIUS_PILL;
 /// Biggest icon scale under the pointer, and how far (pixels) the pointer's
 /// influence reaches along the dock.
 const MAGNIFY: i32 = ONE * 6 / 10;
@@ -223,6 +223,16 @@ impl Taskbar {
 
     pub fn set_reduce_motion(&mut self, on: bool) {
         self.reduce_motion = on;
+        if on {
+            // The next painted dock is the resting one: no magnification or
+            // bounce spring may continue after the setting changed.
+            for scale in &mut self.scales {
+                scale.snap(ONE);
+            }
+            for bounce in &mut self.bounces {
+                bounce.snap(0);
+            }
+        }
     }
 
     /// Width reserved for the launcher button and the pins: 56 for the
@@ -451,7 +461,7 @@ impl Taskbar {
         let hot = self.pointer.map(|p| Hotspot { x: p.x, y: dock.y, radius: 110, strength: 150 });
         let boost = if self.pointer_x.is_some() { 36 } else { 0 };
         let light_started = crate::time::tsc_now();
-        glass::light(&mut c, dock, DOCK_RADIUS, Material::Clear, Touch { boost, hot, ..Touch::default() });
+        glass::light(&mut c, dock, DOCK_RADIUS, surfaces::DOCK, Touch { boost, hot, ..Touch::default() });
         crate::latency::note_paint(crate::latency::PAINT_CHROME_DOCK_LIGHT, crate::time::tsc_now().saturating_sub(light_started) / per_us);
     }
 
@@ -504,10 +514,10 @@ impl Taskbar {
     fn dock_material(&self, c: &mut Canvas, dock: Rect, separator: Option<i32>) {
         let per_us = crate::time::tsc_per_us().max(1);
         let shadow_started = crate::time::tsc_now();
-        glass::shadow(c, dock, DOCK_RADIUS, Material::Clear, 256);
+        glass::shadow(c, dock, DOCK_RADIUS, surfaces::DOCK, elevation::OVERLAY);
         let glass_started = crate::time::tsc_now();
         crate::latency::note_paint(crate::latency::PAINT_CHROME_DOCK_SHADOW, glass_started.saturating_sub(shadow_started) / per_us);
-        glass::frost(c, dock, DOCK_RADIUS, Material::Clear);
+        glass::frost(c, dock, DOCK_RADIUS, surfaces::DOCK);
         crate::latency::note_paint(crate::latency::PAINT_CHROME_DOCK_GLASS, crate::time::tsc_now().saturating_sub(glass_started) / per_us);
         // A faint gloss across the upper half, as on a curved surface.
         let gloss = Rect::new(dock.x + 10, dock.y + 3, dock.w - 20, dock.h / 2 - 4);
@@ -616,17 +626,17 @@ impl Taskbar {
         // The glass extends past the screen on three sides, so only its lower
         // edge has a lens and catches light.
         let glass_rect = Rect::new(-24, -24, self.bar.w + 48, PANEL_HEIGHT + 24);
-        glass::shadow(&mut c, glass_rect, 0, Material::Dense, 120);
-        glass::frost(&mut c, glass_rect, 0, Material::Dense);
-        glass::light(&mut c, glass_rect, 0, Material::Dense, Touch::default());
+        glass::shadow(&mut c, glass_rect, 0, surfaces::PANEL, elevation::RAISED);
+        glass::frost(&mut c, glass_rect, 0, surfaces::PANEL);
+        glass::light(&mut c, glass_rect, 0, surfaces::PANEL, Touch::default());
         if state.hover == Some(TaskbarHit::Launcher) {
-            c.fill_rounded_rect(self.launcher_button().inset_xy(1, 3), 8, Color::WHITE.with_alpha(22));
+            c.fill_rounded_rect(self.launcher_button().inset_xy(1, 3), metrics::RADIUS_MD, Color::WHITE.with_alpha(22));
         }
         if state.hover == Some(TaskbarHit::Tray) {
-            c.fill_rounded_rect(self.tray().inset_xy(2, 3), 8, Color::WHITE.with_alpha(22));
+            c.fill_rounded_rect(self.tray().inset_xy(2, 3), metrics::RADIUS_MD, Color::WHITE.with_alpha(22));
         }
         if state.hover == Some(TaskbarHit::Volume) {
-            c.fill_rounded_rect(self.volume_button().inset_xy(2, 3), 8, Color::WHITE.with_alpha(22));
+            c.fill_rounded_rect(self.volume_button().inset_xy(2, 3), metrics::RADIUS_MD, Color::WHITE.with_alpha(22));
         }
         icons::draw_logo(&mut c, Rect::new(12, 6, 18, 18), theme);
         c.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(40, 0, 110, PANEL_HEIGHT), Align::Left, "StoatOS", palette::text());
@@ -639,14 +649,19 @@ impl Taskbar {
             .and_then(|id| state.windows.iter().find(|w| w.id == id && !w.is_minimized()))
             .map_or("Desktop", |w| if w.kind == AppKind::External { w.title.as_str() } else { w.kind.name() });
         c.draw_text_in(Fonts::SMALL, Rect::new(142, 0, 240, PANEL_HEIGHT), Align::Left, context, palette::text_dim());
-        let text = match state.wall_clock {
+        // Format into a stack buffer: the tray changes on every repaint, and
+        // the settled paint path must not allocate for its clock string.
+        let mut text = TextBuf::<96>::new();
+        match state.wall_clock {
             Some(now) => {
-                let (time, date) = format_clock(&now, state.clock_24h);
-                format!("{}   {}", date, time)
+                write_clock(&mut text, &now, state.clock_24h).ok();
             }
-            None => format!("Uptime {}", format_uptime(state.uptime_secs)),
-        };
-        c.draw_text_in(Fonts::SMALL, Rect::new(self.bar.w - 285, 0, 265, PANEL_HEIGHT), Align::Right, &text, palette::text());
+            None => {
+                text.push_str("Uptime ");
+                write_uptime(&mut text, state.uptime_secs).ok();
+            }
+        }
+        c.draw_text_in(Fonts::SMALL, Rect::new(self.bar.w - 285, 0, 265, PANEL_HEIGHT), Align::Right, text.as_str(), palette::text());
         // Output level: three bars that fill with the gain, and the value. Only
         // drawn when the machine has a sound device.
         if state.audio {
@@ -658,9 +673,14 @@ impl Taskbar {
                 let color = if level >= threshold { palette::text() } else { Color::WHITE.with_alpha(46) };
                 c.fill_rounded_rect(bar, 1, color);
             }
-            let label = if state.muted { String::from("mute") } else { format!("{}%", state.volume) };
+            let mut label = TextBuf::<8>::new();
+            if state.muted {
+                label.push_str("mute");
+            } else {
+                write!(label, "{}%", state.volume).ok();
+            }
             let color = if state.muted { palette::text_dim() } else { palette::text() };
-            c.draw_text_in(Fonts::SMALL, Rect::new(button.x + 20, 0, button.w - 20, PANEL_HEIGHT), Align::Left, &label, color);
+            c.draw_text_in(Fonts::SMALL, Rect::new(button.x + 20, 0, button.w - 20, PANEL_HEIGHT), Align::Left, label.as_str(), color);
         }
     }
 }
@@ -669,17 +689,51 @@ fn size_radius(size: i32) -> i32 {
     size / 4
 }
 
-/// `H:MM:SS` (or `D d HH:MM` once past a day).
-pub fn format_uptime(secs: u64) -> String {
-    let (d, h, m, s) = (secs / 86_400, secs / 3_600 % 24, secs / 60 % 60, secs % 60);
-    if d > 0 { format!("{d}d {h:02}:{m:02}") } else { format!("{h}:{m:02}:{s:02}") }
+/// A fixed-size text buffer for paint-time labels. It never allocates; the
+/// capacity is a compile-time bound, and an overlong write truncates.
+struct TextBuf<const N: usize> {
+    bytes: [u8; N],
+    len: usize,
 }
 
-/// Returns `(time, date line)` for the clock. The date line states the zone.
-pub fn format_clock(now: &DateTime, clock_24h: bool) -> (String, String) {
-    let date = format!("{} {} · UTC", MONTH_NAMES[usize::from(now.month - 1)], now.day);
-    let time = if clock_24h {
-        format!("{:02}:{:02}", now.hour, now.minute)
+impl<const N: usize> TextBuf<N> {
+    const fn new() -> Self {
+        Self { bytes: [0; N], len: 0 }
+    }
+
+    fn push_str(&mut self, text: &str) {
+        let room = N.saturating_sub(self.len);
+        let take = text.len().min(room);
+        self.bytes[self.len..self.len + take].copy_from_slice(&text.as_bytes()[..take]);
+        self.len += take;
+    }
+
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
+    }
+}
+
+impl<const N: usize> fmt::Write for TextBuf<N> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.push_str(text);
+        Ok(())
+    }
+}
+
+/// `H:MM:SS` (or `D d HH:MM` once past a day).
+fn write_uptime(out: &mut impl fmt::Write, secs: u64) -> fmt::Result {
+    let (d, h, m, s) = (secs / 86_400, secs / 3_600 % 24, secs / 60 % 60, secs % 60);
+    if d > 0 { write!(out, "{d}d {h:02}:{m:02}") } else { write!(out, "{h}:{m:02}:{s:02}") }
+}
+
+fn write_clock(out: &mut impl fmt::Write, now: &DateTime, clock_24h: bool) -> fmt::Result {
+    write!(out, "{} {} · UTC   ", MONTH_NAMES[usize::from(now.month - 1)], now.day)?;
+    write_clock_time(out, now, clock_24h)
+}
+
+fn write_clock_time(out: &mut impl fmt::Write, now: &DateTime, clock_24h: bool) -> fmt::Result {
+    if clock_24h {
+        write!(out, "{:02}:{:02}", now.hour, now.minute)
     } else {
         let (h12, suffix) = match now.hour {
             0 => (12, "AM"),
@@ -687,7 +741,6 @@ pub fn format_clock(now: &DateTime, clock_24h: bool) -> (String, String) {
             12 => (12, "PM"),
             h => (h - 12, "PM"),
         };
-        format!("{h12}:{:02} {suffix}", now.minute)
-    };
-    (time, date)
+        write!(out, "{h12}:{:02} {suffix}", now.minute)
+    }
 }

@@ -10,35 +10,23 @@
 //! opening, a minimise reversed half way, a drag started during an open) bend
 //! instead of jumping.
 //!
-//! Timing tokens are springs, not durations. `SpringCfg::new(response, damping)`
-//! settles in roughly 0.7 (critically damped) to 0.8 (slightly bouncy) times
-//! the response: open 320 ms settles in about 250 ms, close 230 ms in about
-//! 170 ms, focus 180 ms in about 130 ms, minimise 420 ms in about 330 ms.
+//! Timing tokens are springs, not durations, and they live with the rest of the
+//! design system in [`crate::ui::motion::window`]. `SpringCfg::new(response,
+//! damping)` settles in roughly 0.7 (critically damped) to 0.8 (slightly
+//! bouncy) times the response: open 320 ms settles in about 250 ms, close 230 ms
+//! in about 170 ms, focus 180 ms in about 130 ms, minimise 420 ms in about
+//! 330 ms.
 //!
 //! With **reduce motion** on, nothing animates: every spring snaps to its
-//! target, and the window appears, disappears and moves in one step.
+//! target, and the window appears, disappears and moves in one step. The
+//! window manager calls [`WindowAnim::settle`] when the setting changes, so a
+//! live transition also stops immediately.
 
 use stoat_gfx::geom::Rect;
-use stoat_gfx::spring::{ONE, Spring, SpringCfg, fx, lerp};
+use stoat_gfx::spring::{ONE, Spring, fx, lerp};
 
-/// Spring constants for each kind of motion.
-pub mod cfg {
-    use super::SpringCfg;
-    /// Scale and rise of a window that is opening (slightly bouncy).
-    pub const OPEN: SpringCfg = SpringCfg::new(320, 205);
-    /// Visibility while opening.
-    pub const APPEAR: SpringCfg = SpringCfg::new(200, 256);
-    /// Everything about a window that is closing.
-    pub const CLOSE: SpringCfg = SpringCfg::new(230, 256);
-    /// Active/inactive emphasis.
-    pub const FOCUS: SpringCfg = SpringCfg::new(180, 256);
-    /// Lift of a dragged window: a little give on pick-up and on landing.
-    pub const LIFT: SpringCfg = SpringCfg::new(240, 170);
-    /// Collapsing into the dock and coming back.
-    pub const MINIMIZE: SpringCfg = SpringCfg::new(420, 235);
-    /// Maximise, snap and restore.
-    pub const GEOMETRY: SpringCfg = SpringCfg::new(340, 235);
-}
+/// Spring constants, owned by the shared motion vocabulary.
+pub use crate::ui::motion::window as cfg;
 
 /// Scale a window starts opening from.
 const OPEN_SCALE: i32 = ONE * 92 / 100;
@@ -101,11 +89,30 @@ impl WindowAnim {
     /// Starts the opening motion (or finishes it at once with reduced motion).
     pub fn open(&mut self, reduced: bool) {
         if reduced {
+            self.scale.snap(ONE);
+            self.rise.snap(0);
+            self.fade.snap(ONE);
+            self.geo.snap(ONE);
+            self.morph.snap(ONE);
             return;
         }
         self.scale = Spring::from_to(OPEN_SCALE, ONE);
         self.rise = Spring::from_to(fx(OPEN_RISE), 0);
         self.fade = Spring::from_to(0, ONE);
+    }
+
+    /// Finishes every transition at its current target. Called when Reduce
+    /// animations is switched on, so live windows and closing ghosts settle in
+    /// the same frame instead of continuing to animate.
+    pub fn settle(&mut self) {
+        self.scale.snap(self.scale.target);
+        self.rise.snap(self.rise.target);
+        self.fade.snap(self.fade.target);
+        self.focus.snap(self.focus.target);
+        self.lift.snap(self.lift.target);
+        self.morph.snap(self.morph.target);
+        self.geo.snap(self.geo.target);
+        self.velocity = (0, 0);
     }
 
     /// Starts the closing motion from wherever the window is now.
@@ -291,6 +298,37 @@ mod tests {
         assert_eq!(a.morph.value, 0);
         a.close(true);
         assert!(a.closed());
+    }
+
+    #[test]
+    fn settling_snaps_a_live_window_transition() {
+        let mut a = WindowAnim::at_rest(FRAME);
+        a.open(false);
+        a.step(0);
+        for t in 1..=5 {
+            a.step(t * 16);
+        }
+        assert!(!a.is_identity());
+        a.settle();
+        assert!(a.is_identity(), "open settled: {a:?}");
+        a.close(false);
+        a.step(100);
+        assert!(!a.closed());
+        a.settle();
+        assert!(a.closed(), "close settled: {a:?}");
+        // A fresh window exercises the minimise pair independently of the
+        // close transforms that intentionally leave scale and rise off rest.
+        let mut b = WindowAnim::at_rest(FRAME);
+        b.step(0);
+        b.set_minimized(true, Rect::new(300, 700, 44, 44), false);
+        b.step(80);
+        b.settle();
+        assert_eq!(b.morph.value, 0);
+        b.set_minimized(false, Rect::new(0, 0, 0, 0), false);
+        b.step(120);
+        b.settle();
+        assert_eq!(b.morph.value, ONE);
+        assert_eq!(b.visual(FRAME), FRAME);
     }
 
     #[test]

@@ -6,6 +6,14 @@ use crate::{
 use alloc::{boxed::Box, format, string::String};
 use stoat_ui::{UiEvent, Window};
 
+/// Paint frames before the allocation audit starts. The first frames build
+/// retained surfaces and caches; after that a paint must not allocate.
+const PAINT_AUDIT_WARMUP: u32 = 3;
+/// Frames at which each application reports its post-warm-up paint
+/// allocations. Two checkpoints distinguish cache warm-up (cumulative count
+/// stops growing) from churn on every paint (it keeps growing).
+const PAINT_AUDIT_AT: [u32; 2] = [16, 64];
+
 /// The desktop's current settings, or defaults if the kernel cannot supply them.
 fn fetch_settings() -> Settings {
     let mut buffer = [0u8; 1024];
@@ -109,6 +117,8 @@ fn run_boxed(kind: AppKind, app: Box<dyn App>, _argument: Option<String>) -> ! {
     crate::log::info!("app", "{} running in Ring 3 PID {} handle {}", kind.name(), stoat_rt::pid(), window.handle());
     let mut focused = true;
     let mut redraw = true;
+    let mut paints = 0u32;
+    let mut paint_allocations = 0u64;
     let mut last_title = String::new();
     let mut next_tick = stoat_rt::time_ms() as u64 + app.tick_interval_ms().unwrap_or(1000);
     loop {
@@ -201,7 +211,16 @@ fn run_boxed(kind: AppKind, app: Box<dyn App>, _argument: Option<String>) -> ! {
         if redraw {
             let theme = settings.theme();
             let paint_ctx = PaintCtx { theme: &theme, settings: &settings, focused, now_ms: stoat_rt::time_ms() as u64 };
+            let before = stoat_rt::allocation_count();
             app.paint(&mut window.canvas(), &paint_ctx);
+            let used = stoat_rt::allocation_count().saturating_sub(before);
+            paints += 1;
+            if paints > PAINT_AUDIT_WARMUP {
+                paint_allocations = paint_allocations.saturating_add(used);
+            }
+            if PAINT_AUDIT_AT.contains(&paints) {
+                crate::log::info!("app", "{} paint budget frames={} allocations={}", kind.name(), paints, paint_allocations);
+            }
             if let Err(error) = window.present() {
                 crate::log::info!("app", "surface presentation failed: {}", error.0);
                 stoat_rt::exit(4);

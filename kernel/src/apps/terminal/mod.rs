@@ -24,14 +24,14 @@ use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
 use crate::clipboard;
 use crate::ui::cursor::CursorKind;
 use crate::ui::menu::{ContextMenu, MenuEvent, MenuItem};
-use crate::ui::theme::{Fonts, palette};
+use crate::ui::theme::{Fonts, metrics, palette};
 use commands::{Flow, Out, Shell};
 use list::ListOp;
 
 /// Scrollback limit in logical lines.
 const MAX_LINES: usize = 600;
-const PADDING: i32 = 12;
-const SCROLLBAR_W: i32 = 8;
+const PADDING: i32 = metrics::SPACE_3;
+const SCROLLBAR_W: i32 = metrics::SPACE_2;
 const HOME: &str = "/home/stoat";
 
 /// A run of text in one colour.
@@ -114,7 +114,9 @@ const MAX_CAPTURE: usize = 16 * MAX_OUTPUT;
 const PUMP_BYTES: usize = 16 * 1024;
 const BLINK_MS: u64 = 530;
 /// Highlight for Find matches other than the selected one.
-const MATCH_COLOR: Color = Color::hex(0xE3B341);
+fn match_color() -> Color {
+    palette::warning()
+}
 
 fn default_vars() -> Vec<(String, String)> {
     [("HOME", HOME), ("USER", "stoat"), ("PATH", "/bin:/home/stoat/bin"), ("TERM", "stoat"), ("SHELL", "/bin/stoat-terminal")]
@@ -1270,7 +1272,7 @@ impl App for Terminal {
                 let (from, to) = (from.max(info.start), to.min(row_end));
                 if from < to {
                     let rect = Rect::new(PADDING + (from - info.start) as i32 * cell, y, (to - from) as i32 * cell, line_h);
-                    view.fill_rect(rect, MATCH_COLOR.with_alpha(110));
+                    view.fill_rect(rect, match_color().with_alpha(110));
                 }
                 let _ = line;
             }
@@ -1320,8 +1322,8 @@ impl App for Terminal {
         // Find bar.
         if let Some(find) = &self.find {
             let bar = Rect::new(PADDING, 4, self.size.w - 2 * PADDING - SCROLLBAR_W, line_h + 8);
-            canvas.fill_rounded_rect(bar, 6, Color::rgb(34, 44, 58));
-            canvas.stroke_rounded_rect(bar, 6, 1, ctx.theme.accent);
+            canvas.fill_rounded_rect(bar, metrics::CONTROL_RADIUS, Color::rgb(34, 44, 58));
+            canvas.stroke_rounded_rect(bar, metrics::CONTROL_RADIUS, 1, ctx.theme.accent);
             let status = if find.query.is_empty() {
                 String::from("type to search")
             } else if find.hits.is_empty() {

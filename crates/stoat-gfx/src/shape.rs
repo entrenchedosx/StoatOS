@@ -353,8 +353,14 @@ impl Canvas<'_> {
         if n < 3 {
             return;
         }
-        // Edges as (x0, y0, x1, y1) with y0 < y1; horizontal edges never cross a sample line.
-        let mut edges: Vec<(i32, i32, i32, i32)> = Vec::with_capacity(n);
+        // Edges as (x0, y0, x1, y1) with y0 < y1; horizontal edges never cross
+        // a sample line. Icons, caps and the desktop are redrawn every frame,
+        // so the ordinary path uses stack storage; only an unusually large
+        // caller polygon falls back to the heap.
+        const MAX_EDGES: usize = 32;
+        let mut stack_edges = [(0i32, 0i32, 0i32, 0i32); MAX_EDGES];
+        let mut heap_edges: Vec<(i32, i32, i32, i32)> = Vec::new();
+        let mut edge_count = 0usize;
         let (mut min_x, mut max_x, mut min_y, mut max_y) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
         for i in 0..n {
             let (a, b) = (points[i], points[(i + 1) % n]);
@@ -365,8 +371,25 @@ impl Canvas<'_> {
             if a.1 == b.1 {
                 continue;
             }
-            edges.push(if a.1 < b.1 { (a.0, a.1, b.0, b.1) } else { (b.0, b.1, a.0, a.1) });
+            let edge = if a.1 < b.1 { (a.0, a.1, b.0, b.1) } else { (b.0, b.1, a.0, a.1) };
+            if edge_count < MAX_EDGES {
+                stack_edges[edge_count] = edge;
+            } else {
+                heap_edges.push(edge);
+            }
+            edge_count += 1;
         }
+        let edges: &[(i32, i32, i32, i32)] = if edge_count <= MAX_EDGES {
+            &stack_edges[..edge_count]
+        } else {
+            // The stack holds the first MAX_EDGES; move them once, then append
+            // the remainder. This allocation is outside every hot path.
+            heap_edges.reserve(edge_count - MAX_EDGES);
+            for edge in stack_edges {
+                heap_edges.push(edge);
+            }
+            &heap_edges
+        };
         let bounds = Rect::from_ltrb(
             min_x.div_euclid(POLY_ONE),
             min_y.div_euclid(POLY_ONE),
@@ -378,52 +401,69 @@ impl Canvas<'_> {
             return;
         }
 
-        let mut acc = vec![0u32; vis.w as usize];
-        let mut crossings: Vec<i32> = Vec::with_capacity(8);
+        // A full-width accumulator would allocate once per polygon. Process the
+        // visible row in fixed chunks instead; the coverage for a chunk is the
+        // same as it would be in a whole-row buffer.
+        const CHUNK: usize = 256;
+        let mut acc = [0u32; CHUNK];
+        let mut crossings = [0i32; MAX_EDGES];
+        let mut heap_crossings: Vec<i32> = Vec::new();
+        let crossings: &mut [i32] = if edges.len() <= MAX_EDGES {
+            &mut crossings[..edges.len()]
+        } else {
+            heap_crossings.resize(edges.len(), 0);
+            &mut heap_crossings
+        };
         for y in vis.y..vis.bottom() {
-            acc.iter_mut().for_each(|a| *a = 0);
-            let mut any = false;
-            for s in 0..SUBSAMPLES {
-                let sample_y = y * POLY_ONE + (2 * s + 1) * POLY_ONE / (2 * SUBSAMPLES);
-                crossings.clear();
-                for &(x0, y0, x1, y1) in &edges {
-                    if sample_y >= y0 && sample_y < y1 {
-                        let x = x0 as i64 + (sample_y - y0) as i64 * (x1 - x0) as i64 / (y1 - y0) as i64;
-                        crossings.push(x as i32);
-                    }
-                }
-                crossings.sort_unstable();
-                for pair in crossings.as_chunks::<2>().0 {
-                    // Clip the span to the visible columns, in 1/256 px.
-                    let xa = pair[0].max(vis.x * POLY_ONE);
-                    let xb = pair[1].min(vis.right() * POLY_ONE);
-                    if xb <= xa {
-                        continue;
-                    }
-                    any = true;
-                    let first = xa.div_euclid(POLY_ONE);
-                    let last = (xb - 1).div_euclid(POLY_ONE);
-                    let idx = |px: i32| (px - vis.x) as usize;
-                    if first == last {
-                        acc[idx(first)] += (xb - xa) as u32;
-                    } else {
-                        acc[idx(first)] += ((first + 1) * POLY_ONE - xa) as u32;
-                        for p in first + 1..last {
-                            acc[idx(p)] += POLY_ONE as u32;
+            let mut start = vis.x;
+            while start < vis.right() {
+                let end = (start + CHUNK as i32).min(vis.right());
+                let width = (end - start) as usize;
+                acc[..width].fill(0);
+                let mut any = false;
+                for s in 0..SUBSAMPLES {
+                    let sample_y = y * POLY_ONE + (2 * s + 1) * POLY_ONE / (2 * SUBSAMPLES);
+                    let mut count = 0usize;
+                    for &(x0, y0, x1, y1) in edges {
+                        if sample_y >= y0 && sample_y < y1 {
+                            let x = x0 as i64 + (sample_y - y0) as i64 * (x1 - x0) as i64 / (y1 - y0) as i64;
+                            crossings[count] = x as i32;
+                            count += 1;
                         }
-                        acc[idx(last)] += (xb - last * POLY_ONE) as u32;
+                    }
+                    crossings[..count].sort_unstable();
+                    for pair in crossings[..count].as_chunks::<2>().0 {
+                        // Clip the span to this chunk, in 1/256 px.
+                        let xa = pair[0].max(start * POLY_ONE);
+                        let xb = pair[1].min(end * POLY_ONE);
+                        if xb <= xa {
+                            continue;
+                        }
+                        any = true;
+                        let first = xa.div_euclid(POLY_ONE);
+                        let last = (xb - 1).div_euclid(POLY_ONE);
+                        let idx = |px: i32| (px - start) as usize;
+                        if first == last {
+                            acc[idx(first)] += (xb - xa) as u32;
+                        } else {
+                            acc[idx(first)] += ((first + 1) * POLY_ONE - xa) as u32;
+                            for p in first + 1..last {
+                                acc[idx(p)] += POLY_ONE as u32;
+                            }
+                            acc[idx(last)] += (xb - last * POLY_ONE) as u32;
+                        }
                     }
                 }
-            }
-            if !any {
-                continue;
-            }
-            for (i, &a) in acc.iter().enumerate() {
-                if a != 0 {
-                    // a is out of 256 * SUBSAMPLES.
-                    let cov = (a * 255 / (POLY_ONE as u32 * SUBSAMPLES as u32)).min(255);
-                    self.put_coverage(vis.x + i as i32, y, color, cov);
+                if any {
+                    for (i, &a) in acc[..width].iter().enumerate() {
+                        if a != 0 {
+                            // a is out of 256 * SUBSAMPLES.
+                            let cov = (a * 255 / (POLY_ONE as u32 * SUBSAMPLES as u32)).min(255);
+                            self.put_coverage(start + i as i32, y, color, cov);
+                        }
+                    }
                 }
+                start = end;
             }
         }
     }

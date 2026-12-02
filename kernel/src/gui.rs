@@ -297,6 +297,7 @@ pub fn syscall(pid: u64, space: &mut AddressSpace, number: u64, a: u64, b: u64, 
             w.revision = w.revision.wrapping_add(1);
             w.damage = w.damage.union(&Rect::new(x as i32, y as i32, width as i32, height as i32));
             server.presents = server.presents.saturating_add(1);
+            crate::wm::note_presentation();
             server.copied_pixels = server.copied_pixels.saturating_add(width as u64 * height as u64);
             // One pass: the user's rows are read and the surface is written.
             server.copy_bytes = server.copy_bytes.saturating_add(byte_len);

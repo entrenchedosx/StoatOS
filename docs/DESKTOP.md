@@ -92,16 +92,88 @@ selected accent, and Coast remains the embedded photographic asset. The
 Settings previews are rendered once per card size/accent and cached; changing
 the accent updates the shell wallpaper without a restart.
 
-Shell motion lives in `kernel/src/ui/motion.rs` (`OVERLAY_OPEN`, `DOCK_FOLLOW`,
-`DOCK_BOUNCE`, `TOOLTIP_DELAY_MS`, `OVERLAY_SHADOW`); window open, close, focus,
-minimise and geometry motion stay in `wm/motion.rs` because they are window
-state. Menus, tooltips and the launcher share one opening spring instead of
-private constants, and all of them honour Reduce animations. The dock's slots
-are built into a fixed `1 + MAX_PINS + 16` array on every step and paint, so
-pointer motion and damage repaints do not allocate. A small accent mark in the
-panel, a real launcher search field with a keyboard hint and empty state, and
-the wallpaper descriptor in Settings make the current context and the effect of
-a choice visible without adding decorative controls that do nothing.
+## Design tokens and motion
+
+`kernel/src/ui/theme.rs` is the single token surface for the shell, the
+launcher and every bundled application. `crates/stoat-ui/src/ui/mod.rs` includes
+the same source for Ring 3 apps, so changing a colour, radius or timing here
+changes both dialects at once:
+
+| Module | Owns |
+| --- | --- |
+| `theme::palette` | Semantic light/dark roles (`surface`, `surface_sunken`, `text`, `border`, `danger`, `selection`, …) and terminal colours. Never hard-code a surface colour in an app. |
+| `theme::Theme` | The user's accent and the derived `accent_hi`, `accent_lo` and `on_accent` colours. |
+| `theme::Fonts` | Type roles: `TITLE`, `SECTION`, `LABEL`, `STRONG`, `BODY`, `SMALL`, `CAPTION`, `CODE`. Sizes belong here, not in call sites. |
+| `theme::metrics` | The 4-pixel spacing scale (`SPACE_1`…`SPACE_6`), radii (`RADIUS_XS`…`RADIUS_PILL`), shared control/row/menu geometry, page and dialog padding. |
+| `theme::surfaces` | The glass material for a role: `WINDOW`, `PANEL`, `DOCK`, `LAUNCHER`, `MENU`, `DIALOG`, `TOOLTIP`, `NOTIFICATION`. |
+| `theme::elevation` | Shadow strength levels and the overlay shadow reach that damage must cover. |
+
+Shell components and the bundled Files, Notes, Settings, Help, Terminal,
+StoatSheet, Processes and launcher surfaces consume those roles; their private
+colour, radius, padding and font-size constants have been deleted. A new app
+should start from `surfaces`, `metrics` and `Fonts` rather than inventing a
+palette. This is intentionally a token module, not a UI framework.
+
+`kernel/src/ui/motion.rs` is the one motion vocabulary:
+
+| Token | Use |
+| --- | --- |
+| `OVERLAY_OPEN` | Menus, launcher and tooltips entering or leaving. |
+| `DOCK_FOLLOW` / `DOCK_BOUNCE` | Dock magnification and launch acknowledgement. |
+| `TOOLTIP_DELAY_MS` | Hover delay before a tooltip is revealed. |
+| `TOAST_SLIDE_MS` | Notification card slide. |
+| `window::{OPEN, APPEAR, CLOSE, FOCUS, LIFT, MINIMIZE, GEOMETRY}` | Window chrome; consumed by `wm/motion.rs`, which keeps the dedicated `WindowAnim` model and re-exports these as `wm::motion::cfg`. |
+
+`enter(reduced)` starts an entering spring and `retarget(spring, target,
+reduced)` changes one mid-flight. They are the only supported ways to start or
+redirect a token-driven transition, because they are where reduced motion is
+honoured.
+
+### Reduced-motion contract
+
+Reduce animations is stored by the existing Settings model and applied through
+`Desktop::apply_settings`. Turning it on snaps the live menu, tooltip and
+launcher springs, asks the taskbar to snap dock magnification and bounce, and
+calls `WindowManager::set_reduce_motion(true)`, which settles every opening,
+closing, focusing, lifted, minimised and geometry-animating window and closing
+ghost. Turning it off restores normal springs. New motion code must use
+`motion::enter`/`motion::retarget` (or the window manager's `WindowAnim`) and
+must not advance a frame after the setting changes merely to reach rest.
+
+### Responsiveness budgets
+
+The compositor wraps a repaint in the lock-free kernel heap counter. Once every
+window and spring is at rest it reports `desktop: paint budget settled` at the
+12th, 20th, 40th, 60th and 80th shell-only repaint, split into `backdrop`,
+`windows`, `taskbar` and `overlays`; the gate compares the 20th and 40th and
+requires **backdrop + chrome** to add no allocations between them on the final
+tree. Window glass bodies are built once when a window opens and are reported
+under `windows`; they are one-time construction, not per-frame churn. An
+earlier `paint warm-up` line is diagnostic. The shared userspace allocator has
+the same counter, and the app runner reports `<App> paint budget frames=16` and
+`frames=64` after three warm-up paints. The headless `cargo xtask ux` gate
+requires backdrop + chrome to stay level, at least three measured applications to
+stay inside **96 allocations per redraw** (the filesystem and text editors may
+allocate while laying out new content; the gate bounds that cost and catches
+regressions), a bounded launcher open-close-open count and the reduced-motion
+settled state.
+
+Two shared paint paths were changed to make the zero possible: `draw_text_in`
+borrows a label that already fits instead of calling `ellipsize` for an owned
+`String` on every control, and the polygon rasteriser keeps its edge, crossing
+and row-coverage buffers on the stack (a caller polygon larger than the stack
+bound falls back to the heap) instead of allocating per icon. The tray clock
+formats into a fixed stack buffer rather than `format!`ing every repaint. Host
+tests in `ui::motion` bound every token to a frame budget at 60 Hz, including
+an open-close-open cycle, and the window-motion tests check that settling snaps
+a live transition.
+
+The dock's slots are built into a fixed `1 + MAX_PINS + 16` array on every step
+and paint, so pointer motion and damage repaints do not allocate. A small accent
+mark in the panel, a real launcher search field with a keyboard hint and empty
+state, and the wallpaper descriptor in Settings make the current context and
+the effect of a choice visible without adding decorative controls that do
+nothing.
 
 ## Capability status
 

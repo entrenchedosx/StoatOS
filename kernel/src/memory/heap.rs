@@ -136,6 +136,12 @@ pub fn init() {
     crate::log::info!("heap", "kernel heap online: {} MiB at {:#x}", initial / (1024 * 1024), layout::HEAP_BASE);
 }
 
+/// Successful allocations since boot, read without taking the heap lock so a
+/// paint-budget audit can bracket a hot path cheaply.
+pub fn allocations() -> u64 {
+    ALLOCATOR.allocations.load(Ordering::Relaxed)
+}
+
 /// Current heap statistics.
 pub fn stats() -> HeapStats {
     let heap = ALLOCATOR.heap.lock();

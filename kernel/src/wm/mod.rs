@@ -94,6 +94,15 @@ enum Grab {
     },
 }
 
+/// Monotonic count of client surface presentations, updated by every present
+/// path without taking the window-manager lock. The shell uses it to label a
+/// repaint as its own steady-state path.
+static PRESENTATIONS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+pub fn note_presentation() {
+    PRESENTATIONS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+}
+
 pub struct WindowManager {
     /// Bottom-to-top stacking order; the last window is on top.
     windows: Vec<Window>,
@@ -200,10 +209,15 @@ impl WindowManager {
     /// cache check only compares settled frames: the animated path scales and
     /// clips a whole surface, which is not the retained-body path this test
     /// exists to prove, and comparing it would conflate two different
-    /// rasterisers.
-    #[cfg(feature = "glass-cache-check")]
+    /// rasterisers. Also used by the shell paint budget to label a repaint as
+    /// settled.
     pub fn is_animating(&self) -> bool {
         self.grab.is_some() || self.windows.iter().any(Window::is_settling) || !self.ghosts.is_empty()
+    }
+
+    /// Number of client surface presentations since boot.
+    pub fn presentations(&self) -> u64 {
+        PRESENTATIONS.load(core::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn cursor(&self) -> CursorKind {
@@ -1679,9 +1693,19 @@ impl WindowManager {
         self.dock_targets.extend_from_slice(targets);
     }
 
-    /// Reduced motion changed (Settings).
+    /// Reduced motion changed (Settings). Turning it on settles every live
+    /// window and closing ghost immediately, including transitions already in
+    /// flight, so the next frame is at rest.
     pub fn set_reduce_motion(&mut self, on: bool) {
         self.reduce_motion = on;
+        if on {
+            for window in &mut self.windows {
+                window.anim.settle();
+            }
+            for ghost in &mut self.ghosts {
+                ghost.anim.settle();
+            }
+        }
     }
 
     /// Composites all windows into `canvas`, limited to `clip`.

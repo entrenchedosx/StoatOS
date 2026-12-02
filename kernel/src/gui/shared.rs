@@ -251,6 +251,7 @@ pub(super) fn present(pid: u64, space: &AddressSpace, handle: u64, spec: u64, le
     window.revision = window.revision.wrapping_add(1);
     window.damage = window.damage.union(&rect);
     server.presents = server.presents.saturating_add(1);
+    crate::wm::note_presentation();
     server.shared_presents = server.shared_presents.saturating_add(1);
     server.sync_bytes = server.sync_bytes.saturating_add(copied);
     Ok(i64::from(back))

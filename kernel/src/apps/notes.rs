@@ -20,7 +20,7 @@ use crate::dialog::{Dialog, DialogEvent};
 use crate::picker::{PickerEntry, PickerEvent, PickerFs, PickerModal, PickerMode};
 use crate::ui::cursor::CursorKind;
 use crate::ui::menu::{ContextMenu, MenuEvent, MenuItem};
-use crate::ui::theme::{Fonts, palette};
+use crate::ui::theme::{Fonts, metrics, palette};
 use crate::ui::widgets::{self, ButtonKind, Interaction};
 
 const TOOLBAR_H: i32 = 46;
@@ -1761,7 +1761,11 @@ impl Notes {
             theme,
         );
         if self.path_selected && self.focus == Focus::Path {
-            canvas.fill_rounded_rect(layout.path.inset_xy(8, 5), 3, theme.accent.with_alpha(65));
+            canvas.fill_rounded_rect(
+                layout.path.inset_xy(metrics::SPACE_2, metrics::SPACE_1),
+                metrics::RADIUS_XS,
+                theme.accent.with_alpha(65),
+            );
         }
 
         // Editor.

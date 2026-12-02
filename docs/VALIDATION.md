@@ -21,6 +21,40 @@ Entries dated before the StoatOS migration describe runs from the project's
 prior identity. Some command and component names now follow the current source.
 See [IDENTITY_MIGRATION.md](IDENTITY_MIGRATION.md) for the new guest runs.
 
+## Design system, motion and paint budgets (2 December 2026)
+
+QEMU 11.1/OVMF, TCG, Windows 11. This pass promotes the shell-only visual
+vocabulary to the OS design system: `kernel/src/ui/theme.rs` owns semantic
+colours, the accent theme, type roles, the spacing/radius scale, elevation and
+glass surfaces; `kernel/src/ui/motion.rs` owns the overlay, tooltip, dock and
+window timings. The launcher, Files, Notes, Settings, Help, Terminal, Processes
+and StoatSheet consume those roles, and their private colour, padding, radius
+and font-size constants were deleted. Reduced motion is driven by the existing
+Settings switch and settles overlays, tooltips, dock magnification/bounce and
+window chrome immediately. No new dependency, framework crate or allocator
+was introduced.
+
+| Run | Result |
+| --- | --- |
+| `cargo xtask build` | PASS |
+| `cargo xtask test` | All host suites passed, **0 failed**; xtask 46, dispatch guard 7 (`build/design-test2.log`) |
+| `cargo xtask ux --tcg --mem 512` | **380 checks, 0 failed** over two boots; launcher open-close-open bounded at 2 opens/2 closes; reduced motion settles live overlays, dock and window chrome (`build/design-ux9.log`, `build/validation/debug-tcg-512m-ux-disk128m-run13/`) |
+| shell paint budget | 20th and 40th settled shell-only repaints both **0** allocations for backdrop + chrome (window glass bodies are one-time construction, reported separately); app `paint budget` audit measures **9** app instances over 48 redraws, worst **Terminal 82 allocations/redraw** against the **96** ceiling |
+| `cargo xtask apps --tcg --mem 512` | **68 checks, 0 failed** (`build/design-apps-final2.log`) |
+| `cargo xtask visual --tcg --resolution 1280x800` | **5 checks, 0 failed** (`build/design-visual-final2.log`) |
+| `cargo xtask image` | product initramfs **2836 KiB** of the **2856 KiB** budget (20 KiB headroom); boot payload **5919 KiB** (`build/design-image-final.log`) |
+| `python scripts/check_branding.py` | **0 findings** across 6,877 files (`build/design-branding-final.log`) |
+| `rustfmt --check` on all changed Rust files | **PASS** (`build/design-rustfmt-final.log`) |
+
+Captures inspected: the boot desktop with Terminal, Files, Notes, Settings and
+the reduced-motion settled launcher. They show the shared accent, glass,
+radii, type hierarchy and dock language across the shell and bundled apps, and
+the settled launcher state with Reduce animations enabled. The host motion
+tests bound every token at 60 Hz, including an open-close-open cycle; the
+window tests cover settling a live transition. No acceleration or physical
+hardware was exercised. The image has 20 KiB of headroom, so future work must
+keep the token/motion modules lean.
+
 ## Shell identity, motion and responsiveness pass (2 December 2026)
 
 QEMU 11.1/OVMF, TCG, Windows 11. This pass rebuilds the procedural wallpaper
