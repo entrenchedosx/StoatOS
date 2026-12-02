@@ -8,6 +8,7 @@
 use std::io::{Cursor, Write};
 use std::path::Path;
 
+use stoat_vfs::FileSystem;
 use stoat_vfs::tar;
 
 use crate::util::{Result, err};
@@ -144,25 +145,108 @@ pub fn ensure_data_image(path: &Path) -> Result<()> {
 }
 
 pub fn ensure_data_image_mib(path: &Path, size_mib: u32) -> Result<()> {
+    if path.exists() {
+        let len = std::fs::metadata(path)?.len();
+        if len < 4 * 1024 * 1024 || !len.is_multiple_of(512) {
+            return err(format!("data disk {} must be >=4 MiB and sector aligned", path.display()));
+        }
+        return Ok(());
+    }
+    create_data_volume(path, size_mib, &[])
+}
+
+/// Creates a brand-new writable volume and writes the optional application
+/// packages onto it. `extra` adds more files under `/.stoatos`, which is how a
+/// gate hands the guest an update it can install later.
+///
+/// The path must not exist: an existing volume is never reformatted, truncated
+/// or seeded over.
+pub fn create_data_volume(path: &Path, size_mib: u32, extra: &[(String, Vec<u8>)]) -> Result<()> {
     if !(4..=1024).contains(&size_mib) {
         return err("new data disk size must be between 4 and 1024 MiB");
     }
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
-    match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
-        Ok(file) => {
-            file.set_len(u64::from(size_mib) * 1024 * 1024)?;
-            file.sync_all()?;
-            println!("created {size_mib} MiB writable disk {}", path.display());
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| format!("cannot create the data disk {}: {error}", path.display()))?;
+    file.set_len(u64::from(size_mib) * 1024 * 1024)?;
+    file.sync_all()?;
+    drop(file);
+    println!("created {size_mib} MiB writable disk {}", path.display());
+    provision_new_volume(path, extra)
+}
+
+/// Writes the optional desktop application packages, and the `/home` seed the
+/// kernel would copy into a blank volume, onto a volume this call just created.
+///
+/// This is the provisioning step the boot image relies on: the composition
+/// leaves Help, Calculator and About out of `/bin`, so a fresh installation has
+/// to receive their signed packages from its own disk and install them through
+/// StoatPKG. An existing volume is never touched.
+fn provision_new_volume(path: &Path, extra: &[(String, Vec<u8>)]) -> Result<()> {
+    // Unit tests create throwaway disks; building the userspace inside a test
+    // binary would recursively invoke cargo.
+    if cfg!(test) {
+        return Ok(());
+    }
+    let packages = crate::desktoppkgs::packages(crate::desktoppkgs::profile_release(), crate::desktoppkgs::VERSION)?;
+    let mut seed = stoat_vfs::ramfs::RamFs::new();
+    seed_tree(&mut seed, &crate::util::repo_root().join("assets/initramfs/home"), "")?;
+    // Outside `/home/stoat`: the packages are system provisioning input, not
+    // user documents, and the user's home listing must stay as it was.
+    seed_dir(&mut seed, "/.stoatos/packages")?;
+    for package in &packages {
+        seed.write_file(&format!("/.stoatos/packages/{}", package.file), &package.bytes)
+            .map_err(|error| format!("seeding {}: {error}", package.file))?;
+    }
+    for (name, bytes) in extra {
+        let target = format!("/.stoatos/{name}");
+        if let Some(parent) = target.rsplit_once('/').map(|(parent, _)| parent) {
+            seed_dir(&mut seed, parent)?;
         }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            let len = std::fs::metadata(path)?.len();
-            if len < 4 * 1024 * 1024 || !len.is_multiple_of(512) {
-                return err(format!("data disk {} must be >=4 MiB and sector aligned", path.display()));
-            }
+        seed.write_file(&target, bytes).map_err(|error| format!("seeding {target}: {error}"))?;
+    }
+    println!("seeded {} optional application package(s) onto {}", packages.len(), path.display());
+    let file = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+    let mounted = stoat_vfs::cowfs::mount(FileDisk { file }, seed).map_err(|error| format!("preparing {}: {error}", path.display()))?;
+    drop(mounted);
+    Ok(())
+}
+
+/// Creates every component of `path` in the seed, because `create_dir` does not
+/// create parents.
+pub(crate) fn seed_dir(seed: &mut stoat_vfs::ramfs::RamFs, path: &str) -> Result<()> {
+    let mut so_far = String::new();
+    for part in path.split('/').filter(|part| !part.is_empty()) {
+        so_far.push('/');
+        so_far.push_str(part);
+        match seed.create_dir(&so_far) {
+            Ok(()) => {}
+            Err(stoat_vfs::VfsError::AlreadyExists) => {}
+            Err(error) => return err(format!("seeding {so_far}: {error}")),
         }
-        Err(e) => return Err(e.into()),
+    }
+    Ok(())
+}
+
+/// Copies a host directory into the seed, preserving names and order.
+pub(crate) fn seed_tree(seed: &mut stoat_vfs::ramfs::RamFs, dir: &Path, prefix: &str) -> Result<()> {
+    seed_dir(seed, prefix)?;
+    let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<std::io::Result<_>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let target = format!("{prefix}/{name}");
+        if path.is_dir() {
+            seed_tree(seed, &path, &target)?;
+        } else {
+            seed.write_file(&target, &std::fs::read(&path)?).map_err(|error| format!("seeding {target}: {error}"))?;
+        }
     }
     Ok(())
 }

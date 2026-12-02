@@ -1,18 +1,20 @@
-//! First-boot provisioning for the StoatOS Security edition.
+//! First-boot provisioning from signed packages on the data volume.
 //!
-//! The installed image carries `/etc/edition` and a directory of signed
-//! `.sapp` packages. On the first boot of a Security installation, before the
-//! desktop opens, this pass installs those packages through the normal StoatPKG
-//! path: each one is parsed, its publisher must be in the trusted-publisher
-//! list, and only then are its files committed. It is offline (nothing is
-//! downloaded), it is the same authenticated installation mechanism a user
-//! invokes with `install`, and it runs exactly once: the marker file records
-//! what happened, so a second boot never reinstalls or resurrects a package the
-//! user removed.
+//! Two sets are provisioned here, both through the normal StoatPKG path (parse,
+//! check the publisher against the trusted-publisher list, then commit):
 //!
-//! A Desktop installation has no `/etc/edition` and does nothing here.
+//! * the optional desktop applications, whose packages the writable volume
+//!   carries under `/home/.stoatos/packages` because the boot image no longer
+//!   holds those executables, and
+//! * a Security installation's tools, staged in the image under
+//!   `/usr/share/packages` and selected by `/etc/edition`.
 //!
-//! The marker lives on the writable data disk, not in the image, so a fresh
+//! Both passes are offline (nothing is downloaded), they are the same
+//! authenticated installation mechanism a user invokes with `install`, and each
+//! runs exactly once: its marker records what happened, so a later boot never
+//! reinstalls or resurrects a package the user removed.
+//!
+//! The markers live on the writable data disk, not in the image, so a fresh
 //! data disk provisions again while an existing installation keeps its state.
 
 use alloc::format;
@@ -24,35 +26,62 @@ use stoat_vfs::NodeKind;
 const EDITION: &str = "/etc/edition";
 const PACKAGES: &str = "/usr/share/packages";
 const MARKER: &str = "/home/stoat/.security-provisioned";
+/// The optional desktop set the writable volume carries. It lives beside the
+/// user's home rather than inside it, so no system file appears among their
+/// documents.
+const DESKTOP_PACKAGES: &str = "/home/.stoatos/packages";
+const DESKTOP_MARKER: &str = "/home/.stoatos/desktop-provisioned";
 
 fn abi() -> (u32, u32) {
     (stoat_protocol::abi::ABI_MAJOR, stoat_protocol::abi::ABI_MINOR)
 }
 
-/// Runs the edition's provisioning pass if this boot is its first.
+/// Runs every provisioning pass that has not run on this volume yet.
 pub fn first_boot() -> u32 {
-    let edition = crate::fs::with(|fs| fs.read_to_string(EDITION)).unwrap_or_default();
-    if edition.trim() != "security" {
-        return 0;
-    }
-    if crate::fs::with(|fs| fs.exists(MARKER)) {
-        crate::log::info!("provision", "Security edition already provisioned; nothing to do");
+    #[cfg(feature = "security-edition")]
+    let mut installed = security_edition();
+    #[cfg(not(feature = "security-edition"))]
+    let mut installed = 0u32;
+    installed += desktop_apps();
+    installed
+}
+
+/// Installs the application packages the data volume carries. The boot image
+/// leaves these executables out, so without this pass a fresh installation
+/// would start without Help, Calculator and About.
+fn desktop_apps() -> u32 {
+    install_directory(DESKTOP_PACKAGES, DESKTOP_MARKER, "desktop applications")
+}
+
+/// Installs a directory of staged packages once, recording the outcome in
+/// `marker` on the writable volume. Returns how many packages were installed.
+fn install_directory(dir: &str, marker: &str, label: &str) -> u32 {
+    if crate::fs::with(|fs| fs.exists(marker)) {
+        crate::log::info!("provision", "{label} already provisioned; nothing to do");
         return 0;
     }
     let trust = crate::fs::trusted_publishers();
-    let mut entries: Vec<_> = match crate::fs::with(|fs| fs.read_dir(PACKAGES)) {
+    let mut entries: Vec<_> = match crate::fs::with(|fs| fs.read_dir(dir)) {
         Ok(entries) => entries,
         Err(error) => {
-            crate::log::warn!("provision", "Security edition has no package directory {PACKAGES}: {error}");
+            crate::log::info!("provision", "no {label} to provision in {dir}: {error}");
+            // Record the empty pass anyway: the marker also tells the boot seed
+            // merge that this volume has already been set up, so a volume that
+            // carries no packages is not re-merged on every boot.
+            if let Some((parent, _)) = marker.rsplit_once('/') {
+                let _ = crate::fs::with(|fs| fs.create_dir_all(parent));
+            }
+            let summary = format!("# StoatOS {label} provisioning\ninstalled=0 failed=0\n");
+            let _ = crate::fs::write_file(marker, summary.as_bytes());
             return 0;
         }
     };
     entries.sort_by(|left, right| left.name.cmp(&right.name));
-    let mut summary = String::from("# StoatOS Security edition provisioning\n");
+    let mut summary = format!("# StoatOS {label} provisioning\n");
     let mut installed = 0u32;
     let mut failed = 0u32;
     for entry in entries.iter().filter(|entry| entry.kind == NodeKind::File && entry.name.ends_with(".sapp")) {
-        let path = format!("{PACKAGES}/{}", entry.name);
+        let path = format!("{dir}/{}", entry.name);
         let outcome = crate::fs::with(|fs| -> Result<String, String> {
             let bytes = fs.read_file(&path).map_err(|error| format!("{error}"))?;
             let package = stoat_pkg::parse(&bytes, abi()).map_err(|error| format!("{error}"))?;
@@ -74,14 +103,25 @@ pub fn first_boot() -> u32 {
             }
         }
     }
-    summary.push_str(&format!("edition=security installed={installed} failed={failed}\n"));
-    if let Err(error) = crate::fs::write_file(MARKER, summary.as_bytes()) {
+    summary.push_str(&format!("installed={installed} failed={failed}\n"));
+    if let Err(error) = crate::fs::write_file(marker, summary.as_bytes()) {
         // Without the marker the pass would repeat next boot; say so instead of
         // silently installing twice.
-        crate::log::warn!("provision", "could not write {MARKER}: {error}");
+        crate::log::warn!("provision", "could not write {marker}: {error}");
     } else {
-        crate::log::info!("provision", "first-boot marker written to {MARKER}");
+        crate::log::info!("provision", "first-boot marker written to {marker}");
     }
-    crate::log::info!("provision", "Security edition provisioning finished: {installed} installed, {failed} refused");
+    crate::log::info!("provision", "{label} provisioning finished: {installed} installed, {failed} refused");
     installed
+}
+
+/// A Security installation carries its tools in the image and selects them with
+/// `/etc/edition`; a Desktop installation has no edition file.
+#[cfg(feature = "security-edition")]
+fn security_edition() -> u32 {
+    let edition = crate::fs::with(|fs| fs.read_to_string(EDITION)).unwrap_or_default();
+    if edition.trim() != "security" {
+        return 0;
+    }
+    install_directory(PACKAGES, MARKER, "Security edition")
 }

@@ -2991,3 +2991,67 @@ shipped product composition is unchanged and `MODULE_BUDGET_KIB` stays 2856 KiB.
 Not measured in this phase: hardware acceleration, real hardware, or frame timing on a GPU. Package delivery on a
 fresh installation (the installer medium writing the package set to the target's data volume) is the next step and
 is not implemented here.
+
+## Phase 60 Optional applications leave the boot image (2 December 2026)
+
+QEMU 11.1/OVMF, TCG, Windows 11. This pass removes Help, Calculator and About from `PRODUCT_APPS`, so the product
+image no longer links or packs their ELFs; their signed `.sapp` packages live on the persistent data volume and the
+kernel installs them through StoatPKG on first boot. The boot image no longer grows with the optional application
+set, and an installed copy can be updated or removed without touching the kernel or initramfs.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Build | PASS, initramfs **2544 KiB**, boot ELF 3190 KiB, payload 5734 KiB, image 66 MiB | `cargo xtask image`; `build/gate-appstore3.log` |
+| Boot-image saving | **293 KiB** against the 2837 KiB Phase 59 image; 312 KiB under the unchanged 2856 KiB `MODULE_BUDGET_KIB` | `the shipped initramfs does not contain /bin/stoat-help.elf - 2544 KiB initramfs` (same for Calculator and About) |
+| Delivered package sizes | Help **204 KiB**, Calculator **204 KiB**, About **228 KiB** (654,270 bytes, **638 KiB** on disk) | `build/packages/desktop/*.sapp`; sizes printed by the `app-store` gate |
+| Host tests | **803 passed, 0 failed** across 29 suites | `cargo xtask test`; `build/phase60-test.log` |
+| Installed-application gate | **32 checks, 0 failed** over three boots | `cargo xtask app-store --tcg --mem 512`; `build/gate-appstore3.log` |
+| Fresh-volume provisioning | PASS | `the fresh volume installs Help through StoatPKG`, `the fresh volume installs Calculator through StoatPKG`, `every staged package is accounted for` |
+| Launch without a `/bin` copy | PASS | `Help starts through the launcher path with no /bin copy`, `Help attaches its window`, `Help paints window 2` (Calculator likewise) |
+| Reboot persistence | PASS | second boot reopens both applications with no reinstall; `the volume is not provisioned twice` |
+| Update and removal | PASS | `Help upgrades to the newer package` (1.0.0 to 1.0.1), `Help uninstalls`, `opening it again names the package instead of a missing file`, `the uninstall survives a full restart`, `the removed application is not resurrected`; Calculator still opens after Help is gone |
+| Boot limit at 128 MiB | **7/7** | `cargo xtask bootlimit --tcg`; `build/gate-bootlimit2.log` |
+| Smoke (legacy desktop) | **100 checks, 0 failed** | `cargo xtask smoke --tcg`; `build/gate-smoke6.log` |
+| Apps gate | **68 checks, 0 failed** | `cargo xtask apps --tcg --mem 512`; `build/gate-apps2.log` |
+| UX gate | **389 checks, 0 failed** | `cargo xtask ux --tcg --mem 512`; `build/gate-ux4.log` |
+| Visual gate | **5 checks, 0 failed** | `cargo xtask visual --tcg --resolution 1280x800`; `build/gate-visual.log` |
+| Adversarial gate | **PASS**, 30 guest checks 0 failures, host fuzz 99,969 cases with no panic | `cargo xtask adversarial --tcg`; `build/gate-adversarial.log` |
+| Chrome/UI/branding | unchanged and passing | all prior UX and visual checks run against the new composition |
+| Rustfmt | PASS on every changed `.rs` file | `rustfmt --check --edition 2024 --config skip_children=true` |
+| Browser gate | **BLOCKED, environment** | `error: cannot read the SpiderMonkey shell build/ext/gecko-build/dist/bin/js: The system cannot find the path specified. (os error 3)`; `build/gate-browser.log` — fails before boot, no product code involved |
+| Package-flow gate | **BLOCKED, remote** | `curl: (22) The requested URL returned error: 404` for `https://raw.githubusercontent.com/entrenchedosx/StoatPackages/main/packages.txt`; `build/gate-pkgflow.log` |
+| Notes package gate | **BLOCKED, environment** | `error: FreeType sources missing at build/ext/firefox-52.9.0esr/modules/freetype2`; `build/gate-notes-package.log` |
+
+### Delivery architecture
+
+* `xtask/src/main.rs::PRODUCT_APPS` is the boot composition; Help, Calculator and About are no longer in it. No
+  per-gate omit flag remains, so every product and UX image excludes the same set.
+* `xtask/src/desktoppkgs.rs` builds each optional ELF once, signs it with a dedicated **StoatOS Desktop Publisher**
+  seed (`DESKTOPPKGS DESKTOP_SEED = [0x5a; 32]`, overridable through `STOATOS_PACKAGE_KEY`), and writes
+  `build/packages/desktop/<id>-<version>.sapp`. A host-prepared data volume is seeded with those packages at
+  `/.stoatos/packages` (visible as `/home/.stoatos/packages`), outside the user's home listing.
+* The image trusts the shipped validation publishers **plus** the desktop publisher. The Security edition and the
+  package fixtures keep trusting only the validation publisher, so they correctly refuse desktop packages.
+* `kernel/src/provision.rs::first_boot` runs before the desktop opens and installs the directory through StoatPKG,
+  writing `/home/.stoatos/desktop-provisioned`. The marker is written even when the directory is absent, so a
+  volume that never received packages does not retry provisioning, and a user uninstall is not resurrected.
+* `cowfs::mount` ignores the seed of an already-formatted volume, so `kernel/src/fs.rs::merge_seed` copies missing
+  initramfs `/home` entries into a formatted volume before the provisioning marker exists. It only fills in paths
+  that are absent and never overwrites user files; this restores the gate fixtures the host seeder used to supply.
+* `kernel/src/process.rs::spawn_installed(id, launch_arg)` forwards the launcher argument to the package-backed
+  task, so Help still opens its requested topic (the F1 Desktop shortcuts reference).
+* Removing a package leaves the launcher entry point intact; launching it fails with the package name, for example
+  *"Help isn't installed. Install the Help package from Apps."*
+
+### Gate repairs in this pass
+
+* `xtask/src/scenario.rs`: the smoke Files keyboard walk now steps until `scratch.txt` is the last reported
+  selection instead of assuming a fixed key count.
+* `xtask/src/pkgflow.rs`: the expected ready-list offset is computed from the counted installs
+  (`ready_top = 64 + 12 + installed * 54`) rather than a constant.
+* `xtask/src/edition.rs`: the desktop edition expects `apps: 3 installed`, matching the reduced product set.
+
+Not measured in this phase: hardware acceleration, real hardware, or frame timing on a GPU. The optional
+application set is now disk-delivered for images whose data volume is prepared by the host tooling; an installer
+medium that writes the packages itself, and a package repository over the network, remain future work (the
+`pkgflow` gate is blocked by the missing remote catalogue).

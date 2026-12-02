@@ -62,25 +62,27 @@ declares the same Ring 3 window kind, so the window, its title and its identity 
 privilege; the installed copy runs exactly like any other third-party application.
 
 Code has shipped this way since Phase 38 (its 298 KiB was the first thing moved out of the 128 MiB boot module).
-Help, Calculator and About can now be built the same way; the table lives in `AppKind::package_id`, and an
-application not listed there is part of the boot image's contract.
+Help, Calculator and About now ship the same way; the table lives in `AppKind::package_id`, and an application not
+listed there is part of the boot image's contract.
 
-`cargo xtask app-store help --tcg` is the acceptance gate. It builds the product image twice (as shipped, and with
-Help's ELF omitted), prepares a data disk carrying the signed package, then in the guest:
+The shipped image now uses that path for all three. `PRODUCT_APPS` omits Help, Calculator and About; every writable
+volume a build creates carries their signed packages under `/home/.stoatos/packages`; and the kernel's first-boot
+provisioning pass installs them through the same StoatPKG path before the desktop appears. It then records that it
+ran (`/home/.stoatos/desktop-provisioned`), so a reboot never reinstalls, and an application the user uninstalled
+stays uninstalled. A fresh volume provisions again.
 
-1. installs the package from the data disk with the ordinary `install` command;
-2. opens Help through the ordinary `open help` path, which has no `/bin` copy, and checks the attached window;
-3. restarts the machine and opens Help again without reinstalling;
-4. uninstalls it and checks that opening it then fails with *"Help isn't installed. Install the Help package from
-   Apps."* rather than a generic missing-file error.
+Measured on the current tree (`cargo xtask image`, debug): the initramfs falls from **2837 KiB to 2544 KiB**
+(293 KiB less) and the boot payload from **5921 KiB to 5730 KiB**, while the three debug packages occupy
+**638 KiB** of persistent storage (Help 204, Calculator 204, About 228). `MODULE_BUDGET_KIB` was not raised.
 
-Measured on the current tree, omitting Help from the product image takes the initramfs from **2837 KiB to 2743 KiB**
-(**94 KiB** saved) and puts a **204 KiB** debug package on the persistent disk instead. That is the trade the boot
-budget needs: an application costs persistent storage, not the RAM-loaded boot module.
+`cargo xtask app-store --tcg` is the acceptance gate (32 checks, three boots of one unchanged image and disk). It
+checks that the shipped initramfs contains none of the three ELFs, that a fresh volume provisions all three, that
+Help and Calculator open through `open help` / `open calculator` with no `/bin` copy, that both open again after a
+full restart, that Help updates 1.0.0 → 1.0.1 from a downloaded package, that it uninstalls, and that it stays
+uninstalled after another boot while Calculator still opens. The packages are signed by a desktop publisher
+distinct from the validation publisher, so a Security image that trusts only the validation key refuses them.
 
-The shipped product image still carries every application it did before; nothing was removed to make room. What
-changed is that adding an application no longer *requires* a new linear cost in the boot module — delivery of a
-package set on first boot is the remaining step, and [BOOT_MEMORY.md](BOOT_MEMORY.md) records the measurements.
+[BOOT_MEMORY.md](BOOT_MEMORY.md) records the measurements and the memory-budget context.
 
 ## For developers
 

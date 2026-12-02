@@ -400,11 +400,25 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect("dragging a title bar moves the window", mark, &format!("moved window 2 to ({}, {})", x0 + 140, y0 + 60));
 
     // ---- Files: keyboard navigation opens a file in Notes ----
-    // The home directory sorts as Desktop, Documents, scratch.txt, Welcome.txt.
+    // The home listing also holds the application directories an installed
+    // package creates (Applications, AppData), so walk the selection until
+    // Files reports the file instead of assuming a fixed row.
+    let start = d.mark();
+    let mut reached = false;
+    for _ in 0..12 {
+        d.qmp.send_key(&["down"], 15)?;
+        // Read the selection only after the guest has processed and logged the
+        // key, so a key still in flight cannot move past the file afterwards.
+        std::thread::sleep(Duration::from_millis(120));
+        let log = d.guest.log();
+        let last = log[start..].lines().rev().find(|line| line.contains("files: selection 1 item(s): ")).unwrap_or_default();
+        if last.ends_with("/scratch.txt") {
+            reached = true;
+            break;
+        }
+    }
+    d.report.check("Files: keyboard selection reaches scratch.txt", reached, String::new());
     let mark = d.mark();
-    d.qmp.send_key(&["down"], 20)?;
-    d.qmp.send_key(&["down"], 20)?;
-    d.qmp.send_key(&["down"], 20)?;
     d.qmp.send_key(&["ret"], 20)?;
     d.expect("Files: keyboard selection + Enter opens the file in Notes", mark, "files: open /home/stoat/scratch.txt in Notes");
     d.expect("Notes loads the file through the VFS", mark, "notes: opened /home/stoat/scratch.txt");

@@ -60,7 +60,6 @@ mod pci;
 mod picker;
 mod power;
 mod process;
-#[cfg(feature = "security-edition")]
 mod provision;
 mod random;
 mod sync;
@@ -256,9 +255,10 @@ pub extern "C" fn kernel_main() -> ! {
     if recovered != 0 {
         log::info!("installer", "cleaned up {recovered} interrupted installation file set(s)");
     }
-    // A Security installation installs its signed tools here, through the same
-    // authenticated StoatPKG path `install` uses, before any user program runs.
-    #[cfg(feature = "security-edition")]
+    // Signed application packages the data volume carries (the optional desktop
+    // set the boot image omits) and a Security installation's tools are installed
+    // here, through the same authenticated StoatPKG path `install` uses, before
+    // any user program runs.
     provision::first_boot();
     desktop.open_app(apps::AppKind::Terminal, None, time::uptime_ms());
 

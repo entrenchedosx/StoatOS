@@ -281,7 +281,13 @@ fn desktop_control(guest: &mut Guest, shots: &Path, report: &mut Report) -> Resu
     let qmp = Qmp::from_child(&mut guest.child)?;
     let mut d = crate::scenario::Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
     std::thread::sleep(Duration::from_millis(1500));
-    type_command(&mut d, terminal, "apps", "the Desktop edition has no preinstalled applications", "apps: 0 installed, 0 incomplete")?;
+    type_command(
+        &mut d,
+        terminal,
+        "apps",
+        "the Desktop edition provisions its three optional applications",
+        "apps: 3 installed, 0 incomplete",
+    )?;
     type_command(&mut d, terminal, "cat /etc/edition", "the Desktop edition carries no Security edition marker", "no such file")?;
     type_command(&mut d, terminal, "shutdown", "the Desktop guest powers off cleanly", "powering off")?;
     let deadline = std::time::Instant::now() + Duration::from_secs(60);

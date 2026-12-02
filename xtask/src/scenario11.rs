@@ -63,7 +63,10 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     let project = dir.join("perf-app");
     crate::sdk::generate_with("perf-app", &project, "prefs")?;
     let package = crate::trust::sign(&std::fs::read(crate::sdk::package_project(&project, release)?)?)?;
-    let resources = vec![(format!("{PACKAGES}/perf.sapp"), package.clone()), crate::trust::resource()];
+    // The fixture package is signed by the validation publisher, and the image
+    // must also trust the desktop publisher so the provisioned Help, Calculator
+    // and About packages install.
+    let resources = vec![(format!("{PACKAGES}/perf.sapp"), package.clone()), crate::desktoppkgs::validation_trust_resource()];
     // This fixture carries the packaged test app and boots at 1024 MiB. It is
     // not a product image, so it uses the documented large-fixture path rather
     // than claiming the 128 MiB product module budget fits an extra package.

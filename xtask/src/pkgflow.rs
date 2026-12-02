@@ -64,9 +64,13 @@ pub fn run(opts: &crate::Options) -> Result<()> {
         d.qmp.send_key(&["esc"], 40)?;
         std::thread::sleep(Duration::from_millis(500));
 
-        // Second package: mouse. One app is installed now, so the list moved down one row.
+        // Second package: mouse. The "Ready to install" list sits below every installed
+        // row, and the volume provisions three applications on first boot, so
+        // count the installations this boot reported instead of assuming one.
         let (fx, fy, _, _) = d.frame(apps)?;
-        let ready_top = 64 + 12 + 54;
+        let log = d.guest.log();
+        let installed = log.matches("provision: installed ").count() + log.matches("installer: installed ").count();
+        let ready_top = 64 + 12 + installed as i32 * 54;
         let button = (fx + 1 + APPS_W - 132 + 50, fy + d.layout.title_h + ready_top + 30 + 9 + 16);
         let mark = d.mark();
         d.click_at(button)?;

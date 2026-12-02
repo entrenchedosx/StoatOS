@@ -538,3 +538,42 @@ being the price of every new application.
 The remaining step is delivery on a fresh system: the installer medium, not the
 boot module, must place the package set on the target's data volume. Nothing in
 the launch path blocks that now.
+
+## Phase 60: the optional set leaves the shipped image (2 December 2026)
+
+Phase 59 generalised the launch path but kept the shipped composition intact:
+Help, Calculator and About were still in `/bin`, so the boot module paid for
+them. They are now packages only.
+
+* `PRODUCT_APPS` no longer lists `stoat-help`, `stoat-calculator` or
+  `stoat-about`, so no product or UX image contains their ELFs.
+* Every writable volume a build creates is seeded once, on the host, before its
+  first boot: `/home/.stoatos/packages/*.sapp` (outside the user's home listing)
+  plus the `/home` seed content the kernel copies into a blank volume.
+* The kernel's first-boot provisioning pass installs that directory through
+  StoatPKG before the desktop starts, then writes
+  `/home/.stoatos/desktop-provisioned`. A later boot never reinstalls, so an
+  uninstall sticks; a fresh volume provisions again.
+* The desktop packages are signed by a publisher deliberately distinct from the
+  validation publisher, so an image that trusts only the validation key (the
+  Security edition and the package fixtures) does not accept them.
+  `STOATOS_PACKAGE_KEY=<publisher.key>` replaces it for a release build.
+
+Measured with `cargo xtask image` (debug, same tree):
+
+| | Phase 59 | Now |
+| --- | --- | --- |
+| initramfs | 2837 KiB | **2544 KiB** (293 KiB less) |
+| boot ELF | 3083 KiB | 3186 KiB (103 KiB more, the provisioning pass) |
+| boot payload | 5921 KiB | **5730 KiB** (191 KiB less) |
+| packages on the volume | — | 638 KiB total: Help 204, Calculator 204, About 228 |
+
+`MODULE_BUDGET_KIB` remains **2856 KiB** and the 128 MiB boot-limit gate still
+passes, so the budget is not what grew.
+
+`cargo xtask app-store` (32 checks) proves the path on a fresh 128 MiB volume
+that is never rebuilt: provisioning logs the three installs, Help and Calculator
+open with no `/bin` copy and through the ordinary registry, both open again
+after a full restart, Help updates 1.0.0 → 1.0.1 from a downloaded package,
+uninstalls, and stays uninstalled after a third boot while Calculator still
+opens.

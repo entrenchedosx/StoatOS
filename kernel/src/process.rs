@@ -2164,7 +2164,7 @@ pub fn spawn_argv(path: &str, argv: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: &str) 
 /// Starts an installed third-party application by id. The executable is read
 /// from its installation directory on the persistent volume, checked again by
 /// the loader, and runs with no capabilities, like any other spawned program.
-pub fn spawn_installed(id: &str) -> Result<u64, String> {
+pub fn spawn_installed(id: &str, launch_arg: Option<&str>) -> Result<u64, String> {
     let app =
         crate::fs::with(|vfs| stoat_pkg::load(vfs, id)).ok_or_else(|| String::from("not installed, or its installation is incomplete"))?;
     let path = app.exec_path();
@@ -2181,7 +2181,13 @@ pub fn spawn_installed(id: &str) -> Result<u64, String> {
     let interp = options.interp.clone();
     let mut s = SCHEDULER.expect("scheduler").lock();
     let pid = s.spawn(&app.manifest.id, &program.image, interp.as_deref(), 0, None, options).map_err(String::from)?;
-    crate::log::info!("process", "launched installed app {} {} pid={pid}", app.manifest.id, app.manifest.version);
+    // The launcher hands an installed application the same argument a `/bin`
+    // copy receives (`open help shortcuts` opens that topic either way).
+    let task = s.tasks.iter_mut().find(|task| task.leader && task.pid == pid).ok_or("the spawned task disappeared")?;
+    task.launch_arg = launch_arg.unwrap_or_default().to_string();
+    let arg = task.launch_arg.clone();
+    drop(s);
+    crate::log::info!("process", "launched installed app {} {} pid={pid} arg={arg}", app.manifest.id, app.manifest.version);
     Ok(pid)
 }
 
@@ -2207,7 +2213,7 @@ pub fn spawn_app(kind: crate::apps::AppKind, arg: Option<&str>) -> Result<u64, &
             // sources; the package executable declares the same Ring 3 window
             // kind and runs with no capabilities, like every installed program.
             let Some(package) = kind.package_id() else { return Err("application executable missing") };
-            let pid = spawn_installed(package).map_err(|_| kind.not_installed_message())?;
+            let pid = spawn_installed(package, launch_arg.as_deref()).map_err(|_| kind.not_installed_message())?;
             crate::log::info!("gui", "launched {name} as isolated pid={pid} (installed package {package})");
             return Ok(pid);
         }

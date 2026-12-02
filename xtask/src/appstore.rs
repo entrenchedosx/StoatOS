@@ -1,167 +1,40 @@
-//! `cargo xtask app-store <app>`: an optional desktop application supplied by a
-//! signed package instead of the boot image.
+//! `cargo xtask app-store`: the optional desktop applications ship as signed
+//! packages on the data volume, not in the boot image.
 //!
-//! The gate is the acceptance test for the installed-package launch path. It
-//! builds the product image twice: once as shipped, and once with the chosen
-//! application's ELF deliberately left out of `/bin`. The second image is
-//! booted with a prepared data disk that carries the application's signed
-//! `.sapp` under `/home/packages`. The guest then:
+//! The gate is the acceptance test for that composition. It builds the shipped
+//! product image, checks that the initramfs really does not contain Help,
+//! Calculator or About, and then boots a brand-new data volume created by the
+//! same provisioning step `cargo xtask run` uses. The guest has to:
 //!
-//! 1. installs the package with the ordinary `install` command,
-//! 2. opens the application through the ordinary launcher path (`open help`),
-//!    which has no `/bin` copy and must resolve the installed package,
-//! 3. restarts and opens it again, so the install survives a reboot,
-//! 4. uninstalls it and opens it again, which must fail with the package name
-//!    rather than a generic missing-executable error.
+//! 1. install the data volume's packages through the ordinary StoatPKG pass
+//!    before the desktop appears,
+//! 2. open two of them through the ordinary launcher path, with no `/bin` copy,
+//! 3. open both again after a full restart, without reinstalling,
+//! 4. upgrade one from a newer package with `install --update`,
+//! 5. uninstall it, and fail to open it with the package name,
+//! 6. stay uninstalled after another restart while the other app still works.
 //!
-//! The two initramfs sizes are printed together, so the boot-image saving for
-//! the omitted application is measured rather than asserted.
+//! Nothing is rebuilt between boots: the image and the disk are byte-identical
+//! inputs to every boot, which is what proves the applications live outside the
+//! kernel and initramfs.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
-use stoat_vfs::FileSystem;
-
 use crate::qemu::Qmp;
-use crate::scenario::{find_window, parse_layout};
+use crate::scenario::{Driver, find_window, parse_layout};
 use crate::scenario02::focus;
 use crate::smoke::{Guest, Report};
 use crate::util::{self, Result};
 
-/// Where the prepared data disk carries the package. The data disk is mounted
-/// at `/home`, so a disk path `/packages/x.sapp` is `/home/packages/x.sapp`.
-const DISK_PACKAGES: &str = "/packages";
+/// The two applications the guest must install, open and manage.
+const HELP: &str = "stoat-help";
+const CALCULATOR: &str = "stoat-calculator";
+/// The newer version the update step installs.
+const UPDATE_VERSION: &str = "1.0.1";
 
-/// An application this gate can install instead of boot.
-struct App {
-    /// The userspace binary name, which is also the `/bin` file the image omits.
-    binary: &'static str,
-    /// The signed package id, which is the installed directory name too.
-    id: &'static str,
-    name: &'static str,
-    description: &'static str,
-    /// The Terminal command that opens it and the window title it creates.
-    open: &'static str,
-    title: &'static str,
-}
-
-const APPS: &[App] = &[
-    App {
-        binary: "stoat-help",
-        id: "stoat-help",
-        name: "Help",
-        description: "Guides, keyboard shortcuts and package documentation",
-        open: "open help",
-        title: "Help",
-    },
-    App {
-        binary: "stoat-calculator",
-        id: "stoat-calculator",
-        name: "Calculator",
-        description: "Arithmetic with keyboard and pointer input",
-        open: "open calculator",
-        title: "Calculator",
-    },
-    App {
-        binary: "stoat-about",
-        id: "stoat-about",
-        name: "About",
-        description: "System information and StoatOS version details",
-        open: "open about",
-        title: "System Information",
-    },
-];
-
-fn abi() -> (u32, u32) {
-    (stoat_protocol::abi::ABI_MAJOR, stoat_protocol::abi::ABI_MINOR)
-}
-
-/// Builds and signs the application's package with the validation publisher,
-/// exactly as the security tools are packaged.
-fn package(app: &App, release: bool) -> Result<PathBuf> {
-    let apps = crate::build_userspace(release)?;
-    let (_, elf) =
-        apps.iter().find(|(name, _)| *name == app.binary).ok_or_else(|| format!("{} was not built by the userspace build", app.binary))?;
-    let manifest = stoat_pkg::Manifest {
-        id: app.id.to_string(),
-        name: app.name.to_string(),
-        version: stoat_pkg::Version::parse("1.0.0").expect("a valid version"),
-        description: app.description.to_string(),
-        publisher: String::from("StoatOS"),
-        exec: format!("bin/{}.elf", app.binary),
-        min_abi: abi(),
-        capabilities: Vec::new(),
-        depends: Vec::new(),
-    };
-    let files = vec![(format!("bin/{}.elf", app.binary), std::fs::read(elf)?)];
-    let unsigned = stoat_pkg::build(&manifest, &files).map_err(|error| format!("cannot build the package: {error}"))?;
-    let signed = crate::trust::sign(&unsigned)?;
-    let parsed = stoat_pkg::parse(&signed, abi()).map_err(|error| format!("the package fails validation: {error}"))?;
-    let out = util::build_dir().join("packages");
-    std::fs::create_dir_all(&out)?;
-    let path = out.join(format!("{}-1.0.0.sapp", app.id));
-    std::fs::write(&path, &signed)?;
-    println!(
-        "app package: {} ({} KiB, id {}, exec {}, sha256 {})",
-        path.display(),
-        signed.len() / 1024,
-        parsed.manifest.id,
-        parsed.manifest.exec,
-        &stoat_pkg::hex(&parsed.body_digest)[..16]
-    );
-    Ok(path)
-}
-
-/// Creates every component of `path` in the seed, because `create_dir` does not
-/// create parents.
-fn ensure_dir(seed: &mut stoat_vfs::ramfs::RamFs, path: &str) -> Result<()> {
-    let mut so_far = String::new();
-    for part in path.split('/').filter(|part| !part.is_empty()) {
-        so_far.push('/');
-        so_far.push_str(part);
-        match seed.create_dir(&so_far) {
-            Ok(()) => {}
-            Err(stoat_vfs::VfsError::AlreadyExists) => {}
-            Err(error) => return Err(format!("seeding {so_far}: {error}").into()),
-        }
-    }
-    Ok(())
-}
-
-fn add_tree(seed: &mut stoat_vfs::ramfs::RamFs, dir: &Path, prefix: &str) -> Result<()> {
-    ensure_dir(seed, prefix)?;
-    let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<std::io::Result<_>>()?;
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let target = format!("{prefix}/{name}");
-        if path.is_dir() {
-            add_tree(seed, &path, &target)?;
-        } else {
-            seed.write_file(&target, &std::fs::read(&path)?).map_err(|error| format!("seeding {target}: {error}"))?;
-        }
-    }
-    Ok(())
-}
-
-/// Prepares a brand-new data disk: the same `/home` seed the kernel would copy
-/// into a blank disk, plus the application package under `/packages`.
-///
-/// A real installation medium would place the same payload on the target's
-/// data volume; this is the host-side equivalent, and it is why the boot image
-/// can be built without the application.
-fn prepare_data_disk(disk: &Path, package_name: &str, package_bytes: &[u8]) -> Result<()> {
-    crate::image::ensure_data_image_mib(disk, 128)?;
-    let mut seed = stoat_vfs::ramfs::RamFs::new();
-    add_tree(&mut seed, &util::repo_root().join("assets/initramfs/home"), "")?;
-    ensure_dir(&mut seed, DISK_PACKAGES)?;
-    seed.write_file(&format!("{DISK_PACKAGES}/{package_name}"), package_bytes).map_err(|error| format!("seeding the package: {error}"))?;
-    let file = std::fs::OpenOptions::new().read(true).write(true).open(disk)?;
-    let mounted =
-        stoat_vfs::cowfs::mount(crate::image::FileDisk { file }, seed).map_err(|error| format!("preparing the data disk: {error}"))?;
-    drop(mounted);
-    Ok(())
+fn app(id: &str) -> &'static crate::desktoppkgs::App {
+    crate::desktoppkgs::APPS.iter().find(|app| app.id == id).expect("a known optional application")
 }
 
 fn boot(image: &Path, data: &Path, serial: &Path, memory_mib: u32, tcg: bool) -> Result<Guest> {
@@ -169,67 +42,64 @@ fn boot(image: &Path, data: &Path, serial: &Path, memory_mib: u32, tcg: bool) ->
 }
 
 pub fn run(opts: &crate::Options) -> Result<()> {
-    let wanted = opts.positional.first().map(String::as_str).unwrap_or("help");
-    let app =
-        APPS.iter().find(|app| app.binary == wanted || app.id == wanted || app.name.eq_ignore_ascii_case(wanted)).ok_or_else(|| {
-            format!("app-store does not know {wanted:?}; available: {}", APPS.iter().map(|app| app.binary).collect::<Vec<_>>().join(", "))
-        })?;
     let _lock = util::ValidationLock::acquire()?;
-    let package = package(app, opts.release)?;
-    let package_name = package.file_name().ok_or("bad package path")?.to_string_lossy().into_owned();
-    let package_bytes = std::fs::read(&package)?;
     let memory_mib = opts.memory_mib.unwrap_or(512);
 
-    // Measure the shipped composition and the same composition without the
-    // application, on the same tree and profile, so the printed difference is
-    // the application's real cost in the boot module.
-    // The package above is signed by the validation publisher, so these images
-    // trust exactly that key and nothing else. This is the same trust resource
-    // the security-tool gates install; a production image keeps its own list.
-    let resources = [crate::trust::resource()];
+    // The shipped composition is the one users get: the optional set is absent
+    // by construction, not by an extra flag this gate passes.
     crate::set_image_profile(crate::ImageProfile::Product);
-    // The shipped image is only built to measure against; the guest boots the
-    // image with the application omitted.
-    let _product_image =
-        crate::build_image_with_resources(opts.release, &[], None, &[], &[], Some("stoatos-appstore-product.img"), &resources)?;
-    let product_kib = std::fs::metadata(util::build_dir().join("initramfs.tar"))?.len() / 1024;
-    crate::omit_app(app.binary);
-    let image = crate::build_image_with_resources(opts.release, &[], None, &[], &[], Some("stoatos-appstore.img"), &resources)?;
-    let omitted_kib = std::fs::metadata(util::build_dir().join("initramfs.tar"))?.len() / 1024;
+    let image = crate::build_image_with_resources(opts.release, &[], None, &[], &[], Some("stoatos-desktop-apps.img"), &[])?;
+    let initramfs = std::fs::read(util::build_dir().join("initramfs.tar"))?;
+    let initramfs_kib = initramfs.len() / 1024;
+
+    let mut report = Report { rows: Vec::new() };
+    for optional in crate::desktoppkgs::APPS {
+        let marker = format!("/bin/{}.elf", optional.binary);
+        let present = initramfs.windows(marker.len()).any(|window| window == marker.as_bytes());
+        report.check(
+            &format!("the shipped initramfs does not contain /bin/{}.elf", optional.binary),
+            !present,
+            format!("{initramfs_kib} KiB initramfs"),
+        );
+    }
+
+    let packages = crate::desktoppkgs::packages(opts.release, crate::desktoppkgs::VERSION)?;
+    let update = crate::desktoppkgs::package(app(HELP), opts.release, "1.0.1")?;
+    let total: usize = packages.iter().map(|package| package.bytes.len()).sum();
     println!(
-        "boot image without {}: initramfs {} KiB (shipped {} KiB, saved {} KiB); {} KiB package on the data disk",
-        app.name,
-        omitted_kib,
-        product_kib,
-        product_kib.saturating_sub(omitted_kib),
-        package_bytes.len() / 1024
+        "shipped initramfs: {initramfs_kib} KiB; optional packages on the data volume: {} KiB across {} packages",
+        total / 1024,
+        packages.len()
     );
 
     let evidence = util::build_dir().join("validation").join("app-store");
     let _ = std::fs::remove_dir_all(&evidence);
     std::fs::create_dir_all(evidence.join("screenshots"))?;
     let data = evidence.join("data.img");
-    prepare_data_disk(&data, &package_name, &package_bytes)?;
+    // The same creation path every boot uses, plus the newer package a user
+    // would have downloaded and put in Downloads.
+    crate::image::create_data_volume(&data, 128, &[(format!("updates/{}", update.file), update.bytes.clone())])?;
 
-    let mut report = Report { rows: Vec::new() };
-    println!("boot 1: install {} from the data disk and open it...", app.name);
-    let first = boot_once(&image, &data, &evidence, 1, app, &package_name, memory_mib, opts.tcg, &mut report);
-    if let Err(error) = &first {
+    println!("boot 1: a fresh volume provisions and opens {} and {}...", app(HELP).name, app(CALCULATOR).name);
+    if let Err(error) = first_boot(&image, &data, &evidence, memory_mib, opts.tcg, &mut report) {
         report.check("boot 1 scenario completed", false, error.to_string());
-    }
-    if first.is_err() {
-        return finish(&report, &evidence, "the installed-package launch failed");
+        return finish(&report, &evidence, "the fresh volume did not provision the optional applications");
     }
 
-    println!("boot 2: the same package after a full restart...");
-    let second = boot_again(&image, &data, &evidence, app, memory_mib, opts.tcg, &mut report);
-    if let Err(error) = &second {
+    println!("boot 2: they persist, {} updates, {} uninstalls...", app(HELP).name, app(HELP).name);
+    if let Err(error) = second_boot(&image, &data, &evidence, memory_mib, opts.tcg, &mut report) {
         report.check("boot 2 scenario completed", false, error.to_string());
+        return finish(&report, &evidence, "the managed application did not survive its second boot");
     }
-    finish(&report, &evidence, "the installed package did not survive a restart")
+
+    println!("boot 3: the uninstall sticks and the other application still works...");
+    if let Err(error) = third_boot(&image, &data, &evidence, memory_mib, opts.tcg, &mut report) {
+        report.check("boot 3 scenario completed", false, error.to_string());
+    }
+    finish(&report, &evidence, "the uninstalled application came back or the other one broke")
 }
 
-fn driver<'a>(guest: &'a mut Guest, evidence: &Path, report: &'a mut Report) -> Result<crate::scenario::Driver<'a>> {
+fn driver<'a>(guest: &'a mut Guest, evidence: &Path, report: &'a mut Report) -> Result<Driver<'a>> {
     guest.wait_for("desktop ready", Duration::from_secs(120))?;
     guest.wait_for("gui: attached", Duration::from_secs(60))?;
     let log = guest.log();
@@ -238,89 +108,128 @@ fn driver<'a>(guest: &'a mut Guest, evidence: &Path, report: &'a mut Report) -> 
         return Err("the startup Terminal window is missing".into());
     }
     let qmp = Qmp::from_child(&mut guest.child)?;
-    Ok(crate::scenario::Driver { guest, qmp, layout, shots: evidence.join("screenshots"), report })
+    Ok(Driver { guest, qmp, layout, shots: evidence.join("screenshots"), report })
 }
 
-fn boot_once(
-    image: &Path,
-    data: &Path,
-    evidence: &Path,
-    run: u32,
-    app: &App,
-    package_name: &str,
-    memory_mib: u32,
-    tcg: bool,
-    report: &mut Report,
-) -> Result<()> {
-    let mut guest = boot(image, data, &evidence.join(format!("serial{run}.log")), memory_mib, tcg)?;
+fn terminal(d: &mut Driver) -> Result<u32> {
+    let terminal = find_window(&d.guest.log(), "Terminal").ok_or("Terminal window id missing")?;
+    focus(d, terminal)?;
+    Ok(terminal)
+}
+
+fn open_and_check(d: &mut Driver, id: &str, shot: &str) -> Result<()> {
+    let app = app(id);
+    let mark = d.mark();
+    d.type_line(&format!("open {}", app.binary.strip_prefix("stoat-").expect("stoat- prefix")))?;
+    d.expect(
+        &format!("{} starts through the launcher path with no /bin copy", app.name),
+        mark,
+        &format!("launched {} as isolated pid=", app.binary),
+    );
+    d.expect(&format!("the kernel records {} as an installed application", app.name), mark, &format!("launched installed app {}", app.id));
+    d.expect(&format!("{} attaches its window", app.name), mark, "wm: open window ");
+    let log = d.guest.log();
+    match latest_window(&log, app.name) {
+        Some(window) => d.report.check(&format!("{} paints window {window}", app.name), true, String::new()),
+        None => d.report.check(&format!("{} has a window", app.name), false, String::new()),
+    }
+    d.shot(shot)?;
+    Ok(())
+}
+
+fn first_boot(image: &Path, data: &Path, evidence: &Path, memory_mib: u32, tcg: bool, report: &mut Report) -> Result<()> {
+    let mut guest = boot(image, data, &evidence.join("serial1.log"), memory_mib, tcg)?;
     let result = (|| -> Result<()> {
         let mut d = driver(&mut guest, evidence, report)?;
-        let terminal = find_window(&d.guest.log(), "Terminal").ok_or("Terminal window id missing")?;
-        focus(&mut d, terminal)?;
-
-        // Install through the ordinary command, from the prepared data disk.
-        let mark = d.mark();
-        d.type_line(&format!("install /home{}/{package_name}", DISK_PACKAGES))?;
-        d.expect("the package installs from the data disk", mark, &format!("installer: installed {}", app.id));
-        d.shot(&format!("app-store-{run}-installed"))?;
-
-        // Open it exactly as a user would. There is no /bin copy in this image.
-        let mark = d.mark();
-        d.type_line(app.open)?;
-        d.expect("the package executable starts through the launcher path", mark, &format!("launched {} as isolated pid=", app.binary));
-        d.expect("the kernel records the installed application", mark, &format!("launched installed app {}", app.id));
-        d.expect("its window is attached", mark, &format!("wm: open window "));
-        let log = d.guest.log();
-        if let Some(window) = latest_window(&log, app.title) {
-            d.report.check("the installed application opens its own window", true, format!("window {window} {}", app.title));
-        } else {
-            d.report.check("the installed application opens its own window", false, format!("no {} window", app.title));
-        }
-        d.shot(&format!("app-store-{run}-opened"))?;
+        let mark = 0;
+        d.expect(
+            "the fresh volume installs Help through StoatPKG",
+            mark,
+            &format!("provision: installed {} {} ", app(HELP).id, crate::desktoppkgs::VERSION),
+        );
+        d.expect(
+            "the fresh volume installs Calculator through StoatPKG",
+            mark,
+            &format!("provision: installed {} {} ", app(CALCULATOR).id, crate::desktoppkgs::VERSION),
+        );
+        d.expect(
+            "every staged package is accounted for",
+            mark,
+            "provision: desktop applications provisioning finished: 3 installed, 0 refused",
+        );
+        terminal(&mut d)?;
+        open_and_check(&mut d, HELP, "01-help")?;
+        terminal(&mut d)?;
+        open_and_check(&mut d, CALCULATOR, "02-calculator")?;
         Ok(())
     })();
     let log = guest.log();
-    let _ = std::fs::write(evidence.join(format!("serial{run}.log")), &log);
+    let _ = std::fs::write(evidence.join("serial1.log"), &log);
     let _ = guest.child.kill();
     let _ = guest.child.wait();
     result
 }
 
-fn boot_again(image: &Path, data: &Path, evidence: &Path, app: &App, memory_mib: u32, tcg: bool, report: &mut Report) -> Result<()> {
-    let mut guest = boot(image, data, &evidence.join("serial-reboot.log"), memory_mib, tcg)?;
+fn second_boot(image: &Path, data: &Path, evidence: &Path, memory_mib: u32, tcg: bool, report: &mut Report) -> Result<()> {
+    let mut guest = boot(image, data, &evidence.join("serial2.log"), memory_mib, tcg)?;
     let result = (|| -> Result<()> {
         let mut d = driver(&mut guest, evidence, report)?;
-        let terminal = find_window(&d.guest.log(), "Terminal").ok_or("Terminal window id missing")?;
-        focus(&mut d, terminal)?;
-        let mark = d.mark();
-        d.type_line(app.open)?;
-        d.expect(
-            "the installed application opens after a full restart without reinstalling",
-            mark,
-            &format!("launched {} as isolated pid=", app.binary),
-        );
-        d.shot("app-store-02-reboot")?;
+        let mark = 0;
+        d.expect("the volume is not provisioned twice", mark, "provision: desktop applications already provisioned; nothing to do");
+        terminal(&mut d)?;
+        open_and_check(&mut d, HELP, "03-help-after-restart")?;
+        terminal(&mut d)?;
+        open_and_check(&mut d, CALCULATOR, "04-calculator-after-restart")?;
 
-        // Opening the application focused it, so commands go back to the
-        // Terminal before removal is typed.
-        focus(&mut d, terminal)?;
+        // Upgrade through the ordinary command from a downloaded package.
+        terminal(&mut d)?;
+        let mark = d.mark();
+        d.type_line(&format!("install /home/.stoatos/updates/{HELP}-{UPDATE_VERSION}.sapp --update"))?;
+        d.expect("Help upgrades to the newer package", mark, "installer: installed stoat-help 1.0.1");
+        d.shot("05-help-updated")?;
 
-        // Removal must also remove the launcher's ability to start it, and the
-        // failure must name the package rather than a bare missing file.
+        // Removal must take the launcher's ability to start it with it.
+        terminal(&mut d)?;
         let mark = d.mark();
-        d.type_line(&format!("uninstall {}", app.id))?;
-        d.expect("the package uninstalls", mark, &format!("installer: uninstalled {}", app.id));
+        d.type_line(&format!("uninstall {}", app(HELP).id))?;
+        d.expect("Help uninstalls", mark, &format!("installer: uninstalled {} ", app(HELP).id));
         let mark = d.mark();
-        d.type_line(app.open)?;
+        d.type_line("open help")?;
         d.expect(
-            "opening it again fails with the package name",
+            "opening it again names the package instead of a missing file",
             mark,
-            &format!("cannot launch {}: {} isn't installed. Install the {} package from Apps.", app.name, app.name, app.name),
+            "cannot launch Help: Help isn't installed. Install the Help package from Apps.",
         );
+        d.shot("06-help-removed")?;
         Ok(())
     })();
     let log = guest.log();
-    let _ = std::fs::write(evidence.join("serial-reboot.log"), &log);
+    let _ = std::fs::write(evidence.join("serial2.log"), &log);
+    let _ = guest.child.kill();
+    let _ = guest.child.wait();
+    result
+}
+
+fn third_boot(image: &Path, data: &Path, evidence: &Path, memory_mib: u32, tcg: bool, report: &mut Report) -> Result<()> {
+    let mut guest = boot(image, data, &evidence.join("serial3.log"), memory_mib, tcg)?;
+    let result = (|| -> Result<()> {
+        let mut d = driver(&mut guest, evidence, report)?;
+        let mark = 0;
+        d.expect("the uninstall survives a full restart", mark, "provision: desktop applications already provisioned; nothing to do");
+        terminal(&mut d)?;
+        let mark = d.mark();
+        d.type_line("open help")?;
+        d.expect(
+            "the removed application is not resurrected",
+            mark,
+            "cannot launch Help: Help isn't installed. Install the Help package from Apps.",
+        );
+        terminal(&mut d)?;
+        open_and_check(&mut d, CALCULATOR, "07-calculator-still-installed")?;
+        Ok(())
+    })();
+    let log = guest.log();
+    let _ = std::fs::write(evidence.join("serial3.log"), &log);
     let _ = guest.child.kill();
     let _ = guest.child.wait();
     result
@@ -338,7 +247,7 @@ fn latest_window(log: &str, needle: &str) -> Option<u32> {
 }
 
 fn finish(report: &Report, evidence: &Path, failure: &str) -> Result<()> {
-    let mut text = format!("StoatOS installed-application gate: {} checks, {} failed\n", report.rows.len(), report.failures());
+    let mut text = format!("StoatOS desktop-applications gate: {} checks, {} failed\n", report.rows.len(), report.failures());
     for (name, ok, detail) in &report.rows {
         text.push_str(&format!("[{}] {name} {detail}\n", if *ok { "PASS" } else { "FAIL" }));
     }

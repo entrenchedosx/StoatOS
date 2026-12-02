@@ -778,7 +778,7 @@ impl Desktop {
             }
             Outcome::LaunchInstalled(id) => {
                 crate::log::info!("desktop", "launcher: open installed app {id}");
-                match crate::process::spawn_installed(&id) {
+                match crate::process::spawn_installed(&id, None) {
                     Ok(pid) => crate::log::info!("desktop", "installed app {id} isolated pid={pid}"),
                     Err(error) => {
                         self.toasts.push(now_ms, "Couldn't open the app", &alloc::format!("{error}"));

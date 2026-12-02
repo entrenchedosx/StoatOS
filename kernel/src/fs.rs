@@ -85,6 +85,16 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
         let mut seed = RamFs::new();
         match copy_seed(&vfs, "/home", "/", &mut seed).and_then(|()| cowfs::mount(device, seed)) {
             Ok(mut diskfs) => {
+                // A volume prepared on the host (a fresh install, a validation
+                // image) is already formatted, so `cowfs::mount` ignores the
+                // seed above. Copy the image's `/home` files the volume does not
+                // have yet, before provisioning marks the volume as set up.
+                // Existing files are never replaced.
+                if diskfs.metadata("/.stoatos/desktop-provisioned").is_err()
+                    && let Err(error) = merge_seed(&vfs, "/home", "", &mut *diskfs)
+                {
+                    crate::log::warn!("storage", "/home seed merge incomplete: {error}");
+                }
                 if let Err(error) = stoat_vfs::identity::migrate_default_home(&mut *diskfs) {
                     crate::log::warn!("storage", "home migration paused ({error}); original files are retained under /home");
                 }
@@ -381,6 +391,31 @@ fn copy_seed(vfs: &Vfs, source: &str, target: &str, seed: &mut RamFs) -> stoat_v
                 copy_seed(vfs, &from, &to, seed)?;
             }
             NodeKind::File => seed.write_file(&to, &vfs.read_file(&from)?)?,
+        }
+    }
+    Ok(())
+}
+
+/// Copies every initramfs `/home` entry that `dest` does not already have.
+/// Used when a volume arrives already formatted, which is how a fresh
+/// installation receives the image's home files without overwriting anything
+/// the user owns.
+fn merge_seed(vfs: &Vfs, source: &str, target: &str, dest: &mut dyn FileSystem) -> stoat_vfs::Result<()> {
+    for entry in vfs.read_dir(source)? {
+        let from = format!("{source}/{}", entry.name);
+        let to = if target.is_empty() { format!("/{}", entry.name) } else { format!("{target}/{}", entry.name) };
+        match entry.kind {
+            NodeKind::Directory => {
+                if dest.metadata(&to).is_err() {
+                    dest.create_dir(&to)?;
+                }
+                merge_seed(vfs, &from, &to, dest)?;
+            }
+            NodeKind::File => {
+                if dest.metadata(&to).is_err() {
+                    dest.write_file(&to, &vfs.read_file(&from)?)?;
+                }
+            }
         }
     }
     Ok(())

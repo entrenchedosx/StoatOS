@@ -10,6 +10,7 @@ mod cbuild;
 mod cports;
 mod ctest;
 mod debugflow;
+mod desktoppkgs;
 mod devflow;
 mod edition;
 mod elfinspect;
@@ -817,7 +818,7 @@ pub fn build_image_with_resources(
     let mut app_bytes: Vec<(String, Vec<u8>)> = apps
         .iter()
         .filter(|(name, _)| *name != "stoat-code")
-        .filter(|(name, _)| image_includes_app(name) && !app_is_omitted(name))
+        .filter(|(name, _)| image_includes_app(name))
         .map(|(name, path)| Ok((format!("/bin/{name}.elf"), std::fs::read(path)?)))
         .collect::<Result<_>>()?;
     // C programs available from the Terminal in every image (those the caller
@@ -915,14 +916,14 @@ pub fn build_image_with_resources(
 /// `build_image_with_resources` and the installer images install it as
 /// `/etc/trusted-publishers`; without it the resulting system trusts nobody.
 pub fn default_trust_resource() -> Result<Option<(String, Vec<u8>)>> {
-    // A list made with `app-trust` wins; otherwise the publishers StoatOS ships
-    // trusting (the package repository's key) are installed.
+    // A list made with `app-trust` wins. Otherwise the image trusts the
+    // publishers StoatOS ships trusting (the package repository's key) plus the
+    // publisher of the in-tree desktop packages on the data volume.
     let made = util::build_dir().join("trusted-publishers");
-    let path = if made.is_file() { made } else { util::repo_root().join(pkgrepo::TRUST_FILE) };
-    if !path.is_file() {
-        return Ok(None);
+    if made.is_file() {
+        return Ok(Some((stoat_pkg::TRUST_FILE.to_string(), std::fs::read(&made)?)));
     }
-    Ok(Some((stoat_pkg::TRUST_FILE.to_string(), std::fs::read(&path)?)))
+    Ok(Some(desktoppkgs::trust_resource()?))
 }
 
 pub fn build_installer_images(release: bool, features: &[&str], resolution: Option<(u32, u32)>) -> Result<(PathBuf, PathBuf)> {
@@ -1209,18 +1210,9 @@ pub static ALLOW_DAMAGED_MEMBERS: std::sync::atomic::AtomicBool = std::sync::ato
 /// supplies them as signed packages instead. Empty for every ordinary image;
 /// `app-store` populates it so the installed-package launch path is exercised
 /// against an image that genuinely does not carry the executable.
-static OMITTED_APPS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// Leaves `name` out of every `build_image_with_resources` image built
 /// afterwards in this process.
-pub fn omit_app(name: &str) {
-    OMITTED_APPS.lock().expect("the omitted-app list is never poisoned").push(name.to_string());
-}
-
-fn app_is_omitted(name: &str) -> bool {
-    OMITTED_APPS.lock().expect("the omitted-app list is never poisoned").iter().any(|omitted| omitted == name)
-}
-
 /// Which userspace probes an image carries. The product and everyday-UX
 /// images ship only programs firmware or the acceptance scenario actually
 /// launches; the fault, interaction and adversarial suites keep the full probe
@@ -1257,9 +1249,12 @@ fn image_profile() -> ImageProfile {
 /// The applications a person needs in a product image. The boot self-test
 /// also launches the second list; it is part of the product's startup contract
 /// and therefore stays even though those ELFs look test-like.
+/// The desktop composition. Help, Calculator and About are deliberately absent:
+/// they ship as signed packages on the data volume (`desktoppkgs`) and are
+/// installed on first boot, so they no longer consume boot-module budget.
 const PRODUCT_APPS: &[&str] = &[
     "stoat-status", "stoat-terminal", "stoat-files", "stoat-notes", "stoat-code", "stoat-browser", "stoat-image", "stoat-installer",
-    "stoat-calculator", "stoat-help", "stoat-settings", "stoat-about", "stoat-processes",
+    "stoat-settings", "stoat-processes",
 ];
 const BOOT_SELFTEST_APPS: &[&str] = &[
     "worker-a",
@@ -1361,6 +1356,7 @@ fn userspace_flags() -> String {
 }
 
 pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
+    desktoppkgs::note_profile(release);
     let apps = build_userspace_outputs(release)?;
     check_app_isolation(&apps, release)?;
     Ok(apps)
