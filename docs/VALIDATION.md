@@ -52,8 +52,9 @@ radii, type hierarchy and dock language across the shell and bundled apps, and
 the settled launcher state with Reduce animations enabled. The host motion
 tests bound every token at 60 Hz, including an open-close-open cycle; the
 window tests cover settling a live transition. No acceleration or physical
-hardware was exercised. The image has 20 KiB of headroom, so future work must
-keep the token/motion modules lean.
+hardware was exercised. That run left 20 KiB of headroom. The later Phase 58
+packaging is the current artifact: **2,837 KiB**, **19 KiB headroom**, and a
+**5,921 KiB** payload; future work must keep the token/motion modules lean.
 
 ## Shell identity, motion and responsiveness pass (2 December 2026)
 
@@ -2896,39 +2897,6 @@ external SVG documents, SVG text/CSS/gradients/filters/`<use>`/animation, media,
 was not profiled separately; the gate counts items and pixels, not GPU or CPU time. YouTube, ChatGPT, itch.io
 games and BrowserBench/WebGL were not run. CPU/RSS sampling and real hardware were not used.
 
-## Phase 58 Window lifecycle motion, shared identity and discoverability (2 December 2026)
-
-QEMU 11.1/OVMF, TCG, Windows 11, 512 MiB guest, 1280x800 display. This pass completes the shared motion vocabulary
-for the whole window lifecycle, moves the remaining shell/app surfaces onto the shared identity tokens, and makes the
-shortcut reference and empty/focus states reachable. It does not add a new boot module.
-
-| Check | Result | Evidence |
-| --- | --- | --- |
-| Build | PASS | `cargo xtask build`; `build/final-build.log` |
-| Host tests | **67/67 kernel, 156/156 gfx, 71/71 client apps, 46/46 xtask, 7/7 other** | `cargo xtask test`; `build/final-test.log` |
-| UX gate | **389 checks, 0 failed** | `cargo xtask ux --tcg --mem 512`; `build/final-ux.log`, run 16 (`build/validation/debug-tcg-512m-ux-disk128m-run16`) |
-| App-platform gate | **68 checks, 0 failed** | `cargo xtask apps --tcg --mem 512`; `build/final-apps.log` |
-| Visual gate | **5 checks, 0 failed** | `cargo xtask visual --tcg --resolution 1280x800`; `build/final-visual.log` |
-| Image gate | **PASS, 2837 KiB** | `cargo xtask image`; `build/final-image.log`; budget 2856 KiB (19 KiB headroom), boot payload 5921 KiB |
-| Branding | **0 findings / 6,876 files** | `python scripts/check_branding.py`; `build/final-branding.log` |
-| Rustfmt | PASS | `rustfmt --check --edition 2024` on every changed `.rs` file |
-| Window lifecycle motion | PASS | `C6a the maximise transition runs through the shared motion model`; `G1b reduced motion settles the window lifecycle without animation frames` in `build/final-ux.log`; all lifecycle transitions are covered by `wm::motion` tests |
-| App-switch overlay | PASS, captured | `04-19-app-switch.png` shows three live cards while Alt is held; `03-...` app-switch checks passed |
-| Open / close / maximize / minimize / restore | PASS, captured | `04-27-window-opening.png`, `04-26-window-closing.png` (receding ghost), `04-20-window-maximized.png`, `04-21-show-desktop-minimized.png`, `04-22-show-desktop-restored.png` |
-| Reduced motion lifecycle | PASS, captured | `04-23-reduced-maximized.png`, `04-24-reduced-minimized.png`, `04-25-reduced-restored.png`; the reduced segment contains no `motion settled after` line |
-| Shortcut reference | PASS, captured | `G7 F1 opens the Desktop shortcuts reference`; `04-28-shortcut-reference.png` shows Help filtered to Desktop shortcuts with F1 documented in the body |
-| Focus indication | PASS, captured | `04-11-settings-keyboard.png` shows the accent two-pixel focus ring around the Reduce animations toggle |
-| Shared empty state | PASS, captured | `04-29-image-empty.png` shows the raised card, accent rule, title and guidance; Files, Processes, Help, Code compatibility and the external placeholder use the same `widgets::empty_state` |
-| Token ownership | PASS | Window open/close/focus/lift/minimise/restore/maximise use `ui::motion::window` through `wm::motion::WindowAnim`; `wm::WindowManager::place_with` selects `MAXIMIZE`/`RESTORE` from the old and new state |
-| No ad-hoc motion in shell/apps | **0** | grep for `Duration::from_millis`/`from_micros` in `kernel/src/{desktop,wm,apps}` and `crates/stoat-client-apps/src/apps`, excluding the CSS engine, finds none |
-| No bespoke colours in product chrome/app surfaces | **0** | grep for `Color::hex`/`Color::rgb` outside `ui::theme`, icon art, wallpaper scenes, glass material, cursor art, the diagnostic Glass Lab, the browser CSS/SVG engine, PDF colour conversion and tests finds none |
-| No hardcoded radii in shell/apps | **0** | grep for numeric radii passed to `fill/stroke_rounded_rect` outside `theme::metrics` finds none |
-| No hardcoded type sizes in shell/apps | **0** | grep for `FontFace`/`font_size:` outside `theme::Fonts`, the browser engine and PDF finds none |
-| Initramfs reclaim | **8 KiB reclaimed** | stale `status.txt` removed; implicit tar directories; seed text packed with `.z`; final product 2837 KiB (19 KiB headroom) |
-
-Not measured in this phase: hardware acceleration, real hardware, or frame timing on a GPU. The motion evidence is the
-shared model, QEMU captures and the 60 Hz frame-budget tests, not a frame profiler.
-
 ## Phase 55 Stoat Browser genuine JavaScript execution (27 November 2026)
 
 QEMU 11.1/OVMF, TCG, Windows 11, 1024 MiB guest, 128 MiB writable data disk, 1280x800 display. The
@@ -2955,3 +2923,44 @@ Not supported or not measured: event listeners/dispatch, the event loop, timers,
 promises/microtasks, ES modules, `fetch`/XHR/WebSocket, storage, canvas/WebGL, media, same-origin/site isolation,
 web fonts, JPEG/GIF/WebP, external SVG documents, HTTP/2, and the CSS gaps recorded in Phase 54. This is genuine
 SpiderMonkey execution through a DOM shim, not a Gecko DOM, host forwarding or a site-specific workaround.
+
+## Phase 58 Window lifecycle motion, shared identity and discoverability (2 December 2026)
+
+QEMU 11.1/OVMF, TCG, Windows 11, 512 MiB guest, 1280x800 display. This pass completes the shared motion vocabulary
+for the whole window lifecycle, moves the remaining shell/app surfaces onto the shared identity tokens, and makes the
+shortcut reference and empty/focus states reachable. It does not add a new boot module.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Build | PASS | `cargo xtask build`; `build/final-build2.log` |
+| Host tests | **67/67 kernel, 156/156 gfx, 71/71 client apps, 46/46 xtask, 7/7 other** | `cargo xtask test`; `build/final-test2.log` |
+| UX gate | **389 checks, 0 failed** | `cargo xtask ux --tcg --mem 512`; `build/final-ux.log`, run 16 (`build/validation/debug-tcg-512m-ux-disk128m-run16`) |
+| App-platform gate | **68 checks, 0 failed** | `cargo xtask apps --tcg --mem 512`; `build/final-apps.log` |
+| Visual gate | **5 checks, 0 failed** | `cargo xtask visual --tcg --resolution 1280x800`; `build/final-visual.log` |
+| Image gate | **PASS, 2837 KiB** | `cargo xtask image`; `build/final-image2.log`; budget 2856 KiB (19 KiB headroom), boot payload 5921 KiB |
+| Branding | **0 findings / 6,876 files** | `python scripts/check_branding.py`; `build/final-branding2.log` |
+| Rustfmt | PASS | `rustfmt --check --edition 2024 --config skip_children=true` on every changed `.rs` file |
+| Window lifecycle motion | PASS | `C6a the maximise transition runs through the shared motion model`; `G1b reduced motion settles the window lifecycle without animation frames` in `build/final-ux.log`; all lifecycle transitions are covered by `wm::motion` tests |
+| App-switch overlay | PASS, captured | `C1`/`C2` in `build/final-ux.log` assert Alt+Tab focus changes; `04-19-app-switch.png` shows the live cards while Alt is held. The overlay's paint is not separately asserted. |
+| Open / close / maximize / minimize / restore | Captured; C6a/G1b assert maximize/reduced | `04-27-window-opening.png`, `04-26-window-closing.png` (receding ghost), `04-20-window-maximized.png`, `04-21-show-desktop-minimized.png`, `04-22-show-desktop-restored.png` |
+| Reduced motion lifecycle | PASS, captured | `04-23-reduced-maximized.png`, `04-24-reduced-minimized.png`, `04-25-reduced-restored.png`; the reduced segment contains no `motion settled after` line |
+| Shortcut reference | PASS, captured | `G7 F1 opens the Desktop shortcuts reference`; `04-28-shortcut-reference.png` shows Help filtered to Desktop shortcuts with F1 documented in the body |
+| Shortcut menu entry | Implemented, partially checked | `desktop::open_desktop_menu` adds **Keyboard shortcuts / F1** and `menu_event` index 4 opens the Help topic; UX `F2` asserts the menu opens and dismisses, but does not select this item |
+| Focus indication | Visual capture only | `04-11-settings-keyboard.png` shows the accent two-pixel focus ring around the Reduce animations toggle; UX does not assert the ring |
+| Shared empty state | Visual capture only | `04-29-image-empty.png` shows the raised card, accent rule, title and guidance; Files, Processes, Help, Code compatibility (`code_host.rs`) and the external placeholder (`external.rs`) call `widgets::empty_state` |
+| Motion vocabulary owner | PASS | `kernel/src/ui/motion.rs` owns `OVERLAY_OPEN`, `DOCK_*`, tooltip delay, `window::{OPEN, APPEAR, CLOSE, FOCUS, LIFT, MINIMIZE, GEOMETRY, MAXIMIZE, RESTORE}`, the scale/rise/minimized-size constants, and the root-level `*_BUDGET_FRAMES` / `BUDGET_FRAME_MS` caps; Alt+Tab reuses `FOCUS`/`MINIMIZE` through `WindowManager::cycle_focus` rather than defining a private token |
+| Window lifecycle owner | PASS | `kernel/src/wm/motion.rs::WindowAnim::open`/`close`/`set_minimized`/`set_focused`/`set_carried`/`move_from_with` own the per-window springs and `geo_cfg`; `wm::WindowManager::place_with` selects `MAXIMIZE` for a new maximised state, `RESTORE` for maximised/minimised to normal, and `GEOMETRY` otherwise |
+| App-switch owner | PASS | `wm::WindowManager::cycle_focus`/`switch_candidates` record and order the session, `desktop::switcher::paint` paints the overlay, and the selected window uses `FOCUS`/`MINIMIZE` rather than a private token |
+| Reduced-motion owner | PASS | `Desktop::apply_settings` calls `WindowManager::set_reduce_motion`; `WindowAnim::settle` snaps every window and ghost, while `motion::enter`/`retarget` are the snap points for other springs |
+| Chrome and syntax colour owners | PASS | `theme::chrome` (`kernel/src/ui/theme.rs`) owns window-control, maximised-title-bar and boot/panic colours; `theme::syntax` owns `COMMENT`/`STRING`/`NUMBER`/`KEYWORD`/`PREPROCESSOR` |
+| Empty and focus widget owners | PASS | `kernel/src/ui/widgets.rs::empty_state` and `widgets::focus_ring`; Settings calls the ring from its `toggle_row` painting |
+| F1 and tooltip entry points | PASS | `Desktop::key` maps F1 to `open_app(AppKind::Help, Some("shortcuts"))`; `open_desktop_menu` and `menu_event` own the menu route; `Desktop::tooltip_target` exposes the clock tooltip; `apps::help::TOPICS` owns the **Desktop shortcuts** topic |
+| No ad-hoc motion in shell/apps | **0** | grep for `Duration::from_millis`/`from_micros` in `kernel/src/{desktop,wm,apps}` and `crates/stoat-client-apps/src/apps`, excluding the CSS engine, finds none |
+| No bespoke colours in product chrome/app surfaces | **0** | grep for `Color::hex`/`Color::rgb` outside `ui::theme`, icon art, wallpaper scenes, glass material, cursor art, the diagnostic Glass Lab, the browser CSS/SVG engine, PDF colour conversion and tests finds none |
+| No hardcoded radii in shell/apps | **0** | grep for numeric radii passed to `fill/stroke_rounded_rect` outside `theme::metrics` finds none |
+| No hardcoded type sizes in shell/apps | **0** | grep for `FontFace`/`font_size:` outside `theme::Fonts`, the browser engine and PDF finds none |
+| Image-size policy owner | PASS | `xtask/src/main.rs` owns `MODULE_BUDGET_KIB=2856` and `PAYLOAD_BUDGET_KIB=9216`; `xtask/src/image.rs::build_initramfs`/`walk` own packing, implicit directories and `.z` seed compression, and `verify_round_trip` owns round-trip verification. Final product 2837 KiB (19 KiB headroom), payload 5921 KiB |
+| Initramfs reclamation | **7 KiB removed from the 2,844 KiB peak** | stale `status.txt` removed; implicit tar directories; seed text packed with `.z` at >=256 bytes when it saves >=64 bytes; app ELFs packed at >=1,024 bytes |
+
+Not measured in this phase: hardware acceleration, real hardware, or frame timing on a GPU. The motion evidence is the
+shared model, QEMU captures and the 60 Hz frame-budget tests, not a frame profiler.

@@ -103,6 +103,8 @@ changes both dialects at once:
 | --- | --- |
 | `theme::palette` | Semantic light/dark roles (`surface`, `surface_sunken`, `text`, `border`, `danger`, `selection`, …) and terminal colours. Never hard-code a surface colour in an app. |
 | `theme::Theme` | The user's accent and the derived `accent_hi`, `accent_lo` and `on_accent` colours. |
+| `theme::chrome` | Window-control colours (`CONTROL_CLOSE`, `CONTROL_MAXIMIZE`, `CONTROL_MINIMIZE`, `CONTROL_INACTIVE`), the maximised title-bar body (`TITLEBAR_MAXIMIZED`) and the boot/panic ink (`BOOT_*`, `PANIC_*`). Window chrome and boot screens consume these; they are the canonical chrome colours. |
+| `theme::syntax` | Semantic code roles (`COMMENT`, `STRING`, `NUMBER`, `KEYWORD`, `PREPROCESSOR`). The Code editor consumes these; they are the canonical syntax colours. |
 | `theme::Fonts` | Type roles: `TITLE`, `SECTION`, `LABEL`, `STRONG`, `BODY`, `SMALL`, `CAPTION`, `CODE`. Sizes belong here, not in call sites. |
 | `theme::metrics` | The 4-pixel spacing scale (`SPACE_1`…`SPACE_6`), radii (`RADIUS_XS`…`RADIUS_PILL`), shared control/row/menu geometry, page and dialog padding. |
 | `theme::surfaces` | The glass material for a role: `WINDOW`, `PANEL`, `DOCK`, `LAUNCHER`, `MENU`, `DIALOG`, `TOOLTIP`, `NOTIFICATION`. |
@@ -110,9 +112,11 @@ changes both dialects at once:
 
 Shell components and the bundled Files, Notes, Settings, Help, Terminal,
 StoatSheet, Processes and launcher surfaces consume those roles; their private
-colour, radius, padding and font-size constants have been deleted. A new app
-should start from `surfaces`, `metrics` and `Fonts` rather than inventing a
-palette. This is intentionally a token module, not a UI framework.
+chrome colour, radius, padding and font-size constants have been deleted. Icon
+artwork, wallpaper scenes, glass material and cursor art are separate drawing
+owners, not surface palettes. A new app should start from `surfaces`, `metrics`
+and `Fonts` rather than inventing a palette. This is intentionally a token
+module, not a UI framework.
 
 `kernel/src/ui/motion.rs` is the one motion vocabulary:
 
@@ -122,7 +126,8 @@ palette. This is intentionally a token module, not a UI framework.
 | `DOCK_FOLLOW` / `DOCK_BOUNCE` | Dock magnification and launch acknowledgement. |
 | `TOOLTIP_DELAY_MS` | Hover delay before a tooltip is revealed. |
 | `TOAST_SLIDE_MS` | Notification card slide. |
-| `window::{OPEN, APPEAR, CLOSE, FOCUS, LIFT, MINIMIZE, GEOMETRY, MAXIMIZE, RESTORE}` | Window chrome; consumed by `wm/motion.rs`, which keeps the dedicated `WindowAnim` model and re-exports these as `wm::motion::cfg`. `WINDOW_*_BUDGET_FRAMES` bound the same lifecycle at 60 Hz. |
+| `window::{OPEN, OPEN_SCALE, OPEN_RISE, APPEAR, CLOSE, CLOSE_SCALE, CLOSE_RISE, FOCUS, LIFT, MINIMIZE, MINIMIZED_SIZE, GEOMETRY, MAXIMIZE, RESTORE}` | Window chrome; consumed by `wm/motion.rs`, which keeps the dedicated `WindowAnim` model and re-exports the spring configs as `wm::motion::cfg`. Alt+Tab has no separate token: it retargets `FOCUS` on the selected window and `MINIMIZE` when restoring one. |
+| `WINDOW_OPEN_BUDGET_FRAMES`, `WINDOW_CLOSE_BUDGET_FRAMES`, `WINDOW_MINIMIZE_BUDGET_FRAMES`, `WINDOW_MAXIMIZE_BUDGET_FRAMES`, `WINDOW_RESTORE_BUDGET_FRAMES`, `FOCUS_BUDGET_FRAMES` | Root-of-module 60 Hz frame caps for the lifecycle and focus transitions. `BUDGET_FRAME_MS` is the 16 ms quantum used by the tests; the caps are not per-window settings. |
 
 `enter(reduced)` starts an entering spring and `retarget(spring, target,
 reduced)` changes one mid-flight. They are the only supported ways to start or
@@ -140,33 +145,47 @@ ghost. Turning it off restores normal springs. New motion code must use
 `motion::enter`/`motion::retarget` (or the window manager's `WindowAnim`) and
 must not advance a frame after the setting changes merely to reach rest.
 
-The window manager selects `MAXIMIZE` or `RESTORE` from the old and new
-`WindowState` in `place_with`; the same tokens govern a title-bar double-click,
-a Super+Up/Super+Down shortcut, a snap and a taskbar action. Close, minimize and
-show-desktop leave a receding glass ghost animated by `CLOSE`/`MINIMIZE`, so the
-destination of a disappearing window stays legible. The reduced-motion QEMU
-check maximises, restores and minimises a live Settings window and asserts that
-no window animation frame ran.
+#### Window lifecycle owners
+
+| Transition | Owner and path |
+| --- | --- |
+| Open / close | `wm::motion::WindowAnim::open` / `close` in `kernel/src/wm/motion.rs`; `OPEN`/`APPEAR` and `CLOSE` come from `ui::motion::window`. Close keeps a receding `Ghost` whose animation is the same `WindowAnim` model. |
+| Minimise / restore | `WindowAnim::set_minimized`; `MINIMIZE` drives the collapse, `MINIMIZED_SIZE` sets its destination size, and restoring a minimised window from the taskbar or Alt+Tab calls `WindowManager::focus_window`. |
+| Maximise / restore | `WindowAnim::move_from_with` stores the selected token in `geo_cfg`; `WindowManager::place_with` chooses `MAXIMIZE` when the new state is `WindowState::Maximized`, `RESTORE` when a maximised or minimised window returns to `WindowState::Normal`, and `GEOMETRY` otherwise. |
+| Focus / unfocus | `WindowManager::set_focus` (also reached from `focus_window`) calls `WindowAnim::set_focused`; the `FOCUS` token drives the emphasis. Dragging uses `set_carried` and `LIFT`. |
+| App switch | `WindowManager::cycle_focus` records a `SwitchSession`; `switch_candidates` supplies `desktop::switcher::paint`, and the selected window's focus (or its `MINIMIZE` restore) uses the same focus/minimise tokens. The switcher overlay itself paints immediately while Alt is held; it has no private timing constant. |
+| Reduced motion | `Desktop::apply_settings` calls `WindowManager::set_reduce_motion(true)`; that calls `WindowAnim::settle` for every window and ghost, and future `open`/`close`/`set_minimized`/`set_focused`/`set_carried`/`move_from_with` calls snap. `motion::enter` and `motion::retarget` are the equivalent snap points for non-window springs. |
+
+The reduced-motion QEMU check maximises, restores and minimises a live Settings
+window and asserts that no window animation frame ran. It does not assert the
+switcher overlay's paint timing; the overlay is a still paint, not a timed
+transition.
 
 ### Identity, empty states and discoverability
 
 Boot, the desktop shell, window chrome, the launcher, the dock and every
-bundled application use `theme::chrome`, `theme::syntax`, `palette`, `Fonts`,
-`metrics`, `surfaces` and the user's accent. `chrome` owns the window-control
-colours and the boot/panic ink; `syntax` owns semantic code colours. A surface
+bundled application use the token rows above and the user's accent. A surface
 that needs a new colour, radius or type size adds a token here instead of a
 private constant.
 
-Empty, loading and error surfaces use `widgets::empty_state` (a raised card, an
-accent rule, a short title and one line of guidance) instead of a blank region.
-Files, Processes, Help, the Image/PDF viewer, Code's compatibility page and the
-external-app placeholder share it. Keyboard focus uses `widgets::focus_ring`,
-which draws the two-pixel accent ring at the control's radius.
+Empty, loading and error surfaces use `widgets::empty_state` in
+`kernel/src/ui/widgets.rs` (a raised card, an accent rule, a short title and one
+line of guidance) instead of a blank region. Files, Processes, Help, the
+Image/PDF viewer, Code's compatibility page (`kernel/src/apps/code_host.rs`) and
+the external-app placeholder (`kernel/src/apps/external.rs`) share it. Settings'
+toggle rows use `widgets::focus_ring` in the same module, which draws the
+two-pixel accent ring at the control's radius; other applications still use
+their own selection/focus painting, so this is not a global focus widget yet.
 
-F1 opens Help filtered to **Desktop shortcuts** from any desktop state; the
-desktop context menu contains the same **Keyboard shortcuts** entry, and Help's
-shortcut topic names F1. The desktop-menu entry, the F1 route and the visible
-focus ring are part of the `cargo xtask ux` gate.
+F1 is handled by `Desktop::key` in `kernel/src/desktop/mod.rs`, which calls
+`open_app(AppKind::Help, Some("shortcuts"))`; `Desktop::open_desktop_menu`
+contains **Keyboard shortcuts / F1** and its index-four `menu_event` arm opens
+the same Help topic. The topic is `apps::help::TOPICS` **Desktop shortcuts** in
+`kernel/src/apps/help.rs`, which documents F1. `Desktop::tooltip_target` exposes
+the same discovery through the taskbar clock tooltip. The UX gate checks the F1
+route (G7) and opening/dismissing the desktop menu (F2); it does not select the
+menu item and does not assert the focus-ring paint, which is captured manually
+as `04-11-settings-keyboard.png`.
 
 ### Responsiveness budgets
 
@@ -202,6 +221,30 @@ mark in the panel, a real launcher search field with a keyboard hint and empty
 state, and the wallpaper descriptor in Settings make the current context and
 the effect of a choice visible without adding decorative controls that do
 nothing.
+
+### Boot image size policy
+
+The product initramfs limit is `MODULE_BUDGET_KIB = 2856` in
+`xtask/src/main.rs`; the kernel-plus-initramfs payload limit is
+`PAYLOAD_BUDGET_KIB = 9216`. The committed product image is **2,837 KiB** with
+**19 KiB of headroom** and a **5,921 KiB** payload. `cargo xtask image` is the
+gate; `xtask/src/image.rs::build_initramfs` owns the archive and
+`verify_round_trip` proves every packed member still inflates to its original
+path and bytes.
+
+Growth is paid for before the limit is approached, not by raising the limit:
+
+* remove a stale or duplicated first-run file (the obsolete
+  `Documents/status.txt` was removed this way);
+* omit explicit tar directory entries, because `tar::unpack_with` creates every
+  parent through `create_dir_all` (the `walk` function in `xtask/src/image.rs`);
+* pack seed files at or above 256 bytes with the existing `.z` convention when
+  it saves at least 64 bytes, and pack ELFs at or above `COMPRESS_FROM_BYTES`
+  (1,024 bytes); the kernel inflates `.z` members for both.
+
+`docs/BOOT_MEMORY.md` keeps the measured history of the limit and its
+128 MiB boot tests. A change that needs more room must reclaim bytes through
+the mechanisms above or reduce the programs themselves.
 
 ## Capability status
 
