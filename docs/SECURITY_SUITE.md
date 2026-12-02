@@ -2,7 +2,8 @@
 
 StoatOS ships two security tools in the Security edition (ENT and YARA) and the
 package repository carries a wider, installable set. `cargo xtask secsuite`
-builds ten genuine upstream tools, signs each as its own `.sapp`, generates the
+builds thirteen genuine tools (twelve ports of upstream projects and one
+original StoatOS implementation), signs each as its own `.sapp`, generates the
 signed repository index for the set, and proves all of it in a guest.
 
 ```text
@@ -10,10 +11,11 @@ cargo xtask secsuite --tcg --mem 512      # build, package, install, run, reboot
 cargo xtask secsuite --build-only         # build and index only
 ```
 
-The guest runs `install help` (which must list the ten), installs each package by
-name from the signed index, runs it on a controlled fixture, reboots, checks the
-tools are still installed and run again, and uninstalls them. Verified
-30 November 2026: **62 checks, 0 failed** over two boots
+The guest runs `install help` (which must list all thirteen), installs each
+package by name from the signed index, runs it on a controlled fixture, tries a
+tampered copy of a package and requires the installer to refuse it, reboots,
+checks the tools are still installed and run again, and uninstalls them.
+Verified 1 December 2026: **89 checks, 0 failed** over two boots
 (`docs/VALIDATION.md`).
 
 ## What each tool answers
@@ -30,10 +32,17 @@ tools are still installed and run again, and uninstalls them. Verified
 | `rhash` | [rhash/RHash](https://github.com/rhash/RHash) | 1.4.5 | Integrity | "Does this artefact match its manifest?" Computes MD5, SHA-1/2/3, BLAKE2, CRC32 and others, and verifies hash files against the files they name. |
 | `dump-pe` | [trailofbits/pe-parse](https://github.com/trailofbits/pe-parse) | 2.1.1 | Malware Analysis | "What is inside this Windows executable?" Parses PE32/PE32+, section table, imports, exports, relocations and entry-point bytes. |
 | `cstool` | [capstone-engine/capstone](https://github.com/capstone-engine/capstone) | 5.0.3 | Malware Analysis | "What does this shellcode do?" Disassembles x86/x86-64 bytes into mnemonics and operands with Capstone. |
+| `passwdqc` | [Openwall passwdqc](https://www.openwall.com/passwdqc/) | 2.0.3 | Credential Auditing | "Would this passphrase survive a real policy?" `pwqcheck` scores length, character classes, repetition, common substrings and an optional word/deny list; `pwqgen` generates multi-word passphrases from the same policy. |
+| `stoat-pcap` | StoatOS contributors; design inspired by [tcpdump/libpcap](https://www.tcpdump.org/) and [Wireshark](https://www.wireshark.org/) | 1.0.0 | Network Analysis | "What is in this capture, and is any of it damaged?" Parses classic pcap offline: Ethernet, IPv4 header checksums, TCP/UDP/ICMP, DNS questions, HTTP requests and TLS ClientHello SNI, and reports malformed or truncated records with a failing exit status. |
+| `brssl` | [BearSSL](https://www.bearssl.org/) | 0.6 | Certificate Tools | "Who issued this certificate, and does this chain reach a trust anchor?" Parses X.509 certificates, private keys and trust anchors, builds chain C code, and verifies a leaf against a CA with BearSSL's validated parser. |
 
 The existing `ent` (entropy/statistics) and `yara` (rule matching) complete the
 set. Each package has no capabilities, no dependencies and runs as an ordinary
 Ring 3 process with the same permissions as any other installed application.
+`passwdqc`, `stoat-pcap` and `brssl` are command-line tools whose packages carry
+no desktop launcher; the Terminal reaches them under
+`/home/stoat/Applications/<id>/bin/` because the desktop reserves typed
+`stoat-*` names for GUI applications.
 
 ## Where the sources come from
 
@@ -51,8 +60,8 @@ so its archive checksum keeps its meaning.
 
 ## Build-time adaptations
 
-No source file in the archive is edited for StoatOS except one redundant
-declaration:
+No upstream source file is edited for StoatOS except one redundant
+declaration and BearSSL's dispatcher (both described below):
 
 * `foremost` declares `extern int errno;` in `api.c`. This C library's errno is
   thread-local (the kernel gives each thread a TLS block), and a non-thread-local
@@ -84,6 +93,29 @@ declaration:
   advertises x16/x32/x64 and does not claim ARM, MIPS or other decoders.
 * `xxhsum` does not build the optional x86 dispatch object: the target is one
   fixed x86-64 ABI, so there is no runtime CPU selection to make.
+* `passwdqc` is compiled from its real checker, wordset and generator sources
+  with the archive's own `passwdqc.conf`. The only library work was POSIX
+  account enumeration (`setpwent`, `getpwent`, `endpwent`), which exposes the
+  fixed root and stoat accounts. `pwqcheck` reads its candidates from the pipe
+  exactly as intended.
+* `brssl` is compiled with BearSSL's own library and offline tools. Its `client`
+  and `server` commands need a resolver and a trust-store UI this system does
+  not have, so those two branches are removed from the dispatcher and help text
+  (in `build/secsuite/brssl/brssl.c`, not the archive); `skey`, `ta`, `chain`
+  and `verify` remain. The build also sets BearSSL's own `BR_USE_UNIX_TIME`:
+  the guest has a valid RTC and `time()`, but its compiler defines no POSIX
+  feature macro, which otherwise produced `BR_ERR_X509_TIME_UNKNOWN` for every
+  verification. Omitting a command that cannot work is better than advertising
+  it.
+* `stoat-pcap` is not a port: it is an original MIT implementation for this
+  system, built from `userland/ports/stoat-pcap/`. The pcap and protocol layouts
+  come from their public specifications; tcpdump/libpcap and Wireshark are
+  credited as the practice it follows, not as copied sources.
+* **Radamsa was deliberately not added.** Its published generated C assumes a
+  full POSIX runtime (fcntl record locks, POSIX clocks, `mknod`, wait flags and
+  termios state) that this system does not provide. Defining those constants
+  without implementations would have produced a tool whose advertised
+  facilities fail at runtime, so the port was dropped rather than faked.
 
 ## Limits, stated plainly
 
@@ -96,9 +128,21 @@ declaration:
   modes would either fail or have to be removed. Shipping a version that
   silently lacks advertised features was worse than leaving it out. `rhash`
   and `xxhsum` cover digest and manifest auditing; `foremost` covers carving.
-* **No in-OS download.** The packages are staged into the image (or fetched on
-  the host with `cargo xtask get`) until the HTTPS fetch path lands. `pkg update`
-  verifies the index the system has; it does not fetch a new one.
+* **Downloads are user-mediated.** `install <name>` opens the signed catalogue's
+  download in Browser; after the user saves it, StoatPKG checks the complete
+  archive hash against the signed index before installing. There is no
+  unattended background downloader, and an index the user has not saved is not
+  fetched automatically.
+* **`stoat-pcap` is offline and bounded.** Classic pcap only (not pcapng),
+  Ethernet or raw IPv4, no TCP reassembly, no compressed DNS names and no IPv6
+  transport parsing. It reads cleartext TLS ClientHello metadata; it does not
+  decrypt traffic. Its exit status distinguishes a clean capture (0) from an
+  unreadable file (1) and a malformed/truncated packet (2).
+* **`brssl` does not make TLS connections here.** Certificate, key, trust-anchor,
+  chain and verification commands are present; the `client` and `server`
+  commands are not built. It verifies signatures and validity against the CA
+  files it is given; it does not consult a system trust store or fetch
+  revocation data.
 * **Argon2 is single-lane** in this build. Salts, parameters and the encoded
   format are standard, so a hash produced here verifies anywhere.
 * These tools analyse files the user supplies. None of them claims to detect
@@ -106,8 +150,8 @@ declaration:
 
 ## Library surface added for these ports
 
-The ports needed six ordinary POSIX/BSD entry points that the C library did not
-have. They are real implementations, not stubs:
+The ports needed several ordinary POSIX/BSD entry points that the C library did
+not have. They are real implementations, not stubs:
 
 | Interface | Notes |
 | --- | --- |
@@ -117,6 +161,7 @@ have. They are real implementations, not stubs:
 | `S_ISBLK`, `S_ISSOCK`, BSD `u_int*_t` | Standard type and stat macros so portable forensic code compiles; they correctly report false here. |
 | `mktemp` | Reserves a unique name with `mkstemp`'s `O_EXCL` check, then releases it; jhead calls it only to obtain a temporary thumbnail name. The check-then-use race is inherent to `mktemp`, so callers that can use `mkstemp` should do so. |
 | `sys/param.h` | BSD `MIN`/`MAX`/`howmany`/`roundup`, `MAXPATHLEN` and the endianness macros portable forensic code expects. |
+| `setpwent`, `getpwent`, `endpwent` | Enumerate the fixed account view (root and stoat) in the usual one-shot cycle. There is no editable passwd file, and the two entries are the real identities this system presents. |
 | 128 MiB single allocation | The allocator raised its per-request ceiling from 16 MiB to 128 MiB. `foremost` reads a 100 MiB chunk by default and does not check the allocation; the kernel already reserved far larger ranges and commits frames on first touch. |
 
 The linker script also starts the thread-local data section on a page boundary.
@@ -126,12 +171,19 @@ storage, and the loader requires every LOAD segment to be page aligned.
 ## Verifying a package by hand
 
 ```text
-install help                     # the ten names, marked ready
+install help                     # the thirteen names, marked ready
 install ssdeep
 run /home/stoat/Applications/ssdeep/bin/ssdeep /usr/share/security/sample.bin
 ssdeep -V                        # 2.13
 install rhash
 rhash --brief --skip-ok -c /usr/share/security/hashme.sha256   # Everything OK
+install passwdqc
+printf 'hunter2\n' | /home/stoat/Applications/passwdqc/bin/pwqcheck -1
+install stoat-pcap
+/home/stoat/Applications/stoat-pcap/bin/stoat-pcap /usr/share/security/audit.pcap
+install brssl
+/home/stoat/Applications/brssl/bin/brssl verify -CA /usr/share/security/tls-ca.pem \
+  /usr/share/security/tls-leaf.pem                 # Validation success
 pkg verify
 ```
 

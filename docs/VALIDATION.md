@@ -21,19 +21,19 @@ Entries dated before the StoatOS migration describe runs from the project's
 prior identity. Some command and component names now follow the current source.
 See [IDENTITY_MIGRATION.md](IDENTITY_MIGRATION.md) for the new guest runs.
 
-## Security tool suite (30 November 2026)
+## Security tool suite (1 December 2026)
 
-`cargo xtask secsuite` builds ten genuine upstream tools against the StoatOS C
-library, signs each as its own `.sapp`, generates the signed repository index and
-runs a two-boot guest scenario. Source pins, licences, adaptations and limits are
-in [SECURITY_SUITE.md](SECURITY_SUITE.md).
+`cargo xtask secsuite` builds thirteen genuine security tools against the StoatOS
+C library, signs each as its own `.sapp`, generates the signed repository index
+and runs a two-boot guest scenario. Source pins, licences, adaptations and limits
+are in [SECURITY_SUITE.md](SECURITY_SUITE.md).
 
 | Run | Result |
 | --- | --- |
-| `cargo xtask secsuite --tcg --mem 512` | **62 checks, 0 failed** over two boots. `install help` reported the ten-package catalogue; all ten installed from the signed index; `ssdeep -V` printed 2.13 and hashed the 8 KiB fixture; `foremost` carved the embedded PNG and its audit said `png:= 1`; `pngcheck` accepted a valid PNG and named the `IDAT` CRC error in a corrupted one; `argon2` derived an Argon2i hash from a piped password; `XORSearch` found the XOR-obfuscated marker; `xxhsum` printed the pinned XXH64 `c955cf3287bca7e4`; `jhead -nofinfo` read `Camera make  : StoatOS` from the EXIF fixture; `rhash --brief --skip-ok -c` printed `Everything OK`; `dump-pe` reported `Sec Name: .text` for the crafted PE32+; `cstool x64 4831c0c3` decoded `xor rax, rax`; `pkg verify` passed; after rebooting, all ten were still installed, each of the five new tools ran again, and all ten uninstalled cleanly |
+| `cargo xtask secsuite --tcg --mem 512` | **89 checks, 0 failed** over two boots. `install help` reported the thirteen-package catalogue and all thirteen installed from the signed index; an altered copy of a package in Downloads was refused because its checksum no longer matched; `ssdeep -V` printed 2.13 and hashed the 8 KiB fixture; `foremost` carved the embedded PNG and its audit said `png:= 1`; `pngcheck` accepted a valid PNG and named the `IDAT` CRC error in a corrupted one; `argon2` derived an Argon2i hash from a piped password; `XORSearch` found the XOR-obfuscated marker; `xxhsum` printed the pinned XXH64 `c955cf3287bca7e4`; `jhead -nofinfo` read `Camera make  : StoatOS`; `rhash --brief --skip-ok -c` printed `Everything OK`; `dump-pe` reported `Sec Name: .text`; `cstool x64 4831c0c3` decoded `xor rax, rax`; `passwdqc` rejected `hunter2` with its classes-for-length reason and accepted `correct horse battery staple`; `stoat-pcap` read the HTTP request, DNS question and TLS SNI from a classic pcap, flagged a bad IPv4 checksum and a truncated record with exit status 2; `brssl verify` validated the leaf against its CA and rejected a leaf signed by a different CA; `pkg verify` reported 13 verified, 0 refused, 13 installed; after rebooting, all thirteen were still installed, the new tools ran again, and all thirteen uninstalled cleanly |
 | `cargo test -p stoat-pkg` | **33 passed, 0 failed** |
-| `cargo test -p xtask --bin xtask` | **45 passed, 0 failed** |
-| `cargo xtask image` | initramfs **2822 KiB** of the **2856 KiB** budget; the packages are staged only in the validation image, so the product image is unchanged |
+| `cargo test -p xtask --bin xtask` | **46 passed, 0 failed** |
+| `cargo xtask image` | initramfs **2823 KiB** of the **2856 KiB** budget; the packages are staged only in the validation image, so the product image carries no tool payload |
 
 Evidence: `build/validation/secsuite/serial1.log`, `serial2.log` and
 `screenshots/`. No screenshots were viewed. The suite caught three real defects
@@ -58,7 +58,7 @@ image. Checked at three levels.
 | `cargo test -p stoat-pkg` | **33 passed, 0 failed**, including 10 index tests: signature verification, a changed entry, an unsigned index, a foreign key, strict fields and unsafe file names, newest-version selection, dependency order, cycles and search |
 | `cargo test -p xtask --bin xtask` | **45 passed, 0 failed** |
 | `cargo xtask pkg-index` | A 6-entry index generated and read back through the guest's verifier; a damaged fixture (`tampered.sapp`) was reported and left out |
-| `cargo xtask image` | product initramfs **2822 KiB** of the **2856 KiB** budget |
+| `cargo xtask image` | product initramfs **2823 KiB** of the **2856 KiB** budget |
 | `cargo xtask smoke --tcg --mem 512` | **99 checks, 0 failed** over two boots, including `install help` and `pkg verify` typed into the guest Terminal (`build/validation/…/smoke.log`) |
 
 The smoke pass also fixed a race in the launcher-PID check: the kernel can write

@@ -66,8 +66,8 @@ the publisher's key, and use the matching public trust configuration. See
 - **Packages:** signed `.sapp` install, upgrade and uninstall; dependency
   metadata, publisher keys, disk-space checks and a graphical Apps window.
   The signed security catalogue includes ssdeep, foremost, pngcheck, argon2,
-  XORSearch, xxhsum, jhead, rhash, dump-pe and cstool; see
-  [SECURITY_SUITE.md](docs/SECURITY_SUITE.md).
+  XORSearch, xxhsum, jhead, rhash, dump-pe, cstool, passwdqc, stoat-pcap and
+  brssl; see [SECURITY_SUITE.md](docs/SECURITY_SUITE.md).
 - **Browser:** the project's own HTML/CSS engine with a bounded JavaScript/Web
   API layer, tabs, cookies, HTTPS and PNG images. It is not Firefox or Chromium.
 - **Windows compatibility:** StoatWin runs a tested subset of Win32 PE programs,

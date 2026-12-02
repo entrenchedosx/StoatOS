@@ -123,15 +123,22 @@ int symlink(const char *target, const char *path)
     return -1;
 }
 
-/* StoatOS has a single implicit user and no passwd database. */
+/* StoatOS has a fixed account view rather than an editable passwd file. */
 static struct passwd root_passwd = {
     (char *)"root", (char *)"", 0, 0, (char *)"StoatOS", (char *)"/home", (char *)"/bin/sh",
 };
+static struct passwd stoat_passwd = {
+    (char *)"stoat", (char *)"", 1000, 1000, (char *)"StoatOS user", (char *)"/home/stoat", (char *)"/bin/stoat-terminal",
+};
+static struct passwd *const accounts[] = { &root_passwd, &stoat_passwd };
+static unsigned account_cursor;
 
 struct passwd *getpwnam(const char *name)
 {
-    if (name && strcmp(name, "root") == 0) {
-        return &root_passwd;
+    for (unsigned i = 0; i < sizeof(accounts) / sizeof(accounts[0]); i++) {
+        if (name && strcmp(name, accounts[i]->pw_name) == 0) {
+            return accounts[i];
+        }
     }
     errno = ENOENT;
     return NULL;
@@ -139,11 +146,31 @@ struct passwd *getpwnam(const char *name)
 
 struct passwd *getpwuid(uid_t uid)
 {
-    if (uid == 0) {
-        return &root_passwd;
+    for (unsigned i = 0; i < sizeof(accounts) / sizeof(accounts[0]); i++) {
+        if (accounts[i]->pw_uid == uid) {
+            return accounts[i];
+        }
     }
     errno = ENOENT;
     return NULL;
+}
+
+void setpwent(void)
+{
+    account_cursor = 0;
+}
+
+void endpwent(void)
+{
+    account_cursor = 0;
+}
+
+struct passwd *getpwent(void)
+{
+    if (account_cursor >= sizeof(accounts) / sizeof(accounts[0])) {
+        return NULL;
+    }
+    return accounts[account_cursor++];
 }
 
 /* StoatOS has a single implicit user and no group database. */

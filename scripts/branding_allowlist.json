@@ -485,12 +485,6 @@
       "tigeros": 1
     }
   },
-  "xtask/fixtures/security/exif.jpg": {
-    "kind": "fixture",
-    "matches": {
-      "tigeros": 1
-    }
-  },
   "xtask/src/installer.rs": {
     "kind": "fixture",
     "matches": {

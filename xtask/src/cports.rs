@@ -57,12 +57,13 @@ fn fetch(release: &Release) -> Result<PathBuf> {
     }
     let _ = std::fs::remove_dir_all(&tree);
     std::fs::create_dir_all(&tree)?;
-    // Extraction is a plain tar call with the archive and destination passed as
-    // arguments; nothing inside the archive is executed. GNU tar on Windows
-    // treats a backslash path as an escape sequence, so the two paths handed to
-    // it use forward slashes.
-    let slashed = |path: &Path| path.to_string_lossy().replace('\\', "/");
-    util::run(Command::new("tar").arg("--force-local").arg("-xzf").arg(slashed(&tarball)).arg("-C").arg(slashed(&tree)))?;
+    // Extraction is a plain tar call with the archive named relative to the
+    // destination; nothing inside the archive is executed. A drive-letter path
+    // makes GNU tar treat it as a remote host, while bsdtar rejects GNU's
+    // `--force-local`, so the relative form is the one both accept.
+    let archive = tarball.file_name().ok_or("bad archive path")?.to_string_lossy().into_owned();
+    let relative = format!("../{archive}");
+    util::run(Command::new("tar").current_dir(&tree).args(["-xzf", &relative]))?;
     if !marker.is_dir() {
         return err(format!("{} did not unpack to {}", tarball.display(), marker.display()));
     }

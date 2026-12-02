@@ -15,5 +15,11 @@ struct passwd {
 
 struct passwd *getpwnam(const char *name);
 struct passwd *getpwuid(uid_t uid);
+/* StoatOS has no editable passwd file, but the fixed account view is
+ * enumerable in the usual way. getpwent returns each entry once per
+ * setpwent/endpwent cycle. */
+void setpwent(void);
+void endpwent(void);
+struct passwd *getpwent(void);
 
 #endif

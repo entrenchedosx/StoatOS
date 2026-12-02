@@ -140,6 +140,24 @@ const CAPSTONE: Release = Release {
     sha256: "3970c63ca1f8755f2c8e69b41432b710ff634f1b45ee4e5351defec4ec8e1753",
 };
 
+const PASSWDQC: Release = Release {
+    name: "passwdqc",
+    version: "2.0.3",
+    url: "https://www.openwall.com/passwdqc/passwdqc-2.0.3.tar.gz",
+    sha256: "53b0f4bc49369f06195e9e13abb6cff352d5acb79e861004ec95973896488cf4",
+};
+
+const BEARSSL: Release = Release {
+    name: "bearssl",
+    version: "0.6",
+    url: "https://www.bearssl.org/bearssl-0.6.tar.gz",
+    sha256: "6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14",
+};
+
+/// Offline pcap inspection is written for StoatOS rather than ported; the
+/// source lives in `userland/ports/stoat-pcap` with its licence and rationale.
+const STOAT_PCAP_VERSION: &str = "1.0.0";
+
 fn abi() -> (u32, u32) {
     (stoat_protocol::abi::ABI_MAJOR, stoat_protocol::abi::ABI_MINOR)
 }
@@ -463,6 +481,145 @@ fn build_cstool(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
     link(toolchain, libc, "cstool", &mut objects, 512, false)
 }
 
+/// passwdqc 2.0.3: passphrase quality policy. `pwqcheck` scores a candidate
+/// and `pwqgen` produces a random multi-word passphrase from the same policy.
+/// Both link the real checker, not a regex comparison.
+fn build_passwdqc(toolchain: &Toolchain, libc: &Libc) -> Result<(PathBuf, PathBuf)> {
+    let source = fetch(&PASSWDQC)?;
+    let out = util::build_dir().join("secsuite/passwdqc");
+    let files: Vec<PathBuf> = [
+        "concat.c",
+        "md4.c",
+        "passwdqc_check.c",
+        "passwdqc_filter.c",
+        "passwdqc_load.c",
+        "passwdqc_memzero.c",
+        "passwdqc_parse.c",
+        "passwdqc_random.c",
+        "wordset_4k.c",
+    ]
+    .iter()
+    .map(|file| source.join(file))
+    .collect();
+    for file in &files {
+        if !file.is_file() {
+            return util::err(format!("the passwdqc archive is missing {}", file.display()));
+        }
+    }
+    let includes = [source.clone()];
+    let extra = [String::from("-w")];
+    let common = compile_objects(toolchain, &files, &out, &includes, &[], &extra)?;
+    let mut check = common.clone();
+    check.extend(compile_objects(toolchain, &[source.join("pwqcheck.c")], &out, &includes, &[], &extra)?);
+    let mut generate = common;
+    generate.extend(compile_objects(toolchain, &[source.join("pwqgen.c")], &out, &includes, &[], &extra)?);
+    let check_bin = link(toolchain, libc, "pwqcheck", &mut check, 256, false)?;
+    let gen_bin = link(toolchain, libc, "pwqgen", &mut generate, 256, false)?;
+    Ok((check_bin, gen_bin))
+}
+
+/// stoat-pcap: offline pcap and protocol inspection, written for StoatOS.
+fn build_stoat_pcap(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
+    let root = util::repo_root().join("userland/ports/stoat-pcap");
+    let source = root.join("stoat-pcap.c");
+    if !source.is_file() {
+        return util::err(format!("the stoat-pcap source is missing at {}", source.display()));
+    }
+    let out = util::build_dir().join("secsuite/stoat-pcap");
+    let mut objects = compile_objects(toolchain, &[source], &out, &[root], &[], &[String::from("-w")])?;
+    link(toolchain, libc, "stoat-pcap", &mut objects, 256, false)
+}
+
+/// Every `.c` file under `dir`, sorted, with its path relative to `root`.
+fn tree_sources(dir: &Path, root: &Path, found: &mut Vec<PathBuf>) -> Result<()> {
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?.into_iter().map(|entry| entry.path()).collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            tree_sources(&path, root, found)?;
+        } else if path.extension().is_some_and(|extension| extension == "c") {
+            found.push(path.strip_prefix(root).map(Path::to_path_buf).unwrap_or(path));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pcap_fixture_is_a_well_formed_capture() {
+        let frame = ipv4_frame([10, 0, 0, 5], [10, 0, 0, 1], 6, b"GET / HTTP/1.1\r\n\r\n");
+        let original = frame.len() as u32;
+        let bytes = pcap_capture(&[(frame.clone(), original)]);
+        assert_eq!(bytes.len(), 24 + 16 + frame.len());
+        assert_eq!(&bytes[..4], &[0xd4, 0xc3, 0xb2, 0xa1]);
+        assert_eq!(u32::from_le_bytes(bytes[24..28].try_into().unwrap()), 1700000000);
+        assert_eq!(u32::from_le_bytes(bytes[32..36].try_into().unwrap()), frame.len() as u32);
+        assert_eq!(u32::from_le_bytes(bytes[36..40].try_into().unwrap()), original);
+        assert_eq!(&bytes[40..40 + frame.len()], &frame[..]);
+    }
+}
+
+/// BearSSL 0.6 `brssl`: X.509 certificate and key inspection plus chain
+/// verification. BearSSL is deliberately dependency-free C, which is why it
+/// ports cleanly. The library's own source tree is compiled unchanged.
+fn build_brssl(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
+    let source = fetch(&BEARSSL)?;
+    let out = util::build_dir().join("secsuite/brssl");
+    let mut relative = Vec::new();
+    tree_sources(&source.join("src"), &source, &mut relative)?;
+    tree_sources(&source.join("tools"), &source, &mut relative)?;
+    if relative.is_empty() {
+        return util::err("the BearSSL archive holds no sources");
+    }
+    let includes = [source.join("inc"), source.join("src"), source.join("tools")];
+    let extra = [String::from("-w")];
+    // This target has a working RTC and time(), but its compiler does not
+    // advertise a POSIX macro, so BearSSL would otherwise refuse to validate
+    // certificate dates with BR_ERR_X509_TIME_UNKNOWN. The switch is BearSSL's
+    // own, not a source edit.
+    let defines = [String::from("BR_USE_UNIX_TIME=1")];
+    // The SSL client and server commands need a resolver and trust-store UI
+    // that this system does not have. Build the offline certificate, key,
+    // trust-anchor, chain and verification commands only, and remove the two
+    // network commands from the dispatcher and its help text. No other line of
+    // BearSSL is edited.
+    let mut dispatcher = std::fs::read_to_string(source.join("tools/brssl.c"))?;
+    for line in [
+        "\tfprintf(stderr, \"   client       run SSL client\\n\");\n",
+        "\tfprintf(stderr, \"   server       run SSL server\\n\");\n",
+    ] {
+        dispatcher = dispatcher.replace(line, "");
+    }
+    let start = dispatcher.find("\tif (eqstr(cmd, \"client\")) {").ok_or("brssl client dispatch changed upstream")?;
+    let verify = dispatcher.find("\t} else if (eqstr(cmd, \"verify\")) {").ok_or("brssl verify dispatch changed upstream")?;
+    if verify < start {
+        return util::err("unexpected brssl command order");
+    }
+    dispatcher = format!("{}\tif (eqstr(cmd, \"verify\")) {{\n{}", &dispatcher[..start], &dispatcher[verify + "\t} else if (eqstr(cmd, \"verify\")) {\n".len()..]);
+    std::fs::create_dir_all(&out)?;
+    let patched = out.join("brssl.c");
+    std::fs::write(&patched, dispatcher)?;
+    relative.retain(|file| {
+        let name = file.file_name().and_then(|name| name.to_str()).unwrap_or("");
+        !matches!(name, "client.c" | "server.c" | "sslio.c")
+    });
+    let mut objects = Vec::new();
+    for file in &relative {
+        let object = out.join(format!("{}.o", file.to_string_lossy().replace(['/', '\\'], "_")));
+        let compile_source = if file.ends_with("tools/brssl.c") { patched.clone() } else { source.join(file) };
+        cbuild::compile_with_flags(
+            toolchain,
+            &Compile { source: &compile_source, object: &object, include_dirs: &includes, defines: &defines, strict: false },
+            &extra,
+        )?;
+        objects.push(object);
+    }
+    link(toolchain, libc, "brssl", &mut objects, 512, false)
+}
+
 fn package(
     id: &str,
     name: &str,
@@ -674,6 +831,57 @@ pub fn build_all(key: Option<&Path>) -> Result<Vec<PathBuf>> {
         key,
     )?);
 
+    let passwdqc = fetch(&PASSWDQC)?;
+    let (pwqcheck, pwqgen) = build_passwdqc(&toolchain, &libc)?;
+    packages.push(package(
+        "passwdqc",
+        "passwdqc - passphrase policy",
+        "2.0.3",
+        "Check a candidate passphrase against a real length, character-class, repetition and dictionary policy, and generate multi-word passphrases from the same policy (passwdqc 2.0.3)",
+        "Openwall (Solar Designer), ported to StoatOS",
+        "bin/pwqcheck",
+        vec![
+            ("bin/pwqcheck".into(), std::fs::read(pwqcheck)?),
+            ("bin/pwqgen".into(), std::fs::read(pwqgen)?),
+            ("share/passwdqc.conf".into(), std::fs::read(passwdqc.join("passwdqc.conf"))?),
+            ("share/LICENSE".into(), std::fs::read(passwdqc.join("LICENSE"))?),
+            ("share/README".into(), std::fs::read(passwdqc.join("README"))?),
+        ],
+        key,
+    )?);
+
+    let stoat_pcap = util::repo_root().join("userland/ports/stoat-pcap");
+    packages.push(package(
+        "stoat-pcap",
+        "Stoat Pcap - capture inspection",
+        STOAT_PCAP_VERSION,
+        "Offline pcap inspection: IPv4 checksums, TCP/UDP/ICMP, DNS, HTTP and TLS SNI, with malformed or truncated packets reported (stoat-pcap 1.0.0)",
+        "StoatOS contributors",
+        "bin/stoat-pcap",
+        vec![
+            ("bin/stoat-pcap".into(), std::fs::read(build_stoat_pcap(&toolchain, &libc)?)?),
+            ("share/README.md".into(), std::fs::read(stoat_pcap.join("README.md"))?),
+            ("share/LICENSE".into(), std::fs::read(stoat_pcap.join("LICENSE"))?),
+        ],
+        key,
+    )?);
+
+    let bearssl = fetch(&BEARSSL)?;
+    packages.push(package(
+        "brssl",
+        "brssl - certificate and key inspection",
+        "0.6.0",
+        "Parse X.509 certificates and private keys, print subject/issuer/validity and verify a chain against trust anchors, using BearSSL's own validated parsers (BearSSL 0.6)",
+        "BearSSL project (Thomas Pornin), ported to StoatOS",
+        "bin/brssl",
+        vec![
+            ("bin/brssl".into(), std::fs::read(build_brssl(&toolchain, &libc)?)?),
+            ("share/LICENSE.txt".into(), std::fs::read(bearssl.join("LICENSE.txt"))?),
+            ("share/README.txt".into(), std::fs::read(bearssl.join("README.txt"))?),
+        ],
+        key,
+    )?);
+
     // One signed index for the set, through the same generator the repository
     // uses, so `install <name>` and `install help` see these packages exactly as
     // they will after publication.
@@ -792,6 +1000,116 @@ fn pe_bytes() -> Vec<u8> {
     bytes
 }
 
+/// Internet checksum over an IPv4 header (RFC 1071), as the kernel and every
+/// capture analyser compute it.
+fn ip_checksum(bytes: &[u8]) -> u16 {
+    let mut sum = 0u32;
+    for chunk in bytes.chunks(2) {
+        let word = if chunk.len() == 2 { u16::from_be_bytes([chunk[0], chunk[1]]) } else { (chunk[0] as u16) << 8 };
+        sum += word as u32;
+    }
+    while sum >> 16 != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+fn ipv4_frame(source: [u8; 4], destination: [u8; 4], protocol: u8, payload: &[u8]) -> Vec<u8> {
+    let mut header = vec![0x45, 0, 0, 0, 0x12, 0x34, 0x40, 0, 64, protocol, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let total = (header.len() + payload.len()) as u16;
+    header[2..4].copy_from_slice(&total.to_be_bytes());
+    header[12..16].copy_from_slice(&source);
+    header[16..20].copy_from_slice(&destination);
+    let checksum = ip_checksum(&header);
+    header[10..12].copy_from_slice(&checksum.to_be_bytes());
+    let mut frame = vec![0x02, 0, 0, 0, 0, 5, 0x02, 0, 0, 0, 0, 1, 0x08, 0x00];
+    frame.extend(header);
+    frame.extend(payload);
+    frame
+}
+
+fn tcp_segment(source: u16, destination: u16, payload: &[u8]) -> Vec<u8> {
+    let mut tcp = vec![0u8; 20];
+    tcp[0..2].copy_from_slice(&source.to_be_bytes());
+    tcp[2..4].copy_from_slice(&destination.to_be_bytes());
+    tcp[4..8].copy_from_slice(&1u32.to_be_bytes());
+    tcp[8..12].copy_from_slice(&1u32.to_be_bytes());
+    tcp[12] = 0x50; // data offset 5 words
+    tcp[13] = 0x18; // PSH|ACK
+    tcp[14..16].copy_from_slice(&65535u16.to_be_bytes());
+    tcp.extend(payload);
+    tcp
+}
+
+fn udp_segment(source: u16, destination: u16, payload: &[u8]) -> Vec<u8> {
+    let mut udp = vec![0u8; 8];
+    udp[0..2].copy_from_slice(&source.to_be_bytes());
+    udp[2..4].copy_from_slice(&destination.to_be_bytes());
+    udp[4..6].copy_from_slice(&((8 + payload.len()) as u16).to_be_bytes());
+    udp.extend(payload);
+    udp
+}
+
+fn dns_question(name: &str) -> Vec<u8> {
+    let mut dns = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+    for label in name.split('.') {
+        dns.push(label.len() as u8);
+        dns.extend(label.as_bytes());
+    }
+    dns.push(0);
+    dns.extend(1u16.to_be_bytes()); // A
+    dns.extend(1u16.to_be_bytes()); // IN
+    dns
+}
+
+fn tls_client_hello(name: &str) -> Vec<u8> {
+    let list = 1 + 2 + name.len();
+    let mut sni = Vec::new();
+    sni.extend((list as u16).to_be_bytes());
+    sni.push(0); // host_name
+    sni.extend((name.len() as u16).to_be_bytes());
+    sni.extend(name.as_bytes());
+    let mut extensions = Vec::new();
+    extensions.extend(0u16.to_be_bytes());
+    extensions.extend((sni.len() as u16).to_be_bytes());
+    extensions.extend(sni);
+    let mut hello = vec![0x03, 0x03];
+    hello.extend([0x42u8; 32]);
+    hello.push(0); // session id length
+    hello.extend(2u16.to_be_bytes());
+    hello.extend([0x00, 0x2f]); // TLS_RSA_WITH_AES_128_CBC_SHA
+    hello.push(1);
+    hello.push(0); // null compression
+    hello.extend((extensions.len() as u16).to_be_bytes());
+    hello.extend(extensions);
+    let mut handshake = vec![0x01];
+    let length = hello.len() as u32;
+    handshake.extend([(length >> 16) as u8, (length >> 8) as u8, length as u8]);
+    handshake.extend(hello);
+    let mut record = vec![0x16, 0x03, 0x01];
+    record.extend((handshake.len() as u16).to_be_bytes());
+    record.extend(handshake);
+    record
+}
+
+/// A classic little-endian pcap file. Each record carries the bytes present in
+/// the capture and the original on-wire length, so one packet can be truncated.
+fn pcap_capture(packets: &[(Vec<u8>, u32)]) -> Vec<u8> {
+    let mut out = vec![0xd4, 0xc3, 0xb2, 0xa1, 2, 0, 4, 0];
+    out.extend(0u32.to_le_bytes());
+    out.extend(0u32.to_le_bytes());
+    out.extend(65535u32.to_le_bytes());
+    out.extend(1u32.to_le_bytes()); // Ethernet
+    for (index, (packet, original)) in packets.iter().enumerate() {
+        out.extend((1700000000u32 + index as u32).to_le_bytes());
+        out.extend(0u32.to_le_bytes());
+        out.extend((packet.len() as u32).to_le_bytes());
+        out.extend(original.to_le_bytes());
+        out.extend(packet);
+    }
+    out
+}
+
 fn run(packages: Vec<PathBuf>, release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
     let _lock = util::ValidationLock::acquire()?;
@@ -807,11 +1125,40 @@ fn run(packages: Vec<PathBuf>, release: bool, tcg: bool, memory_mib: u32) -> Res
         (format!("{FIXTURES}/hashme.sha256"), format!("{HASHME_SHA256}  {FIXTURES}/hashme.txt\n").into_bytes()),
         (format!("{FIXTURES}/exif.jpg"), EXIF_JPEG.to_vec()),
         (format!("{FIXTURES}/sample.exe"), pe_bytes()),
+        (format!("{FIXTURES}/audit.pcap"), pcap_capture(&[
+            (ipv4_frame([10, 0, 0, 5], [93, 184, 216, 34], 6, &tcp_segment(40000, 80, b"GET /audit HTTP/1.1\r\nHost: probe.stoatos.test\r\n\r\n")), 0),
+            (ipv4_frame([10, 0, 0, 5], [10, 0, 0, 1], 17, &udp_segment(53000, 53, &dns_question("example.org"))), 0),
+            (ipv4_frame([10, 0, 0, 5], [93, 184, 216, 34], 6, &tcp_segment(40001, 443, &tls_client_hello("probe.stoatos.test"))), 0),
+        ].map(|(frame, _)| { let length = frame.len() as u32; (frame, length) }))),
+        (format!("{FIXTURES}/bad-checksum.pcap"), {
+            let mut frame = ipv4_frame([10, 0, 0, 5], [93, 184, 216, 34], 6, &tcp_segment(40000, 80, b"GET /tampered HTTP/1.1\r\n\r\n"));
+            frame[24] ^= 0xff; // IPv4 header checksum, after the 14-byte Ethernet header
+            let length = frame.len() as u32;
+            pcap_capture(&[(frame, length)])
+        }),
+        (format!("{FIXTURES}/truncated.pcap"), {
+            let frame = ipv4_frame([10, 0, 0, 5], [93, 184, 216, 34], 6, &tcp_segment(40000, 80, b"GET /truncated HTTP/1.1\r\n\r\n"));
+            let original = frame.len() as u32;
+            pcap_capture(&[(frame[..frame.len() - 20].to_vec(), original)])
+        }),
         crate::trust::resource(),
     ];
+    for name in ["tls-ca.pem", "tls-leaf.pem", "tls-rogue-leaf.pem"] {
+        let path = util::repo_root().join("xtask/fixtures/security").join(name);
+        resources.push((format!("{FIXTURES}/{name}"), std::fs::read(&path)?));
+    }
     for package in &packages {
         let file = package.file_name().ok_or("bad package path")?.to_string_lossy().into_owned();
         resources.push((format!("{PACKAGES}/{file}"), std::fs::read(package)?));
+    }
+    // A signature byte is flipped in a copy outside the catalogue directories,
+    // so the guest can prove that installation refuses an altered package.
+    if let Some(package) = packages.first() {
+        let mut altered = std::fs::read(package)?;
+        if let Some(last) = altered.last_mut() {
+            *last ^= 0x01;
+        }
+        resources.push((String::from("/home/stoat/Downloads/.tampered.sapp"), altered));
     }
     let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("stoatos-secsuite.img"), &resources)?;
     let evidence = util::build_dir().join("validation").join("secsuite");
@@ -863,14 +1210,21 @@ fn first_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate:
     let mut d = crate::scenario::Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
     std::thread::sleep(Duration::from_millis(1500));
 
-    type_command(&mut d, terminal, "install help", "the signed catalogue lists all ten tools", "install help: 10 package(s), 0 installed")?;
-    for id in ["ssdeep", "foremost", "pngcheck", "argon2", "xorsearch", "xxhsum", "jhead", "rhash", "dump-pe", "cstool"] {
+    type_command(&mut d, terminal, "install help", "the signed catalogue lists all thirteen tools", "install help: 13 package(s), 0 installed")?;
+    for id in ["ssdeep", "foremost", "pngcheck", "argon2", "xorsearch", "xxhsum", "jhead", "rhash", "dump-pe", "cstool", "passwdqc", "stoat-pcap", "brssl"] {
         let mark = d.mark();
         d.type_line(&format!("install {id}"))?;
         let installed = d.expect("install", mark, "signed by StoatOS Test Publisher");
         d.report.check(&format!("{id} installs from its signed package"), installed, "");
     }
-    type_command(&mut d, terminal, "apps", "all ten tools are registered", "apps: 10 installed, 0 incomplete")?;
+    type_command(&mut d, terminal, "apps", "all thirteen tools are registered", "apps: 13 installed, 0 incomplete")?;
+    type_command(
+        &mut d,
+        terminal,
+        "install /home/stoat/Downloads/.tampered.sapp",
+        "an altered package is refused by package integrity verification",
+        "the package is damaged: its checksum does not match",
+    )?;
 
     type_command(&mut d, terminal, "ssdeep -V", "ssdeep reports its version", "2.13")?;
     type_command(&mut d, terminal, &format!("ssdeep {FIXTURES}/sample.bin"), "ssdeep hashes a file", "ssdeep,1.1--blocksize:hash:hash")?;
@@ -953,7 +1307,104 @@ fn first_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate:
         "cstool disassembles the entry-point shellcode",
         "rax, rax",
     )?;
-    type_command(&mut d, terminal, "pkg verify", "every package still verifies", "verified")?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("echo hunter2 | {APPS}/passwdqc/bin/pwqcheck -1 config={APPS}/passwdqc/share/passwdqc.conf"),
+        "passwdqc rejects a weak candidate",
+        "Bad passphrase (not enough different characters or classes for this length)",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("echo correct horse battery staple | {APPS}/passwdqc/bin/pwqcheck -1 config={APPS}/passwdqc/share/passwdqc.conf"),
+        "passwdqc accepts a policy-compliant passphrase",
+        "OK",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("{APPS}/stoat-pcap/bin/stoat-pcap --version"),
+        "stoat-pcap reports its version",
+        "stoat-pcap 1.0.0",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("{APPS}/stoat-pcap/bin/stoat-pcap {FIXTURES}/audit.pcap > /home/stoat/pcap.txt"),
+        "stoat-pcap writes its capture report",
+        "ran 1 program(s): exit status 0",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        "run /bin/c-cat.elf /home/stoat/pcap.txt",
+        "stoat-pcap reads the HTTP request",
+        "HTTP GET /audit host=probe.stoatos.test",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        "run /bin/c-cat.elf /home/stoat/pcap.txt",
+        "stoat-pcap reads the DNS question",
+        "DNS query example.org A",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        "run /bin/c-cat.elf /home/stoat/pcap.txt",
+        "stoat-pcap reads the TLS ClientHello SNI",
+        "TLS ClientHello SNI=probe.stoatos.test",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("{APPS}/stoat-pcap/bin/stoat-pcap {FIXTURES}/bad-checksum.pcap > /home/stoat/pcap-bad.txt"),
+        "stoat-pcap writes its malformed-capture report",
+        "ran 1 program(s): exit status 2",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        "run /bin/c-cat.elf /home/stoat/pcap-bad.txt",
+        "stoat-pcap flags an invalid IPv4 checksum",
+        "BAD-CHECKSUM",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("{APPS}/stoat-pcap/bin/stoat-pcap {FIXTURES}/truncated.pcap > /home/stoat/pcap-short.txt"),
+        "stoat-pcap writes its truncated-capture report",
+        "ran 1 program(s): exit status 2",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        "run /bin/c-cat.elf /home/stoat/pcap-short.txt",
+        "stoat-pcap flags a truncated capture record",
+        "capture truncated",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("brssl verify -CA {FIXTURES}/tls-ca.pem {FIXTURES}/tls-leaf.pem"),
+        "brssl verifies a signed leaf against its CA",
+        "Validation success",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("brssl verify -CA {FIXTURES}/tls-ca.pem {FIXTURES}/tls-rogue-leaf.pem"),
+        "brssl rejects a leaf signed by a different CA",
+        "Validation failed",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        "pkg verify",
+        "every package still verifies and the altered copy is outside the catalogue",
+        "13 verified, 0 refused, 13 installed",
+    )?;
     type_command(&mut d, terminal, "shutdown", "the guest powers off cleanly", "powering off")?;
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while d.guest.child.try_wait()?.is_none() && std::time::Instant::now() < deadline {
@@ -975,7 +1426,7 @@ fn second_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate
     let mut d = crate::scenario::Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
     std::thread::sleep(Duration::from_millis(1500));
 
-    type_command(&mut d, terminal, "apps", "the tools are still installed after a reboot", "apps: 10 installed, 0 incomplete")?;
+    type_command(&mut d, terminal, "apps", "the tools are still installed after a reboot", "apps: 13 installed, 0 incomplete")?;
     type_command(
         &mut d,
         terminal,
@@ -1025,7 +1476,35 @@ fn second_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate
         "cstool still disassembles after a reboot",
         "rax, rax",
     )?;
-    for id in ["ssdeep", "foremost", "pngcheck", "argon2", "xorsearch", "xxhsum", "jhead", "rhash", "dump-pe", "cstool"] {
+    type_command(
+        &mut d,
+        terminal,
+        &format!("echo hunter2 | {APPS}/passwdqc/bin/pwqcheck -1 config={APPS}/passwdqc/share/passwdqc.conf"),
+        "passwdqc still enforces its policy after a reboot",
+        "Bad passphrase (not enough different characters or classes for this length)",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("{APPS}/stoat-pcap/bin/stoat-pcap {FIXTURES}/audit.pcap > /home/stoat/pcap2.txt"),
+        "stoat-pcap still writes reports after a reboot",
+        "ran 1 program(s): exit status 0",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        "run /bin/c-cat.elf /home/stoat/pcap2.txt",
+        "stoat-pcap still reads captures after a reboot",
+        "TLS ClientHello SNI=probe.stoatos.test",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("brssl verify -CA {FIXTURES}/tls-ca.pem {FIXTURES}/tls-leaf.pem"),
+        "brssl still verifies chains after a reboot",
+        "Validation success",
+    )?;
+    for id in ["ssdeep", "foremost", "pngcheck", "argon2", "xorsearch", "xxhsum", "jhead", "rhash", "dump-pe", "cstool", "passwdqc", "stoat-pcap", "brssl"] {
         type_command(&mut d, terminal, &format!("uninstall {id}"), "the tool uninstalls cleanly", &format!("uninstalled {id}"))?;
     }
     type_command(&mut d, terminal, "apps", "the registry is empty again", "apps: 0 installed, 0 incomplete")?;
