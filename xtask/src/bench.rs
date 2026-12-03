@@ -16,14 +16,14 @@ use std::time::Duration;
 
 use crate::qemu::Qmp;
 use crate::scenario::{Driver, find_window, parse_layout};
-use crate::scenario02::focus;
+use crate::scenario02::{focus, latest_window};
 use crate::scenario08::{open_app, settle};
 use crate::smoke::Report;
 use crate::util::{self, Result};
 
 /// Same guest geometry as the UX and visual gates.
 const RESOLUTION: (u32, u32) = (1280, 800);
-const MEMORY_MIB: u32 = 512;
+const MEMORY_MIB: u32 = 128;
 const DATA_MIB: u32 = 128;
 const IDLE_MS: u64 = 6_000;
 const DRAG_STEPS: usize = 260;
@@ -51,6 +51,9 @@ struct Sample {
     regions: u64,
     busy_us: u64,
     wall_us: u64,
+    paint_mean_us: u64,
+    present_mean_us: u64,
+    damage_px: u64,
 }
 
 fn token(line: &str, key: &str) -> Option<u64> {
@@ -73,6 +76,9 @@ fn parse_samples(log: &str) -> Vec<Sample> {
             regions: token(line, "regions").unwrap_or(0),
             busy_us: token(line, "busy_us").unwrap_or(0),
             wall_us: token(line, "wall_us").unwrap_or(1),
+            paint_mean_us: token(line, "paint_mean_us").unwrap_or(0),
+            present_mean_us: token(line, "present_mean_us").unwrap_or(0),
+            damage_px: token(line, "damage_px").unwrap_or(0),
         })
         .collect()
 }
@@ -94,10 +100,49 @@ struct Phase {
     regions: u64,
     busy_us: u64,
     wall_us: u64,
+    paint_us_weighted: u64,
+    present_us_weighted: u64,
+    damage_px_weighted: u64,
+    full_screen_frames: u64,
+}
+
+/// The Terminal's own paint attribution. The bench kernel logs a sample every
+/// 16th paint; these are per-logged-paint means, not cumulative totals.
+#[derive(Clone, Copy, Default)]
+struct TerminalPaint {
+    samples: u64,
+    layout_us: u64,
+    draw_us: u64,
+    allocs: u64,
+}
+
+impl TerminalPaint {
+    fn of(log: &str) -> Self {
+        let mut phase = Self::default();
+        for line in log.lines().filter(|line| line.contains("terminal: bench paint")) {
+            phase.samples += 1;
+            phase.layout_us += token(line, "layout_us").unwrap_or(0);
+            phase.draw_us += token(line, "draw_us").unwrap_or(0);
+            phase.allocs += token(line, "allocs").unwrap_or(0);
+        }
+        phase
+    }
+
+    fn layout_mean_us(&self) -> f64 {
+        if self.samples == 0 { 0.0 } else { self.layout_us as f64 / self.samples as f64 }
+    }
+
+    fn draw_mean_us(&self) -> f64 {
+        if self.samples == 0 { 0.0 } else { self.draw_us as f64 / self.samples as f64 }
+    }
+
+    fn allocs_per_paint(&self) -> f64 {
+        if self.samples == 0 { 0.0 } else { self.allocs as f64 / self.samples as f64 }
+    }
 }
 
 impl Phase {
-    fn of(samples: &[Sample]) -> Self {
+    fn of(samples: &[Sample], screen_px: u64) -> Self {
         let mut phase = Self::default();
         for sample in samples {
             phase.seconds += 1;
@@ -113,6 +158,12 @@ impl Phase {
             phase.regions += sample.regions;
             phase.busy_us += sample.busy_us;
             phase.wall_us += sample.wall_us;
+            phase.paint_us_weighted += sample.paint_mean_us.saturating_mul(sample.sampled);
+            phase.present_us_weighted += sample.present_mean_us.saturating_mul(sample.sampled);
+            phase.damage_px_weighted += sample.damage_px.saturating_mul(sample.frames);
+            if screen_px != 0 && sample.damage_px.saturating_mul(2) >= screen_px {
+                phase.full_screen_frames += sample.frames;
+            }
         }
         phase
     }
@@ -136,6 +187,18 @@ impl Phase {
     fn cpu_pct(&self) -> f64 {
         if self.wall_us == 0 { 0.0 } else { self.busy_us as f64 * 100.0 / self.wall_us as f64 }
     }
+
+    fn paint_mean_us(&self) -> f64 {
+        if self.sampled == 0 { 0.0 } else { self.paint_us_weighted as f64 / self.sampled as f64 }
+    }
+
+    fn present_mean_us(&self) -> f64 {
+        if self.sampled == 0 { 0.0 } else { self.present_us_weighted as f64 / self.sampled as f64 }
+    }
+
+    fn damage_px_mean(&self) -> f64 {
+        if self.frames == 0 { 0.0 } else { self.damage_px_weighted as f64 / self.frames as f64 }
+    }
 }
 
 fn stamp_ms(line: &str) -> Option<f64> {
@@ -145,6 +208,39 @@ fn stamp_ms(line: &str) -> Option<f64> {
 
 fn line_after<'a>(log: &'a str, from: usize, needle: &str) -> Option<&'a str> {
     log.get(from..)?.lines().find(|line| line.contains(needle))
+}
+
+/// Starts an application through the real launcher (mouse click, search text,
+/// Enter) and times the guest's launcher action to its new window. This is
+/// the startup number a user sees, separate from the Terminal-command launch
+/// measured below.
+fn launch_from_launcher(d: &mut Driver<'_>, query: &str, title: &str) -> Result<f64> {
+    let mark = d.mark();
+    d.click_at(d.layout.launcher_button)?;
+    d.guest.wait_after(mark, "launcher opened", Duration::from_secs(20))?;
+    let typed_at = d.mark();
+    d.qmp.type_text(query)?;
+    d.qmp.send_key(&["ret"], 20)?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let win = loop {
+        let log = d.guest.log();
+        if let Some(id) = latest_window(log.get(typed_at..).unwrap_or_default(), title) {
+            break id;
+        }
+        if std::time::Instant::now() > deadline {
+            return Err(format!("no {title:?} window after launcher search {query:?}").into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let log = d.guest.log();
+    let started = line_after(&log, typed_at, "desktop: launcher: open ").and_then(stamp_ms);
+    let finished = line_after(&log, typed_at, &format!("wm: open window {win} ")).and_then(stamp_ms);
+    d.click_at(d.title_button(win, 0)?)?;
+    std::thread::sleep(Duration::from_millis(350));
+    match (started, finished) {
+        (Some(start), Some(end)) if end >= start => Ok(end - start),
+        _ => Err("the launcher did not log both its action and the new window".into()),
+    }
 }
 
 pub fn run(opts: &Options) -> Result<()> {
@@ -162,6 +258,7 @@ pub fn run(opts: &Options) -> Result<()> {
     crate::image::ensure_data_image_mib(&data, DATA_MIB)?;
     let memory_mib = if opts.memory_mib == 0 { MEMORY_MIB } else { opts.memory_mib };
 
+    let screen_px = (RESOLUTION.0 * RESOLUTION.1) as u64;
     let mut guest = crate::smoke::boot_guest(image, data, evidence.join("guest.log"), memory_mib, opts.tcg, false)?;
     guest.wait_for("desktop ready", Duration::from_secs(300))?;
     guest.wait_for("gui: attached", Duration::from_secs(60))?;
@@ -180,7 +277,15 @@ pub fn run(opts: &Options) -> Result<()> {
     std::thread::sleep(Duration::from_millis(1_100));
     let mark = d.mark();
     std::thread::sleep(Duration::from_millis(IDLE_MS));
-    let idle = Phase::of(&parse_samples(d.guest.log().get(mark..).unwrap_or_default()));
+    let idle_log = d.guest.log();
+    let idle = Phase::of(&parse_samples(idle_log.get(mark..).unwrap_or_default()), screen_px);
+    let idle_terminal = TerminalPaint::of(idle_log.get(mark..).unwrap_or_default());
+
+    // ---- launcher: a real click, search and Enter, timed to the new window ----
+    // Help has not been opened yet in this guest, so this is the first-launch
+    // path a user gets, not a package already warmed by the Terminal launches.
+    std::thread::sleep(Duration::from_millis(500));
+    let launcher_ms = launch_from_launcher(&mut d, "help", "Help")?;
 
     // ---- launch: a package-backed application, three times ----
     focus(&mut d, terminal)?;
@@ -198,7 +303,9 @@ pub fn run(opts: &Options) -> Result<()> {
         d.click_at(d.title_button(win, 0)?)?;
         std::thread::sleep(Duration::from_millis(350));
     }
-    let launch = Phase::of(&parse_samples(d.guest.log().get(launch_mark..).unwrap_or_default()));
+    let launch_log = d.guest.log();
+    let launch = Phase::of(&parse_samples(launch_log.get(launch_mark..).unwrap_or_default()), screen_px);
+    let launch_terminal = TerminalPaint::of(launch_log.get(launch_mark..).unwrap_or_default());
 
     // ---- drag: a real title-bar grab, long enough for several samples ----
     let notes = open_app(&mut d, terminal, "open notes", "Notes")?;
@@ -226,7 +333,8 @@ pub fn run(opts: &Options) -> Result<()> {
     d.qmp.mouse_button("left", false)?;
     std::thread::sleep(Duration::from_millis(500));
     let drag_log = d.guest.log();
-    let drag = Phase::of(&parse_samples(drag_log.get(drag_mark..).unwrap_or_default()));
+    let drag = Phase::of(&parse_samples(drag_log.get(drag_mark..).unwrap_or_default()), screen_px);
+    let drag_terminal = TerminalPaint::of(drag_log.get(drag_mark..).unwrap_or_default());
     let mean_of = |values: &[f64]| if values.is_empty() { 0.0 } else { values.iter().sum::<f64>() / values.len() as f64 };
     let input_field = |key: &str| -> Vec<f64> {
         drag_log
@@ -250,7 +358,9 @@ pub fn run(opts: &Options) -> Result<()> {
         std::thread::sleep(Duration::from_millis(16));
     }
     std::thread::sleep(Duration::from_millis(500));
-    let scroll = Phase::of(&parse_samples(d.guest.log().get(scroll_mark..).unwrap_or_default()));
+    let scroll_log = d.guest.log();
+    let scroll = Phase::of(&parse_samples(scroll_log.get(scroll_mark..).unwrap_or_default()), screen_px);
+    let scroll_terminal = TerminalPaint::of(scroll_log.get(scroll_mark..).unwrap_or_default());
 
     let _ = d.guest.child.kill();
     let _ = d.guest.child.wait();
@@ -284,7 +394,19 @@ pub fn run(opts: &Options) -> Result<()> {
         put(&format!("{name}.frame_max_all_us"), phase.max_all_us as f64);
         put(&format!("{name}.allocs_per_frame"), phase.allocs_per_frame());
         put(&format!("{name}.regions_per_frame"), phase.regions_per_frame());
+        put(&format!("{name}.paint_mean_us"), phase.paint_mean_us());
+        put(&format!("{name}.present_mean_us"), phase.present_mean_us());
+        put(&format!("{name}.damage_px_mean"), phase.damage_px_mean());
+        put(&format!("{name}.full_screen_frames"), phase.full_screen_frames as f64);
         put(&format!("{name}.cpu_busy_pct"), phase.cpu_pct());
+    }
+    for (name, terminal) in
+        [("idle", idle_terminal), ("drag", drag_terminal), ("scroll", scroll_terminal), ("launch_window", launch_terminal)]
+    {
+        put(&format!("{name}.terminal_paint_samples"), terminal.samples as f64);
+        put(&format!("{name}.terminal_paint_allocs"), terminal.allocs_per_paint());
+        put(&format!("{name}.terminal_layout_us"), terminal.layout_mean_us());
+        put(&format!("{name}.terminal_draw_us"), terminal.draw_mean_us());
     }
     // A launch is one guest-clock interval between the shell logging the
     // command and the window manager logging the new window.
@@ -297,6 +419,7 @@ pub fn run(opts: &Options) -> Result<()> {
     put("launch.latency_p95_ms", launch_at(0.95));
     put("drag.pointer_to_geometry_p50_us", to_geometry_p50);
     put("drag.geometry_to_present_p50_us", to_present_p50);
+    put("launcher.startup_ms", launcher_ms);
 
     let report_path = evidence.join("result.txt");
     std::fs::write(&report_path, out.iter().map(|(key, value)| format!("{key}={value:.1}\n")).collect::<String>())?;
@@ -322,6 +445,28 @@ pub fn run(opts: &Options) -> Result<()> {
             phase.cpu_pct()
         );
     }
+    println!("\npaint/present/damage split (guest-clock):");
+    for (name, phase) in [("idle", idle), ("drag", drag), ("scroll", scroll), ("launch window", launch)] {
+        println!(
+            "{name:<14} paint {:>7.0} us  present {:>6.0} us  damage {:>8.0} px/frame  full-screen frames {:>4}",
+            phase.paint_mean_us(),
+            phase.present_mean_us(),
+            phase.damage_px_mean(),
+            phase.full_screen_frames
+        );
+    }
+    println!("\nTerminal paint attribution (mean of every 16th paint sample):");
+    for (name, terminal) in
+        [("idle", idle_terminal), ("drag", drag_terminal), ("scroll", scroll_terminal), ("launch window", launch_terminal)]
+    {
+        println!(
+            "{name:<14} samples {:>3}  layout {:>7.0} us  draw {:>7.0} us  allocs {:>6.1}",
+            terminal.samples,
+            terminal.layout_mean_us(),
+            terminal.draw_mean_us(),
+            terminal.allocs_per_paint()
+        );
+    }
     println!("\nsampled frames only (no context switch during the frame; historical metric):");
     for (name, phase) in [("idle", idle), ("drag", drag), ("scroll", scroll), ("launch window", launch)] {
         println!(
@@ -334,10 +479,11 @@ pub fn run(opts: &Options) -> Result<()> {
         );
     }
     println!(
-        "launch latency  n={}  p50 {:.1} ms  p95 {:.1} ms; drag pointer->geometry p50 {:.0} us, geometry->present p50 {:.0} us",
+        "launch latency  n={}  p50 {:.1} ms  p95 {:.1} ms; launcher startup {:.1} ms; drag pointer->geometry p50 {:.0} us, geometry->present p50 {:.0} us",
         launches.len(),
         launch_at(0.5),
         launch_at(0.95),
+        launcher_ms,
         to_geometry_p50,
         to_present_p50
     );

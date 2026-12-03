@@ -64,6 +64,20 @@ impl Line {
 }
 
 /// Splits `line` into rows of at most `cols` characters, each a list of coloured segments.
+fn span_width(row: &[Span]) -> usize {
+    row.iter().map(|span| span.text.chars().count()).sum()
+}
+
+fn row_starts(rows: &[Vec<Span>]) -> Vec<usize> {
+    let mut starts = Vec::with_capacity(rows.len());
+    let mut start = 0usize;
+    for row in rows {
+        starts.push(start);
+        start += span_width(row);
+    }
+    starts
+}
+
 fn wrap(line: &Line, cols: usize) -> Vec<Vec<Span>> {
     let mut rows: Vec<Vec<Span>> = alloc::vec![Vec::new()];
     let mut used = 0;
@@ -139,6 +153,29 @@ struct RowInfo {
     line_len: usize,
 }
 
+/// One logical line's visual rows, cached for the current column width. A
+/// paint used to clone and re-wrap every visible line; this retains the
+/// wrapped spans and their starting offsets until the line or width changes.
+struct WrappedLine {
+    cols: usize,
+    rows: Vec<Vec<Span>>,
+    starts: Vec<usize>,
+    line_len: usize,
+}
+
+/// A visual row in the cached history or in the prompt. Copying this small
+/// reference is what replaces copying the row's spans on every paint.
+#[derive(Clone, Copy)]
+enum RowRef {
+    Prompt(usize),
+    Line {
+        index: usize,
+        row: usize,
+    },
+    /// Padding row for a caret beyond the end of a full prompt row.
+    Empty,
+}
+
 /// The Find bar over the scrollback.
 struct Find {
     query: String,
@@ -150,6 +187,14 @@ struct Find {
 
 pub struct Terminal {
     lines: Vec<Line>,
+    /// Wrapped rows parallel to `lines`; `None` means it has not been painted
+    /// at the current width yet.
+    wrapped: Vec<Option<WrappedLine>>,
+    /// Width `transcript_rows` was calculated for.
+    layout_cols: usize,
+    /// Rows the history occupies at `layout_cols`, used by the scrollbar
+    /// without re-measuring every line on every paint.
+    transcript_rows: usize,
     /// Absolute number of `lines[0]`: grows as old lines are discarded, so a
     /// selection or a search hit names the same text for as long as it exists.
     base: u64,
@@ -159,6 +204,10 @@ pub struct Terminal {
     last_click: Option<(u64, Pos)>,
     /// What the last paint drew, top to bottom.
     row_map: Vec<RowInfo>,
+    /// Paint scratch buffers kept across paints; they hold only row
+    /// references and geometry, so clearing them cannot keep text alive.
+    visual: Vec<(RowInfo, RowRef)>,
+    visible: Vec<(RowInfo, RowRef)>,
     find: Option<Find>,
     menu: ContextMenu,
     editor: LineEditor,
@@ -198,11 +247,16 @@ impl Terminal {
     pub fn new() -> Self {
         let mut term = Self {
             lines: Vec::new(),
+            wrapped: Vec::new(),
+            layout_cols: 0,
+            transcript_rows: 0,
             base: 0,
             selection: None,
             selecting: false,
             last_click: None,
             row_map: Vec::new(),
+            visual: Vec::new(),
+            visible: Vec::new(),
             find: None,
             menu: ContextMenu::default(),
             editor: LineEditor::new(),
@@ -291,12 +345,52 @@ impl Terminal {
             let (_, _, cols, _) = self.metrics();
             self.scroll_back += line.char_len().max(1).div_ceil(cols);
         }
+        let added_rows = if self.layout_cols == 0 { 0 } else { line.char_len().max(1).div_ceil(self.layout_cols) };
         self.lines.push(line);
+        self.wrapped.push(None);
+        if self.layout_cols != 0 {
+            self.transcript_rows += added_rows;
+        }
         if self.lines.len() > MAX_LINES {
             let drop = self.lines.len() - MAX_LINES;
             self.lines.drain(..drop);
+            self.wrapped.drain(..drop);
             self.base += drop as u64;
+            self.transcript_rows = self.measure_transcript();
         }
+    }
+
+    /// Wraps and measures one history line once per width, then reuses it.
+    /// Returns true when this call filled the cache.
+    fn ensure_wrapped(&mut self, index: usize, cols: usize) -> bool {
+        if self.wrapped.len() < self.lines.len() {
+            self.wrapped.resize_with(self.lines.len(), || None);
+        }
+        if let Some(cached) = &self.wrapped[index]
+            && cached.cols == cols
+        {
+            return false;
+        }
+        let line = &self.lines[index];
+        let rows = wrap(line, cols);
+        let starts = row_starts(&rows);
+        self.wrapped[index] = Some(WrappedLine { cols, rows, starts, line_len: line.char_len() });
+        true
+    }
+
+    fn measure_transcript(&self) -> usize {
+        if self.layout_cols == 0 {
+            return 0;
+        }
+        self.lines.iter().map(|line| line.char_len().max(1).div_ceil(self.layout_cols)).sum()
+    }
+
+    fn transcript_rows_for(&mut self, cols: usize) -> usize {
+        if self.layout_cols != cols {
+            self.layout_cols = cols;
+            self.transcript_rows = self.measure_transcript();
+        }
+        self.transcript_rows
     }
 
     /// Empties the transcript. Absolute numbering continues, so nothing that
@@ -304,6 +398,8 @@ impl Terminal {
     fn clear_lines(&mut self) {
         self.base += self.lines.len() as u64;
         self.lines.clear();
+        self.wrapped.clear();
+        self.transcript_rows = 0;
         self.selection = None;
         self.selecting = false;
         self.find = None;
@@ -1234,52 +1330,51 @@ impl App for Terminal {
 
         // The prompt line (prompt + input) is the last logical line.
         let mut prompt = self.input_prefix();
+        let prompt_prefix: usize = prompt.iter().map(|s| s.text.chars().count()).sum();
         prompt.push(Span::new(self.editor.text(), palette::TERM_TEXT));
         let prompt_line = Line { spans: prompt };
-        let prompt_prefix: usize = self.input_prefix().iter().map(|s| s.text.chars().count()).sum();
         let caret_index = prompt_prefix + self.editor.cursor();
 
         // Collect visual rows from the bottom until the view (plus scroll-back) is full.
         let wanted = rows + self.scroll_back;
-        // Newest row first; each carries where its text came from.
-        let mut visual: Vec<(RowInfo, Vec<Span>)> = Vec::new();
-        let mut total_rows_before_prompt = 0usize;
+        // Newest row first; each carries a small reference to cached spans.
+        let mut visual = core::mem::take(&mut self.visual);
+        visual.clear();
+        visual.reserve(wanted);
         let prompt_rows = wrap(&prompt_line, cols);
+        let prompt_starts = row_starts(&prompt_rows);
         // A caret at the very end of a full row needs one more row.
         let caret_row = caret_index / cols;
         let prompt_rows_count = prompt_rows.len().max(caret_row + 1);
         let prompt_len = prompt_line.char_len();
         let prompt_abs = self.prompt_abs();
-        let row_info = |abs: u64, rows: &[Vec<Span>], index: usize, line_len: usize| {
-            let start: usize = rows[..index].iter().map(|r| r.iter().map(|s| s.text.chars().count()).sum::<usize>()).sum();
-            let len: usize = rows[index].iter().map(|s| s.text.chars().count()).sum();
-            RowInfo { line: abs, start, len, line_len }
-        };
+        let row_info = |abs: u64, start: usize, len: usize, line_len: usize| RowInfo { line: abs, start, len, line_len };
         for index in (0..prompt_rows.len()).rev() {
-            visual.push((row_info(prompt_abs, &prompt_rows, index, prompt_len), prompt_rows[index].clone()));
+            visual.push((row_info(prompt_abs, prompt_starts[index], span_width(&prompt_rows[index]), prompt_len), RowRef::Prompt(index)));
         }
         for _ in visual.len()..prompt_rows_count {
-            visual.insert(0, (RowInfo { line: prompt_abs, start: prompt_len, len: 0, line_len: prompt_len }, Vec::new()));
+            visual.insert(0, (RowInfo { line: prompt_abs, start: prompt_len, len: 0, line_len: prompt_len }, RowRef::Empty));
         }
-        for (index, line) in self.lines.iter().enumerate().rev() {
+        for index in (0..self.lines.len()).rev() {
             if visual.len() >= wanted {
                 break;
             }
-            let abs = self.base + index as u64;
-            let line_rows = wrap(line, cols);
+            #[cfg(feature = "paint-bench")]
+            let built = self.ensure_wrapped(index, cols);
+            #[cfg(not(feature = "paint-bench"))]
+            self.ensure_wrapped(index, cols);
             #[cfg(feature = "paint-bench")]
             {
-                bench_wrapped += 1;
+                bench_wrapped += usize::from(built);
             }
-            let line_len = line.char_len();
-            for i in (0..line_rows.len()).rev() {
-                visual.push((row_info(abs, &line_rows, i, line_len), line_rows[i].clone()));
+            let cached = self.wrapped[index].as_ref().expect("terminal wrapped row cache");
+            let abs = self.base + index as u64;
+            for i in (0..cached.rows.len()).rev() {
+                visual
+                    .push((row_info(abs, cached.starts[i], span_width(&cached.rows[i]), cached.line_len), RowRef::Line { index, row: i }));
             }
         }
-        // Estimate the total for the scrollbar (cheap upper bound for long scrollback).
-        for line in &self.lines {
-            total_rows_before_prompt += line.char_len().max(1).div_ceil(cols);
-        }
+        let total_rows_before_prompt = self.transcript_rows_for(cols);
         let total_rows = total_rows_before_prompt + prompt_rows_count;
         let max_back = total_rows.saturating_sub(rows);
         self.scroll_back = self.scroll_back.min(max_back);
@@ -1287,20 +1382,26 @@ impl App for Terminal {
         // Visible slice: rows [scroll_back, scroll_back + rows) counted from the
         // bottom, drawn top-down from the padding edge. A short transcript
         // therefore hugs the top like a real terminal; a long one fills the view.
-        let mut y_rows: Vec<&(RowInfo, Vec<Span>)> = visual.iter().skip(self.scroll_back).take(rows).collect();
-        y_rows.reverse();
-        self.row_map = y_rows.iter().map(|(info, _)| *info).collect();
+        let mut visible = core::mem::take(&mut self.visible);
+        visible.clear();
+        visible.extend(visual.iter().skip(self.scroll_back).take(rows).copied());
+        visible.reverse();
+        self.row_map.clear();
+        self.row_map.extend(visible.iter().map(|(info, _)| *info));
         #[cfg(feature = "paint-bench")]
         let bench_layout_us = stoat_rt::time_us().saturating_sub(bench.0);
-        let y_rows: Vec<&Vec<Span>> = y_rows.into_iter().map(|(_, spans)| spans).collect();
         let start_y = self.top_pad();
         let mut view = canvas.sub(Rect::new(0, 0, self.size.w - SCROLLBAR_W, self.size.h));
         let selection = self.selection.filter(|s| !s.is_empty());
         // Matches other than the one selected get a quieter highlight.
         let hits: &[(u64, usize, usize)] = self.find.as_ref().map_or(&[], |f| f.hits.as_slice());
-        for (i, row) in y_rows.iter().enumerate() {
+        for (i, (info, row_ref)) in visible.iter().enumerate() {
+            let row: &[Span] = match row_ref {
+                RowRef::Prompt(index) => &prompt_rows[*index],
+                RowRef::Line { index, row } => &self.wrapped[*index].as_ref().expect("cached terminal row").rows[*row],
+                RowRef::Empty => &[],
+            };
             let y = start_y + i as i32 * line_h;
-            let info = self.row_map[i];
             let row_end = info.start + info.len;
             for &(line, from, to) in hits.iter().filter(|h| h.0 == info.line) {
                 let (from, to) = (from.max(info.start), to.min(row_end));
@@ -1333,8 +1434,8 @@ impl App for Terminal {
         // it can present just this rectangle.
         self.caret_rect = if self.scroll_back == 0 && ctx.focused {
             let prompt_row_from_bottom = prompt_rows_count - 1 - caret_row;
-            if prompt_row_from_bottom < y_rows.len() {
-                let row_index = y_rows.len() - 1 - prompt_row_from_bottom;
+            if prompt_row_from_bottom < visible.len() {
+                let row_index = visible.len() - 1 - prompt_row_from_bottom;
                 let x = PADDING + (caret_index % cols) as i32 * cell;
                 let y = start_y + row_index as i32 * line_h;
                 Some(Rect::new(x, y + 1, cell, line_h - 2))
@@ -1381,6 +1482,8 @@ impl App for Terminal {
             canvas.draw_text_grid(face, bar.x + 8, baseline, &text, palette::text());
         }
         self.menu.paint(canvas, ctx.theme);
+        self.visual = visual;
+        self.visible = visible;
         #[cfg(feature = "paint-bench")]
         {
             let total_us = stoat_rt::time_us().saturating_sub(bench.0);

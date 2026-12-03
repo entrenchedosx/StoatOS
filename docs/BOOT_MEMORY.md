@@ -713,3 +713,29 @@ the 2,856 KiB budget image and the damaged-member image reach the desktop at
 payload remains 3,444 KiB below the 9,216 KiB payload limit and the module
 budget remains 2,856 KiB. Raw output is in
 `docs/evidence/phase66-package-launch/bootlimit/`.
+
+## Phase 67: Terminal paint cache, boot budget unchanged (3 December 2026)
+
+Phase 67 changes only the kernel Terminal's paint bookkeeping: cached wrapped
+rows and reusable row-reference scratch buffers. It adds no application, font,
+asset or package to the boot image and does not change the low-memory
+configuration.
+
+| | Phase 66 | Phase 67 |
+| --- | ---: | ---: |
+| Product initramfs (builder report) | 1,478 KiB | **1,480 KiB** |
+| Kernel boot ELF | 3,207 KiB | **3,207 KiB** |
+| Browser release module on ESP | 1,086 KiB | **1,086 KiB** |
+| Product boot payload | 5,772 KiB | **5,773 KiB** |
+| 2,856 KiB budget image | 7,149 KiB payload, boots at 128 MiB | **unchanged; boots at 128 MiB** |
+| `MODULE_BUDGET_KIB` | 2,856 KiB | **2,856 KiB, unchanged** |
+| Product image | 66 MiB | **66 MiB** |
+
+`cargo xtask bootlimit --tcg` reports **8 checks, 0 failed** on the final tree:
+the shipped 1,480 KiB product reaches the desktop at 128 MiB, the 2,855 KiB
+budget image boots, the 7,599 KiB image still fails in Limine at 128 MiB and
+boots at 512 MiB, and the damaged-member image boots while naming and skipping
+the damaged member. The product payload remains 3,443 KiB below the 9,216 KiB
+limit. Raw output is in
+`docs/evidence/phase67-desktop-performance/gate-bootlimit.log` and
+`bootlimit-results.txt`.

@@ -1,0 +1,11 @@
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_protocol-1ytx5pxyu9pe9\s-hoq8vw0g91-16h6h50-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_pkg-101nz0vpy5xar\s-hoq005cpm3-1h3dgj6-working`
+
+warning: `stoat-protocol` (lib) generated 1 warning
+warning: `stoat-pkg` (lib) generated 1 warning
+    Checking xtask v3.1.0 (D:\TigerOS_main\xtask)
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\xtask-3rdtop7peh8zb\s-hoqe8awzxv-0f0uifx-working`
+
+warning: `xtask` (bin "xtask") generated 1 warning
+    Finished `dev` profile [optimized + debuginfo] target(s) in 6.35s

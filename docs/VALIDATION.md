@@ -3611,3 +3611,47 @@ tree and completed at **389 checks, 0 failed** with 0 allocations at both audit
 points. The intermediate log is retained at
 `docs/evidence/phase66-package-launch/ux/first-run-transient.txt`; it is not
 counted as a pass. The final run is the one represented above.
+
+## Phase 67: desktop performance measurement and Terminal paint cache (3 December 2026)
+
+Phase 67 added reproducible measurements of the real 128 MiB-class QEMU guest
+to `cargo xtask bench`, then removed the Terminal's per-paint re-wrapping and
+row copying. The method, before/after ranges and the honest noise discussion
+are in `docs/PERFORMANCE_DESKTOP_67.md`; raw reports and guest serials are in
+`docs/evidence/phase67-desktop-performance/`.
+
+The changed metric is deterministic across three before and three after runs:
+Terminal allocations per logged scroll paint fell from **135 to 14** (−89.6%,
+zero spread), and launch-window paints fell from a median of **75.6 to 19.1**
+(−74.7%). Scroll Terminal layout time fell from a median of **779.5 to 727.0
+µs**; launch-window layout from **1,611.3 to 744.7 µs**. Frame-time, input
+latency, idle CPU, presentation and launcher-startup numbers stayed inside the
+observed host/TCG ranges; no broad frame-time speedup is claimed.
+
+| Gate | Result | Evidence |
+| --- | --- | --- |
+| Build | **exit 0** | `cargo xtask build`; `docs/evidence/phase67-desktop-performance/gate-build.log` |
+| Boot limit | **8 checks, 0 failed** at 128 MiB | `cargo xtask bootlimit --tcg`; `gate-bootlimit.log`, `bootlimit-results.txt` |
+| Package flow | **102 checks, 0 failed** | `cargo xtask pkgflow --tcg --mem 512`; `gate-pkgflow.log`, `pkgflow-results.txt` |
+| App store | **46 checks, 0 failed** over three boots | `cargo xtask app-store --tcg --mem 512`; `gate-app-store.log`, `app-store-results.txt` |
+| Apps | **68 checks, 0 failed** over two boots | `cargo xtask apps --tcg --mem 512`; `gate-apps.log` |
+| UX | **389 checks, 0 failed** over two boots | `cargo xtask ux --tcg --mem 512`; `ux-final.log`, `ux-final-serial.log` |
+| Visual | **5 checks, 0 failed**, real 1280x800 composition | `cargo xtask visual --tcg --resolution 1280x800`; `gate-visual.log` |
+| Host | **804 passed, 0 failed across 29 suites** | `cargo xtask test`; `gate-host.log` |
+| Adversarial | **PASS** (host fuzz, guest sandbox and stress suites) | `cargo xtask adversarial --tcg`; `gate-adversarial.log` |
+| Browser | **BLOCKED, external environment** | Missing SpiderMonkey shell `build/ext/gecko-build/dist/bin/js`; `gate-browser.log`; unchanged and not weakened |
+
+The first UX run stopped at **365 checks, 1 failed**: the settled shell chrome
+audit saw 4 allocations at 20 repaints and 34 at 40, a known transient also
+seen in the previous phase. The failed log is preserved as
+`ux-first-fail.log`; the gate was not relaxed. The clean rerun completed at
+**389 checks, 0 failed**, including the Terminal selection, scrolling,
+application paint budget and two-boot persistence checks.
+
+All QEMU gates were sequential. The product build remained inside the
+unchanged budgets: **3,207 KiB** kernel boot ELF, **1,480 KiB** reported
+initramfs, **1,086 KiB** Browser package module, **5,773 KiB** boot payload;
+the 2,856 KiB module budget and 9,216 KiB payload limit were not raised.
+The boot-limit product variant reports 1,481 KiB / 5,774 KiB and still boots
+at 128 MiB. A formatting-only post-gate edit was compiled successfully with
+`cargo xtask build` and `cargo check -p xtask`; it does not change behavior.

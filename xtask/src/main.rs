@@ -190,7 +190,7 @@ COMMANDS:
 OPTIONS:
     --release        Optimised build (default: debug profile, which is also optimised)
     --headless       No display window (run); smoke is always headless
-    --mem <MiB>      Guest memory (default 512)
+    --mem <MiB>      Guest memory (default 512; bench defaults to the 128 MiB product class)
     --tcg            Force software emulation instead of WHPX/KVM/HVF
     --serial-stdio   Attach the guest serial console to this terminal (run)
     --data-image <path>  Use this writable disk (run); default build/data.img
