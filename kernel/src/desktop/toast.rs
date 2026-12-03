@@ -4,8 +4,12 @@
 //! [`stoat_util::notices`] queue; this module only lays the cards out, paints
 //! them and maps a click to the card under it.
 
+use core::fmt::Write as _;
+
+use alloc::string::String;
+
 use stoat_gfx::canvas::Canvas;
-use stoat_gfx::font::Align;
+use stoat_gfx::font::{Align, FontFace};
 use stoat_gfx::geom::{Point, Rect};
 use stoat_util::notices::{MAX_VISIBLE, NoticeQueue};
 
@@ -34,11 +38,21 @@ pub struct Toasts {
     now_ms: u64,
     /// Reduced motion: notifications appear and disappear without sliding.
     reduce_motion: bool,
+    /// Scratch text reused for every card. A settled repaint fits its labels in
+    /// this buffer; only the card's first appearance can grow it.
+    text: String,
 }
 
 impl Toasts {
     pub fn new(screen_width: i32, anchor_top: i32) -> Self {
-        Self { queue: NoticeQueue::new(), right: screen_width, anchor_top, now_ms: 0, reduce_motion: false }
+        Self {
+            queue: NoticeQueue::new(),
+            right: screen_width,
+            anchor_top,
+            now_ms: 0,
+            reduce_motion: false,
+            text: String::with_capacity(256),
+        }
     }
 
     pub fn push(&mut self, now_ms: u64, title: &str, message: &str) -> bool {
@@ -104,7 +118,7 @@ impl Toasts {
         }
     }
 
-    pub fn paint(&self, canvas: &mut Canvas, clip: Rect, theme: &Theme) {
+    pub fn paint(&mut self, canvas: &mut Canvas, clip: Rect, theme: &Theme) {
         let notices = self.queue.visible();
         if notices.is_empty() || !self.extent().intersects(&clip) {
             return;
@@ -125,14 +139,24 @@ impl Toasts {
 
             let text_x = card.x + 6 + ACCENT_BAR + 12;
             let text_w = card.w - (text_x - card.x) - 14;
-            let mut title = notice.title.clone();
+            // This is a visible overlay: while a card slides or fades, every
+            // repaint reaches this path. Fit the labels in one reusable buffer
+            // so a settled toast never allocates merely to draw its text.
+            self.text.clear();
+            self.text.push_str(&notice.title);
             if notice.repeats > 1 {
-                title.push_str(&alloc::format!("  ×{}", notice.repeats));
+                write!(self.text, "  ×{}", notice.repeats).ok();
             }
-            let title = Fonts::BODY_MEDIUM.ellipsize(&title, text_w);
-            c.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(text_x, card.y + 10, text_w, 20), Align::Left, &title, palette::text().fade(fade));
+            fit_in_place(Fonts::BODY_MEDIUM, &mut self.text, text_w);
+            c.draw_text_in(
+                Fonts::BODY_MEDIUM,
+                Rect::new(text_x, card.y + 10, text_w, 20),
+                Align::Left,
+                &self.text,
+                palette::text().fade(fade),
+            );
 
-            // Two lines of body text; the second is ellipsized.
+            // Two lines of body text; the second is fitted in the same buffer.
             let message = notice.message.as_str();
             let mut split = Fonts::SMALL.fit(message, text_w);
             if split < message.len()
@@ -150,16 +174,37 @@ impl Toasts {
                 palette::text_dim().fade(fade),
             );
             if !rest.trim().is_empty() {
-                let second = Fonts::SMALL.ellipsize(rest.trim(), text_w);
+                self.text.clear();
+                self.text.push_str(rest.trim());
+                fit_in_place(Fonts::SMALL, &mut self.text, text_w);
                 c.draw_text_in(
                     Fonts::SMALL,
                     Rect::new(text_x, card.y + 50, text_w, 18),
                     Align::Left,
-                    &second,
+                    &self.text,
                     palette::text_dim().fade(fade),
                 );
             }
             glass::light(&mut c, card, RADIUS, surfaces::NOTIFICATION, Touch { dim: 255 - fade, ..Touch::default() });
         }
     }
+}
+
+/// Shortens `text` to fit `max_width`, with a trailing ellipsis, without
+/// returning a new allocation. The caller owns the reusable buffer.
+fn fit_in_place(face: &FontFace, text: &mut String, max_width: i32) {
+    if face.text_width(text) <= max_width {
+        return;
+    }
+    let dots = if face.glyph('…').ch == '…' as u32 { "…" } else { "..." };
+    let room = max_width.saturating_sub(face.text_width(dots));
+    if room <= 0 {
+        text.clear();
+        text.push_str(dots);
+        return;
+    }
+    let end = face.fit(text, room);
+    let trimmed = text[..end].trim_end().len();
+    text.truncate(trimmed);
+    text.push_str(dots);
 }

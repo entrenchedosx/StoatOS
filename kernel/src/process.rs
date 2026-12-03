@@ -1594,6 +1594,7 @@ impl Scheduler {
             self.tasks[old].preemptions += 1;
         }
         self.current[cpu] = next;
+        DESKTOP_ACTIVE[cpu].store(next == 0, Ordering::Relaxed);
         self.tasks[next].runner = Some(cpu as u8);
         self.tasks[next].switches += 1;
         self.load_context(next);
@@ -1639,6 +1640,7 @@ impl Scheduler {
         self.current[cpu] = idle;
         let next = self.pick(cpu, idle);
         self.current[cpu] = next;
+        DESKTOP_ACTIVE[cpu].store(next == 0, Ordering::Relaxed);
         self.tasks[next].runner = Some(cpu as u8);
         self.tasks[next].switches += 1;
         self.load_context(next);
@@ -2091,6 +2093,9 @@ pub fn init() {
         scheduler.ap_idle[cpu] = idle;
         scheduler.current[cpu] = idle;
     }
+    // Publish the boot task before scheduling starts: the first paint may run
+    // before the first timer-driven context switch.
+    DESKTOP_ACTIVE[0].store(true, Ordering::Relaxed);
     assert!(SCHEDULER.set(SpinLock::new("scheduler", scheduler)).is_ok());
     // Spawn before enabling scheduling; no intermediate partial boot is visible.
     for name in ["worker-a", "worker-b", "syscall-test", "fault-test", "stoat-status", "platform-demo"] {
@@ -4208,9 +4213,22 @@ static SELFTEST_DIAGNOSED: core::sync::atomic::AtomicBool = core::sync::atomic::
 /// Monotonic count of context switches. A measurement that spans a frame or a
 /// system call compares two readings to tell its own work from another task's.
 static CONTEXT_SWITCHES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// Whether the single desktop task is executing on each CPU. The allocator
+/// reads this without the scheduler lock to tell a desktop repaint's own
+/// allocations from another task allocating while it was preempted.
+static DESKTOP_ACTIVE: [AtomicBool; crate::arch::smp::MAX_CPUS] =
+    [const { AtomicBool::new(false) }; crate::arch::smp::MAX_CPUS];
 
 pub fn context_switches() -> u64 {
     CONTEXT_SWITCHES.load(Ordering::Relaxed)
+}
+
+/// Whether the kernel's single desktop task (task index zero) is executing.
+/// The allocator uses this to attribute allocations between snapshot points to
+/// the shell repaint that made them, rather than to another task that ran while
+/// the desktop was preempted.
+pub fn desktop_task_active() -> bool {
+    DESKTOP_ACTIVE[crate::arch::smp::cpu_index()].load(Ordering::Relaxed)
 }
 
 pub fn gui_snapshot() -> Vec<(u64, String)> {

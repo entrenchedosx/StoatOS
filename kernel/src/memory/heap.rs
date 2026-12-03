@@ -11,7 +11,7 @@
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{self, NonNull};
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use linked_list_allocator::Heap;
 use x86_64::VirtAddr;
@@ -46,8 +46,17 @@ pub struct KernelAllocator {
     committed: AtomicU64,
     peak: AtomicU64,
     allocations: AtomicU64,
+    /// Successful allocations made by the desktop task while a shell-paint
+    /// audit was open. Unlike `allocations`, this excludes work another task
+    /// completed while the desktop was preempted mid-frame.
+    desktop_allocations: AtomicU64,
     failures: AtomicU64,
 }
+
+/// Set only while the desktop is bracketing a repaint. Keeping this false at
+/// rest means an ordinary allocation pays one relaxed load, not a per-CPU
+/// lookup; while it is true the allocator checks which task is running.
+static SHELL_AUDIT_ENABLED: AtomicBool = AtomicBool::new(false);
 
 #[global_allocator]
 static ALLOCATOR: KernelAllocator = KernelAllocator::new();
@@ -59,6 +68,7 @@ impl KernelAllocator {
             committed: AtomicU64::new(0),
             peak: AtomicU64::new(0),
             allocations: AtomicU64::new(0),
+            desktop_allocations: AtomicU64::new(0),
             failures: AtomicU64::new(0),
         }
     }
@@ -98,6 +108,9 @@ unsafe impl GlobalAlloc for KernelAllocator {
         match result {
             Ok(block) => {
                 self.allocations.fetch_add(1, Ordering::Relaxed);
+                if SHELL_AUDIT_ENABLED.load(Ordering::Relaxed) && crate::process::desktop_task_active() {
+                    self.desktop_allocations.fetch_add(1, Ordering::Relaxed);
+                }
                 self.peak.fetch_max(heap.used() as u64, Ordering::Relaxed);
                 block.as_ptr()
             }
@@ -140,6 +153,22 @@ pub fn init() {
 /// paint-budget audit can bracket a hot path cheaply.
 pub fn allocations() -> u64 {
     ALLOCATOR.allocations.load(Ordering::Relaxed)
+}
+
+/// Successful allocations made by the desktop task while a shell audit is
+/// open. Read without the heap lock, like [`allocations`].
+pub fn desktop_allocations() -> u64 {
+    ALLOCATOR.desktop_allocations.load(Ordering::Relaxed)
+}
+
+/// Opens a window in which allocations are also attributed to the desktop task.
+pub fn begin_shell_allocation_audit() {
+    SHELL_AUDIT_ENABLED.store(true, Ordering::Relaxed);
+}
+
+/// Closes the window opened by [`begin_shell_allocation_audit`].
+pub fn end_shell_allocation_audit() {
+    SHELL_AUDIT_ENABLED.store(false, Ordering::Relaxed);
 }
 
 /// Current heap statistics.

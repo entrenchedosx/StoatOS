@@ -1202,6 +1202,89 @@ dependencies = [
 ]
 
 [[package]]
+name = "stoat-client-apps"
+version = "3.1.0"
+dependencies = [
+ "getrandom",
+ "miniz_oxide",
+ "rustls",
+ "rustls-rustcrypto",
+ "sha2 0.10.9",
+ "stoat-gfx",
+ "stoat-input",
+ "stoat-pkg",
+ "stoat-protocol",
+ "stoat-rt",
+ "stoat-ui",
+ "stoat-util",
+ "stoat-vfs",
+ "webpki-roots",
+]
+
+[[package]]
+name = "stoat-elf"
+version = "3.1.0"
+
+[[package]]
+name = "stoat-gfx"
+version = "3.1.0"
+dependencies = [
+ "fontdue",
+]
+
+[[package]]
+name = "stoat-input"
+version = "3.1.0"
+
+[[package]]
+name = "stoat-pkg"
+version = "3.1.0"
+dependencies = [
+ "p256 0.14.0",
+ "sha2 0.10.9",
+ "stoat-elf",
+ "stoat-vfs",
+]
+
+[[package]]
+name = "stoat-protocol"
+version = "3.1.0"
+dependencies = [
+ "stoat-input",
+]
+
+[[package]]
+name = "stoat-rt"
+version = "3.1.0"
+dependencies = [
+ "linked_list_allocator",
+ "stoat-protocol",
+]
+
+[[package]]
+name = "stoat-ui"
+version = "3.1.0"
+dependencies = [
+ "stoat-gfx",
+ "stoat-input",
+ "stoat-protocol",
+ "stoat-rt",
+ "stoat-util",
+ "stoat-vfs",
+]
+
+[[package]]
+name = "stoat-util"
+version = "3.1.0"
+
+[[package]]
+name = "stoat-vfs"
+version = "3.1.0"
+dependencies = [
+ "miniz_oxide",
+]
+
+[[package]]
 name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1227,89 +1310,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
-]
-
-[[package]]
-name = "stoat-client-apps"
-version = "0.4.0"
-dependencies = [
- "getrandom",
- "miniz_oxide",
- "rustls",
- "rustls-rustcrypto",
- "sha2 0.10.9",
- "stoat-gfx",
- "stoat-input",
- "stoat-pkg",
- "stoat-protocol",
- "stoat-rt",
- "stoat-ui",
- "stoat-util",
- "stoat-vfs",
- "webpki-roots",
-]
-
-[[package]]
-name = "stoat-elf"
-version = "0.4.0"
-
-[[package]]
-name = "stoat-gfx"
-version = "0.4.0"
-dependencies = [
- "fontdue",
-]
-
-[[package]]
-name = "stoat-input"
-version = "0.4.0"
-
-[[package]]
-name = "stoat-pkg"
-version = "0.4.0"
-dependencies = [
- "p256 0.14.0",
- "sha2 0.10.9",
- "stoat-elf",
- "stoat-vfs",
-]
-
-[[package]]
-name = "stoat-protocol"
-version = "0.4.0"
-dependencies = [
- "stoat-input",
-]
-
-[[package]]
-name = "stoat-rt"
-version = "0.4.0"
-dependencies = [
- "linked_list_allocator",
- "stoat-protocol",
-]
-
-[[package]]
-name = "stoat-ui"
-version = "0.4.0"
-dependencies = [
- "stoat-gfx",
- "stoat-input",
- "stoat-protocol",
- "stoat-rt",
- "stoat-util",
- "stoat-vfs",
-]
-
-[[package]]
-name = "stoat-util"
-version = "0.4.0"
-
-[[package]]
-name = "stoat-vfs"
-version = "0.4.0"
-dependencies = [
- "miniz_oxide",
 ]
 
 [[package]]

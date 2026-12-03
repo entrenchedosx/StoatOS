@@ -1,0 +1,9 @@
+# Final StoatOS boot artifacts (after the Phase 69 build)
+# pkgflow confirmed these stayed byte-identical from install through removal.
+
+3284445 build/pkgflow-boot.elf
+1515520 build/stoatos-debug-initramfs.tar
+4799965 total
+
+6fda802644a62e4c4a4767e7149a590b77bd3374819d87ef29f382885dc605fd *build/pkgflow-boot.elf
+c5825ab6c614301f84e00b7051020ee89b41ad2ca07c0859d7ac4f3fc61a3806 *build/stoatos-debug-initramfs.tar

@@ -3728,3 +3728,53 @@ Remaining coupling is stated in `docs/BOOT_MEMORY.md` and the Phase 68 evidence
 README: only the explicit legacy-upgrade media carries the 1,086 KiB Browser
 module; core desktop/shell ELFs and boot self-test probes remain in the product
 initramfs by design.
+
+## Phase 69: settled-chrome repaint accounting (3 December 2026)
+
+The UX gate `shell chrome and backdrop settle without allocating` failed on
+`40e1edd6` with `40 settled repaints=Some(20)`. The global heap counter had
+charged the desktop compositor for allocations completed by other tasks while
+it was preempted mid-paint. The audit now attributes allocations to the desktop
+task through a per-CPU marker and a separate counter; the global counter and
+the `foreign=` remainder are still logged, and the gate thresholds, window and
+`20`/`40` checkpoints are unchanged. The toast painter also stopped cloning and
+rebuilding its labels every paint, reusing one buffer instead.
+
+`cargo xtask ux --tcg --mem 512` passed three consecutive final-tree runs at
+**389 checks, 0 failed**, each with `20=0` and `40=0`. A long-window probe
+reached 80 settled repaints with `allocations=0` (backdrop, windows and chrome
+all zero) at 12/20/40/60/80. The three passes are `phase69-ux-5.log` ...
+`phase69-ux-7.log`; earlier revisions also passed in `-2` ... `-4`, and the
+earlier 365-check run with C11-C13 drag timeouts is preserved as
+`phase69-ux-1.log`.
+
+The 128 MiB benchmark (TCG, 1280x800, sampled non-preempted frames) changed
+idle frame mean 944.1 -> 466.2 us (-50.6%), idle p95 4462 -> 3777 us, drag mean
+19.3 -> 16.8 us, scroll mean 829.0 -> 785.5 us; launch window mean was 1043.5 ->
+1469.8 us and launch p50 38.6 -> 50.6 ms, while launch p95 improved 77.1 -> 68.4
+ms. All-frame means were essentially flat within TCG variance; no launch
+speedup is claimed.
+
+Boot artifacts are unchanged in size/hash except for the +104-byte boot ELF
+from the new code: boot ELF 3,284,445 bytes `6fda80...`, initramfs 1,515,520
+bytes `c5825a...`, budget 2,856 KiB (the 6,062 KiB budget image boots at
+128 MiB), product payload 4,687 KiB. `pkgflow` reports 102 checks, 0 failed
+with byte-identical artifacts from install through removal.
+
+### Gates on the final tree
+
+| Gate | Result | Evidence |
+| --- | --- | --- |
+| Build | exit 0 | `docs/evidence/phase69-repaint-accounting/build.log` |
+| UX | 389 checks, 0 failed in three consecutive final-tree runs | `phase69-ux-5.log` ... `-7.log` |
+| Boot limit | 8 checks, 0 failed; budget unchanged | `bootlimit.log` |
+| Package flow | 102 checks, 0 failed; identical hashes | `pkgflow.log`, `artifacts.txt` |
+| App store | 46 checks, 0 failed | `app-store.log` |
+| Apps | 68 checks, 0 failed | `apps.log` |
+| Visual | 5 checks, 0 failed | `visual.log` |
+| Host | 804 passed, 0 failed across 29 suites | `host.log` |
+| Adversarial | PASS (fuzz 99,969 cases; guest 30 checks) | `adversarial.log` |
+| Browser | BLOCKED: missing `build/ext/gecko-build/dist/bin/js` | unchanged |
+
+Full before/after, long-window lines and limits are in
+`docs/evidence/phase69-repaint-accounting/README.md`.

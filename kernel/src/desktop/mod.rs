@@ -144,6 +144,10 @@ pub struct Desktop {
     /// settled audit is meant to measure.
     last_presentations: u64,
     /// Allocation breakdown of the most recent paint, and the settled totals.
+    /// The shell figures count only allocations made by the desktop task while
+    /// it was painting; `foreign` is the rest, which another task completed
+    /// while the desktop was preempted. Keeping both makes the attribution
+    /// visible instead of silently hiding cross-task work.
     last_backdrop_alloc: u64,
     last_window_alloc: u64,
     last_chrome_alloc: u64,
@@ -154,6 +158,7 @@ pub struct Desktop {
     settled_chrome_alloc: u64,
     settled_taskbar_alloc: u64,
     settled_overlay_alloc: u64,
+    settled_foreign_alloc: u64,
 }
 
 /// Builds an [`Env`] borrowing only the fields it needs, so the window manager
@@ -254,6 +259,7 @@ impl Desktop {
             settled_chrome_alloc: 0,
             settled_taskbar_alloc: 0,
             settled_overlay_alloc: 0,
+            settled_foreign_alloc: 0,
         };
         desktop.wm.set_reduce_motion(desktop.settings.reduce_motion);
         desktop.toasts.set_reduce_motion(desktop.settings.reduce_motion);
@@ -1648,9 +1654,13 @@ impl Desktop {
         // from the pure shell figure.
         let shell_only = settled && presentations == self.last_presentations;
         self.last_presentations = presentations;
+        crate::memory::heap::begin_shell_allocation_audit();
         let allocations = crate::memory::heap::allocations();
+        let desktop_allocations = crate::memory::heap::desktop_allocations();
         self.paint_recomposed(canvas, region, false);
-        let used = crate::memory::heap::allocations().saturating_sub(allocations);
+        let used_global = crate::memory::heap::allocations().saturating_sub(allocations);
+        let used = crate::memory::heap::desktop_allocations().saturating_sub(desktop_allocations);
+        crate::memory::heap::end_shell_allocation_audit();
         self.paints = self.paints.saturating_add(1);
         if self.paints > PAINT_AUDIT_WARMUP {
             self.paint_allocations = self.paint_allocations.saturating_add(used);
@@ -1662,6 +1672,7 @@ impl Desktop {
             self.settled_paints = self.settled_paints.saturating_add(1);
             if self.settled_paints > PAINT_AUDIT_WARMUP {
                 self.settled_allocations = self.settled_allocations.saturating_add(used);
+                self.settled_foreign_alloc = self.settled_foreign_alloc.saturating_add(used_global.saturating_sub(used));
                 self.settled_backdrop_alloc = self.settled_backdrop_alloc.saturating_add(self.last_backdrop_alloc);
                 self.settled_window_alloc = self.settled_window_alloc.saturating_add(self.last_window_alloc);
                 self.settled_chrome_alloc = self.settled_chrome_alloc.saturating_add(self.last_chrome_alloc);
@@ -1671,9 +1682,10 @@ impl Desktop {
             if self.settled_audit_at.contains(&self.settled_paints) {
                 crate::log::info!(
                     "desktop",
-                    "paint budget settled regions={} allocations={} backdrop={} windows={} chrome={} taskbar={} overlays={}",
+                    "paint budget settled regions={} allocations={} foreign={} backdrop={} windows={} chrome={} taskbar={} overlays={}",
                     self.settled_paints,
                     self.settled_allocations,
+                    self.settled_foreign_alloc,
                     self.settled_backdrop_alloc,
                     self.settled_window_alloc,
                     self.settled_chrome_alloc,
@@ -1727,7 +1739,7 @@ impl Desktop {
         // repaint touches are timed separately; a single total cannot say
         // whether the backdrop, the windows or the shell is the cost.
         let per_us = crate::time::tsc_per_us().max(1);
-        let alloc_backdrop = crate::memory::heap::allocations();
+        let alloc_backdrop_desktop = crate::memory::heap::desktop_allocations();
         let backdrop_started = crate::time::tsc_now();
         if content_only {
             // The window's retained body already holds the wallpaper, shadow
@@ -1741,8 +1753,8 @@ impl Desktop {
             }
         }
         let windows_started = crate::time::tsc_now();
-        let alloc_windows = crate::memory::heap::allocations();
-        self.last_backdrop_alloc = alloc_windows.saturating_sub(alloc_backdrop);
+        let alloc_windows_desktop = crate::memory::heap::desktop_allocations();
+        self.last_backdrop_alloc = alloc_windows_desktop.saturating_sub(alloc_backdrop_desktop);
         crate::latency::note_paint(crate::latency::PAINT_BACKDROP, windows_started.saturating_sub(backdrop_started) / per_us);
         if reference {
             self.wm.paint_reference(&mut c, rect, &self.theme);
@@ -1758,7 +1770,7 @@ impl Desktop {
             self.wm.paint(&mut c, rect, &self.theme);
         }
         let windows_ended = crate::time::tsc_now();
-        self.last_window_alloc = crate::memory::heap::allocations().saturating_sub(alloc_windows);
+        self.last_window_alloc = crate::memory::heap::desktop_allocations().saturating_sub(alloc_windows_desktop);
         crate::latency::note_paint(crate::latency::PAINT_WINDOWS, windows_ended.saturating_sub(windows_started) / per_us);
         let chrome_started = windows_ended;
 
@@ -1784,8 +1796,8 @@ impl Desktop {
             panel_clear,
         };
         self.taskbar.paint(&mut c, rect, &state, &self.theme);
-        let taskbar_done = crate::memory::heap::allocations();
-        self.last_taskbar_alloc = taskbar_done.saturating_sub(alloc_windows).saturating_sub(self.last_window_alloc);
+        let taskbar_done = crate::memory::heap::desktop_allocations();
+        self.last_taskbar_alloc = taskbar_done.saturating_sub(alloc_windows_desktop).saturating_sub(self.last_window_alloc);
         let overlays_started = crate::time::tsc_now();
         self.launcher.paint(&mut c, rect, &self.theme);
         self.toasts.paint(&mut c, rect, &self.theme);
@@ -1795,7 +1807,7 @@ impl Desktop {
         // Menus are overlays: they paint above windows, taskbar and toasts.
         self.menu.paint_reveal(&mut c, &self.theme, self.menu_anim.value);
         let drag_started = crate::time::tsc_now();
-        self.last_overlay_alloc = crate::memory::heap::allocations().saturating_sub(taskbar_done);
+        self.last_overlay_alloc = crate::memory::heap::desktop_allocations().saturating_sub(taskbar_done);
         crate::latency::note_paint(crate::latency::PAINT_CHROME_OVERLAYS, drag_started.saturating_sub(overlays_started) / per_us);
 
         // Destination outline and the compositor-owned drag preview. Both are
@@ -1835,7 +1847,7 @@ impl Desktop {
             }
         }
         let chrome_ended = crate::time::tsc_now();
-        self.last_chrome_alloc = crate::memory::heap::allocations().saturating_sub(alloc_windows).saturating_sub(self.last_window_alloc);
+        self.last_chrome_alloc = crate::memory::heap::desktop_allocations().saturating_sub(alloc_windows_desktop).saturating_sub(self.last_window_alloc);
         crate::latency::note_paint(crate::latency::PAINT_CHROME_CURSOR, chrome_ended.saturating_sub(cursor_started) / per_us);
         crate::latency::note_paint(crate::latency::PAINT_CHROME, chrome_ended.saturating_sub(chrome_started) / per_us);
     }
