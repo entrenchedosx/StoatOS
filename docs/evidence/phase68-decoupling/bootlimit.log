@@ -1,0 +1,466 @@
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_protocol-17b0ztab9ehf8\s-hoq917h7wy-075y90n-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_pkg-3rn66kwzrdu2j\s-hopwl06s09-0i1zs5q-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\xtask-2ea4cvrcbvz0a\s-hoqekd04ea-19ra5qu-working`
+
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 6.45s
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_protocol-0blfcor7getta\s-hoq9592z5o-0228ic0-working`
+
+warning: `stoat-protocol` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\build_script_build-0dertwc9q7jei\s-hopv4o8o3e-0zhus57-working`
+
+warning: `stoat-kernel` (build script) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_pkg-3bwgsnnfc5mqv\s-hopwsbmtu6-1yqp58k-working`
+
+warning: `stoat-pkg` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_gfx-01mxes7ub2y14\s-hoppknvmlj-1rqan1y-working`
+
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_fd-1ynfvocgx1ati\s-hoq95bwd7m-0c7se7e-working`
+
+warning: `stoat-gfx` (lib) generated 2 warnings (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+warning: `stoat-fd` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_kernel-1be0mcp1hjnv6\s-hoqelamn3h-0hr4ibv-working`
+
+warning: unused variable: `painted_regions`
+   --> kernel\src\main.rs:355:21
+    |
+355 |                 let painted_regions = regions_scratch.len() as u64;
+    |                     ^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_painted_regions`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `REPOSITORY_DIR` is never used
+  --> kernel\src\apps\terminal\pkg.rs:36:11
+   |
+36 | pub const REPOSITORY_DIR: &str = "/home/.stoatos/repository";
+   |           ^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `EDITION` is never used
+  --> kernel\src\provision.rs:26:7
+   |
+26 | const EDITION: &str = "/etc/edition";
+   |       ^^^^^^^
+
+warning: constant `PACKAGES` is never used
+  --> kernel\src\provision.rs:27:7
+   |
+27 | const PACKAGES: &str = "/usr/share/packages";
+   |       ^^^^^^^^
+
+warning: constant `MARKER` is never used
+  --> kernel\src\provision.rs:28:7
+   |
+28 | const MARKER: &str = "/home/stoat/.security-provisioned";
+   |       ^^^^^^
+
+warning: `stoat-kernel` (bin "stoat-kernel") generated 6 warnings (run `cargo fix --bin "stoat-kernel" -p stoat-kernel` to apply 1 suggestion)
+    Finished `dev` profile [optimized + debuginfo] target(s) in 4.03s
+libc: rebuilt 0 object(s) into D:\TigerOS_main\build\c\libc.a
+libcxx: rebuilt 0 object(s) into D:\TigerOS_main\build\c\libcxx.a
+libc++: rebuilt stock archive without cxxrt into D:\TigerOS_main\build\c\libc++.a
+desktop packages: signed by the in-tree development publisher; set STOATOS_PACKAGE_KEY=<publisher.key> for a release image
+kernel 9549 KiB (boot ELF 3207 KiB, saved 6342 KiB), initramfs 1480 KiB, package module 0 KiB, boot payload 4687 KiB, image 66 MiB
+created 16 MiB writable disk D:\TigerOS_main\build\validation\bootlimit\product-128.img
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 2.09s
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-browser-1.0.0.sapp (2536 KiB, id stoat-browser, exec bin/stoat-browser.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-help-1.0.0.sapp (204 KiB, id stoat-help, exec bin/stoat-help.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-calculator-1.0.0.sapp (204 KiB, id stoat-calculator, exec bin/stoat-calculator.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-about-1.0.0.sapp (232 KiB, id stoat-about, exec bin/stoat-about.elf)
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 2.14s
+desktop package: D:\TigerOS_main\build\packages\desktop\stoatcode-1.0.0.sapp (253 KiB, id stoatcode, exec bin/stoat-code.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoatcode-1.0.1.sapp (253 KiB, id stoatcode, exec bin/stoat-code.elf)
+persistent repository: 2 package(s), signed by StoatOS Desktop Publisher; 506 KiB
+seeded 4 optional application package(s) and a 3-file persistent repository onto D:\TigerOS_main\build\validation\bootlimit\product-128.img
+  [PASS] the shipped 1480 KiB product image reaches the desktop at 128 MiB
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 2.09s
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_protocol-0blfcor7getta\s-hoq9592z5o-0228ic0-working`
+
+warning: `stoat-protocol` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\build_script_build-0dertwc9q7jei\s-hopv4o8o3e-0zhus57-working`
+
+warning: `stoat-kernel` (build script) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_pkg-3bwgsnnfc5mqv\s-hopwsbmtu6-1yqp58k-working`
+
+warning: `stoat-pkg` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_gfx-01mxes7ub2y14\s-hoppknvmlj-1rqan1y-working`
+
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_fd-1ynfvocgx1ati\s-hoq95bwd7m-0c7se7e-working`
+
+warning: `stoat-gfx` (lib) generated 2 warnings (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+warning: `stoat-fd` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_kernel-1be0mcp1hjnv6\s-hoqelamn3h-0hr4ibv-working`
+
+warning: unused variable: `painted_regions`
+   --> kernel\src\main.rs:355:21
+    |
+355 |                 let painted_regions = regions_scratch.len() as u64;
+    |                     ^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_painted_regions`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `REPOSITORY_DIR` is never used
+  --> kernel\src\apps\terminal\pkg.rs:36:11
+   |
+36 | pub const REPOSITORY_DIR: &str = "/home/.stoatos/repository";
+   |           ^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `EDITION` is never used
+  --> kernel\src\provision.rs:26:7
+   |
+26 | const EDITION: &str = "/etc/edition";
+   |       ^^^^^^^
+
+warning: constant `PACKAGES` is never used
+  --> kernel\src\provision.rs:27:7
+   |
+27 | const PACKAGES: &str = "/usr/share/packages";
+   |       ^^^^^^^^
+
+warning: constant `MARKER` is never used
+  --> kernel\src\provision.rs:28:7
+   |
+28 | const MARKER: &str = "/home/stoat/.security-provisioned";
+   |       ^^^^^^
+
+warning: `stoat-kernel` (bin "stoat-kernel") generated 6 warnings (run `cargo fix --bin "stoat-kernel" -p stoat-kernel` to apply 1 suggestion)
+    Finished `dev` profile [optimized + debuginfo] target(s) in 1.77s
+libc: rebuilt 0 object(s) into D:\TigerOS_main\build\c\libc.a
+libcxx: rebuilt 0 object(s) into D:\TigerOS_main\build\c\libcxx.a
+libc++: rebuilt stock archive without cxxrt into D:\TigerOS_main\build\c\libc++.a
+desktop packages: signed by the in-tree development publisher; set STOATOS_PACKAGE_KEY=<publisher.key> for a release image
+kernel 9549 KiB (boot ELF 3207 KiB, saved 6342 KiB), initramfs 7599 KiB, package module 0 KiB, boot payload 10806 KiB, image 66 MiB
+created 16 MiB writable disk D:\TigerOS_main\build\validation\bootlimit\over-128.img
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 2.10s
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-browser-1.0.0.sapp (2536 KiB, id stoat-browser, exec bin/stoat-browser.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-help-1.0.0.sapp (204 KiB, id stoat-help, exec bin/stoat-help.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-calculator-1.0.0.sapp (204 KiB, id stoat-calculator, exec bin/stoat-calculator.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-about-1.0.0.sapp (232 KiB, id stoat-about, exec bin/stoat-about.elf)
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 2.13s
+desktop package: D:\TigerOS_main\build\packages\desktop\stoatcode-1.0.0.sapp (253 KiB, id stoatcode, exec bin/stoat-code.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoatcode-1.0.1.sapp (253 KiB, id stoatcode, exec bin/stoat-code.elf)
+persistent repository: 2 package(s), signed by StoatOS Desktop Publisher; 506 KiB
+seeded 4 optional application package(s) and a 3-file persistent repository onto D:\TigerOS_main\build\validation\bootlimit\over-128.img
+  [PASS] initramfs of 7599 KiB does not boot at 128 MiB - PANIC: High memory allocator: Out of memory
+  [PASS] the failure is Limine's own: High memory allocator: Out of memory - PANIC: High memory allocator: Out of memory
+created 16 MiB writable disk D:\TigerOS_main\build\validation\bootlimit\over-512.img
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 2.10s
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-browser-1.0.0.sapp (2536 KiB, id stoat-browser, exec bin/stoat-browser.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-help-1.0.0.sapp (204 KiB, id stoat-help, exec bin/stoat-help.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-calculator-1.0.0.sapp (204 KiB, id stoat-calculator, exec bin/stoat-calculator.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-about-1.0.0.sapp (232 KiB, id stoat-about, exec bin/stoat-about.elf)
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 2.14s
+desktop package: D:\TigerOS_main\build\packages\desktop\stoatcode-1.0.0.sapp (253 KiB, id stoatcode, exec bin/stoat-code.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoatcode-1.0.1.sapp (253 KiB, id stoatcode, exec bin/stoat-code.elf)
+persistent repository: 2 package(s), signed by StoatOS Desktop Publisher; 506 KiB
+seeded 4 optional application package(s) and a 3-file persistent repository onto D:\TigerOS_main\build\validation\bootlimit\over-512.img
+  [PASS] the same 7599 KiB initramfs boots at 512 MiB (a memory-layout limit, not a damaged image) - the kernel started
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 2.85s
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_protocol-0blfcor7getta\s-hoq9592z5o-0228ic0-working`
+
+warning: `stoat-protocol` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\build_script_build-0dertwc9q7jei\s-hopv4o8o3e-0zhus57-working`
+
+warning: `stoat-kernel` (build script) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_pkg-3bwgsnnfc5mqv\s-hopwsbmtu6-1yqp58k-working`
+
+warning: `stoat-pkg` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_gfx-01mxes7ub2y14\s-hoppknvmlj-1rqan1y-working`
+
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_fd-1ynfvocgx1ati\s-hoq95bwd7m-0c7se7e-working`
+
+warning: `stoat-gfx` (lib) generated 2 warnings (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+warning: `stoat-fd` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_kernel-1be0mcp1hjnv6\s-hoqelamn3h-0hr4ibv-working`
+
+warning: unused variable: `painted_regions`
+   --> kernel\src\main.rs:355:21
+    |
+355 |                 let painted_regions = regions_scratch.len() as u64;
+    |                     ^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_painted_regions`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `REPOSITORY_DIR` is never used
+  --> kernel\src\apps\terminal\pkg.rs:36:11
+   |
+36 | pub const REPOSITORY_DIR: &str = "/home/.stoatos/repository";
+   |           ^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `EDITION` is never used
+  --> kernel\src\provision.rs:26:7
+   |
+26 | const EDITION: &str = "/etc/edition";
+   |       ^^^^^^^
+
+warning: constant `PACKAGES` is never used
+  --> kernel\src\provision.rs:27:7
+   |
+27 | const PACKAGES: &str = "/usr/share/packages";
+   |       ^^^^^^^^
+
+warning: constant `MARKER` is never used
+  --> kernel\src\provision.rs:28:7
+   |
+28 | const MARKER: &str = "/home/stoat/.security-provisioned";
+   |       ^^^^^^
+
+warning: `stoat-kernel` (bin "stoat-kernel") generated 6 warnings (run `cargo fix --bin "stoat-kernel" -p stoat-kernel` to apply 1 suggestion)
+    Finished `dev` profile [optimized + debuginfo] target(s) in 4.21s
+libc: rebuilt 0 object(s) into D:\TigerOS_main\build\c\libc.a
+libcxx: rebuilt 0 object(s) into D:\TigerOS_main\build\c\libcxx.a
+libc++: rebuilt stock archive without cxxrt into D:\TigerOS_main\build\c\libc++.a
+desktop packages: signed by the in-tree development publisher; set STOATOS_PACKAGE_KEY=<publisher.key> for a release image
+kernel 9549 KiB (boot ELF 3207 KiB, saved 6342 KiB), initramfs 2855 KiB, package module 0 KiB, boot payload 6062 KiB, image 66 MiB
+created 16 MiB writable disk D:\TigerOS_main\build\validation\bootlimit\budget-128.img
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 3.85s
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-browser-1.0.0.sapp (2536 KiB, id stoat-browser, exec bin/stoat-browser.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-help-1.0.0.sapp (204 KiB, id stoat-help, exec bin/stoat-help.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-calculator-1.0.0.sapp (204 KiB, id stoat-calculator, exec bin/stoat-calculator.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-about-1.0.0.sapp (232 KiB, id stoat-about, exec bin/stoat-about.elf)
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 2.37s
+desktop package: D:\TigerOS_main\build\packages\desktop\stoatcode-1.0.0.sapp (253 KiB, id stoatcode, exec bin/stoat-code.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoatcode-1.0.1.sapp (253 KiB, id stoatcode, exec bin/stoat-code.elf)
+persistent repository: 2 package(s), signed by StoatOS Desktop Publisher; 506 KiB
+seeded 4 optional application package(s) and a 3-file persistent repository onto D:\TigerOS_main\build\validation\bootlimit\budget-128.img
+  [PASS] initramfs of 2855 KiB (the budget) boots at 128 MiB - the kernel started
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 4.98s
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_protocol-0blfcor7getta\s-hoq9592z5o-0228ic0-working`
+
+warning: `stoat-protocol` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\build_script_build-0dertwc9q7jei\s-hopv4o8o3e-0zhus57-working`
+
+warning: `stoat-kernel` (build script) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_pkg-3bwgsnnfc5mqv\s-hopwsbmtu6-1yqp58k-working`
+
+warning: `stoat-pkg` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_gfx-01mxes7ub2y14\s-hoppknvmlj-1rqan1y-working`
+
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_fd-1ynfvocgx1ati\s-hoq95bwd7m-0c7se7e-working`
+
+warning: `stoat-gfx` (lib) generated 2 warnings (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+warning: `stoat-fd` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_kernel-1be0mcp1hjnv6\s-hoqelamn3h-0hr4ibv-working`
+
+warning: unused variable: `painted_regions`
+   --> kernel\src\main.rs:355:21
+    |
+355 |                 let painted_regions = regions_scratch.len() as u64;
+    |                     ^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_painted_regions`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `REPOSITORY_DIR` is never used
+  --> kernel\src\apps\terminal\pkg.rs:36:11
+   |
+36 | pub const REPOSITORY_DIR: &str = "/home/.stoatos/repository";
+   |           ^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `EDITION` is never used
+  --> kernel\src\provision.rs:26:7
+   |
+26 | const EDITION: &str = "/etc/edition";
+   |       ^^^^^^^
+
+warning: constant `PACKAGES` is never used
+  --> kernel\src\provision.rs:27:7
+   |
+27 | const PACKAGES: &str = "/usr/share/packages";
+   |       ^^^^^^^^
+
+warning: constant `MARKER` is never used
+  --> kernel\src\provision.rs:28:7
+   |
+28 | const MARKER: &str = "/home/stoat/.security-provisioned";
+   |       ^^^^^^
+
+warning: `stoat-kernel` (bin "stoat-kernel") generated 6 warnings (run `cargo fix --bin "stoat-kernel" -p stoat-kernel` to apply 1 suggestion)
+    Finished `dev` profile [optimized + debuginfo] target(s) in 3.56s
+libc: rebuilt 0 object(s) into D:\TigerOS_main\build\c\libc.a
+libcxx: rebuilt 0 object(s) into D:\TigerOS_main\build\c\libcxx.a
+libc++: rebuilt stock archive without cxxrt into D:\TigerOS_main\build\c\libc++.a
+desktop packages: signed by the in-tree development publisher; set STOATOS_PACKAGE_KEY=<publisher.key> for a release image
+kernel 9549 KiB (boot ELF 3207 KiB, saved 6342 KiB), initramfs 1481 KiB, package module 0 KiB, boot payload 4688 KiB, image 66 MiB
+created 16 MiB writable disk D:\TigerOS_main\build\validation\bootlimit\damaged-128.img
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 5.62s
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-browser-1.0.0.sapp (2536 KiB, id stoat-browser, exec bin/stoat-browser.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-help-1.0.0.sapp (204 KiB, id stoat-help, exec bin/stoat-help.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-calculator-1.0.0.sapp (204 KiB, id stoat-calculator, exec bin/stoat-calculator.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-about-1.0.0.sapp (232 KiB, id stoat-about, exec bin/stoat-about.elf)
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 5.17s
+desktop package: D:\TigerOS_main\build\packages\desktop\stoatcode-1.0.0.sapp (253 KiB, id stoatcode, exec bin/stoat-code.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoatcode-1.0.1.sapp (253 KiB, id stoatcode, exec bin/stoat-code.elf)
+persistent repository: 2 package(s), signed by StoatOS Desktop Publisher; 506 KiB
+seeded 4 optional application package(s) and a 3-file persistent repository onto D:\TigerOS_main\build\validation\bootlimit\damaged-128.img
+  [PASS] an image with a damaged compressed member still boots to the desktop at 128 MiB
+  [PASS] the kernel names the skipped member and the reason
+  [PASS] the damaged member is not unpacked under either name
+
+8 checks, 0 failed
+exit=0

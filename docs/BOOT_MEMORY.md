@@ -739,3 +739,48 @@ the damaged member. The product payload remains 3,443 KiB below the 9,216 KiB
 limit. Raw output is in
 `docs/evidence/phase67-desktop-performance/gate-bootlimit.log` and
 `bootlimit-results.txt`.
+
+## Phase 68: optional applications no longer in the product boot payload (3 December 2026)
+
+The last optional application byte in the ordinary boot payload was the
+**1,086 KiB** compressed Browser Limine module. Fresh volumes already carry
+Browser as a signed package and install it through StoatPKG; the module existed
+only to migrate a volume created before Phase 64. The product image now omits
+it. The old-volume migration path remains as an explicit
+`cargo xtask image --upgrade-media` artifact, and `cargo xtask upgrade-proof`
+still builds and verifies that media.
+
+| | Phase 67 | Phase 68 |
+| --- | ---: | ---: |
+| Kernel boot ELF | 3,207 KiB | **3,207 KiB (3,284,341 bytes)** |
+| Product initramfs | 1,480 KiB | **1,480 KiB (1,515,520 bytes)** |
+| Browser release module in the product image | 1,086 KiB | **0 KiB** |
+| Product boot payload | 5,773 KiB | **4,687 KiB** |
+| 2,856 KiB budget image | 7,149 KiB payload, boots at 128 MiB | **6,062 KiB payload; boots at 128 MiB** |
+| `MODULE_BUDGET_KIB` | 2,856 KiB | **2,856 KiB, unchanged** |
+| Product image | 66 MiB | **66 MiB** |
+| Boot ELF SHA-256 | | **`f181584d4ab4a810a7c4ba5ae0b3bc5be35ba99000ce4c654b26c1c80e0adccc`** |
+| Initramfs SHA-256 | | **`c5825ab6c614301f84e00b7051020ee89b41ad2ca07c0859d7ac4f3fc61a3806`** |
+
+The initramfs still contains no Browser, Help, Calculator, About or Code ELF
+and no `.sapp` archive. Its measured remaining groups are the core desktop
+ELFs (1,304,934 packed bytes), Terminal's C commands (147,129), the boot
+self-test probes (26,510), home seed documents (1,061) and the third-party
+notice (530). Those are the desktop/shell and startup-test contract, not
+optional launcher applications; the measured member list is in
+`docs/evidence/phase68-decoupling/initramfs-members.txt`.
+
+The ordinary product build reports **4,687 KiB** payload. The legacy media
+still reports **1,086 KiB module / 5,773 KiB payload**, but it is not the
+product image and no ordinary gate loads it. `cargo xtask bootlimit --tcg`
+reports **8 checks, 0 failed** on the final tree: the shipped 1,480 KiB
+product reaches the desktop at 128 MiB, the 2,855 KiB budget image boots, the
+7,599 KiB image still fails in Limine at 128 MiB and boots at 512 MiB, and the
+damaged-member image boots while naming and skipping the damaged member.
+
+`cargo xtask pkgflow --tcg --mem 128` reports **102 checks, 0 failed** with a
+128 MiB persistent volume: Code installs at runtime, launches from the
+launcher, appears in the Apps window, opens through its `.c` association,
+updates, uninstalls, reinstalls and survives a reboot. The recorded boot ELF
+and initramfs hashes are identical before and after the cycle. Raw evidence is
+in `docs/evidence/phase68-decoupling/`.

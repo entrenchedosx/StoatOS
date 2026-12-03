@@ -1,0 +1,8 @@
+PASS the shipped 1480 KiB product image reaches the desktop at 128 MiB
+PASS initramfs of 7599 KiB does not boot at 128 MiB PANIC: High memory allocator: Out of memory
+PASS the failure is Limine's own: High memory allocator: Out of memory PANIC: High memory allocator: Out of memory
+PASS the same 7599 KiB initramfs boots at 512 MiB (a memory-layout limit, not a damaged image) the kernel started
+PASS initramfs of 2855 KiB (the budget) boots at 128 MiB the kernel started
+PASS an image with a damaged compressed member still boots to the desktop at 128 MiB
+PASS the kernel names the skipped member and the reason
+PASS the damaged member is not unpacked under either name

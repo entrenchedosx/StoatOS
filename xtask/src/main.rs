@@ -163,6 +163,7 @@ COMMANDS:
     native      Build a standalone external app and optionally boot it
     stoatmc     Build and install the native StoatMC component; --run validates it
     image       Build the bootable disk image (build/stoatos-<profile>.img)
+                (--upgrade-media adds the legacy Browser migration module)
     data-image  Create the writable data disk if it does not already exist
     run         Build the image and boot it in QEMU (--package <name|file> adds a package to install in the Apps window)
     smoke       Boot headless in QEMU, drive keyboard/mouse over QMP and verify
@@ -198,6 +199,7 @@ OPTIONS:
     --existing-image <path>  run/smoke/stoatmc: use a previously built boot image
     --resolution <WxH>  Request a framebuffer mode (default 1280x800)
     --legacy         image/run: use kernel-hosted desktop compatibility apps
+    --upgrade-media  image: include the Browser package module for pre-Phase64 volumes
     --rel-pointer    run: use the relative PS/2 mouse (QEMU captures the host mouse on click)
     --abs-pointer    smoke: drive the mouse with absolute events through the vmmouse device
     --reboot         smoke: end the scenario by restarting instead of shutting down
@@ -230,6 +232,7 @@ struct Options {
     existing_image: Option<PathBuf>,
     resolution: Option<(u32, u32)>,
     legacy: bool,
+    upgrade_media: bool,
     data_mib: Option<u32>,
     rel_pointer: bool,
     abs_pointer: bool,
@@ -272,6 +275,7 @@ fn real_main() -> Result<()> {
             "--no-selftest-exit" => opts.keep_running = true,
             "--reboot" => opts.reboot = true,
             "--legacy" => opts.legacy = true,
+            "--upgrade-media" => opts.upgrade_media = true,
             "--rel-pointer" => opts.rel_pointer = true,
             "--abs-pointer" => opts.abs_pointer = true,
             "--run" => opts.native_run = true,
@@ -301,6 +305,7 @@ fn real_main() -> Result<()> {
         }
     }
 
+    set_upgrade_media(opts.upgrade_media);
     match command.as_str() {
         "help" | "--help" | "-h" => {
             print!("{HELP}");
@@ -555,9 +560,14 @@ fn real_main() -> Result<()> {
         }
         "image" => {
             set_image_profile(ImageProfile::Product);
-            build_image_at_resolution(opts.release, if opts.legacy { &["legacy-desktop"] } else { &[] }, opts.resolution)
+            let features: &[&str] = if opts.legacy { &["legacy-desktop"] } else { &[] };
+            let image = if opts.upgrade_media {
+                build_image_with_apps(opts.release, features, opts.resolution, &[], &[], Some("stoatos-upgrade-media.img"))
+            } else {
+                build_image_at_resolution(opts.release, features, opts.resolution)
+            };
+            image.map(|p| println!("image: {}", p.display()))
         }
-            .map(|p| println!("image: {}", p.display())),
         "run" => run(&opts),
         "smoke" => smoke::run(&opts_for_smoke(&opts, false)),
         "visual" => {
@@ -868,13 +878,14 @@ pub fn build_image_with_resources(
     }
     let initramfs = image::build_initramfs(&root.join("assets").join("initramfs"), &app_bytes, &extra_files)?;
     let mut conf = framebuffer_config(&std::fs::read_to_string(root.join("boot").join("limine.conf"))?, resolution)?;
-    // The shipped release carries the Browser package beside the initramfs on
-    // the ESP. It is a separate Limine module, so the product initramfs and
-    // MODULE_BUDGET_KIB do not grow; Limine loads the compressed bytes from
-    // disk and the kernel stages them onto persistent storage for the upgrade
-    // pass. Only the product composition needs this: test compositions are not
-    // upgrade media.
-    let package_module = if image_profile() == ImageProfile::Product {
+    // The ordinary product image carries no optional application bytes: Browser
+    // is seeded as a signed package on the persistent data volume. A volume
+    // created before Phase 64 has no Browser package, so the opt-in
+    // `image --upgrade-media` build carries the signed package beside the
+    // initramfs on the ESP as a separate Limine module. Limine loads it only on
+    // that media; the kernel stages it once and the ordinary package installer
+    // takes over. It adds nothing to initramfs.tar or MODULE_BUDGET_KIB.
+    let package_module = if image_profile() == ImageProfile::Product && upgrade_media() {
         let browser = desktoppkgs::package(
             desktoppkgs::APPS.iter().find(|app| app.id == "stoat-browser").expect("Browser is an optional app"),
             release,
@@ -1256,6 +1267,21 @@ pub static LARGE_PAYLOAD_OK: std::sync::atomic::AtomicBool = std::sync::atomic::
 /// Set only by `bootlimit`, which deliberately packs a damaged compressed member to show that the
 /// kernel skips it. Every other image build refuses a member that does not inflate.
 pub static ALLOW_DAMAGED_MEMBERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set only for the dedicated legacy-upgrade media. The ordinary product image
+/// gets Browser from the persistent package store seeded on each new volume;
+/// a volume made before Phase 64 has no Browser package, so the opt-in upgrade
+/// media carries the signed package as a separate Limine module and the kernel
+/// stages it once. Keeping this out of the default build means no ordinary boot
+/// image or boot-payload gate carries optional application bytes.
+pub static UPGRADE_MEDIA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_upgrade_media(enabled: bool) {
+    UPGRADE_MEDIA.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn upgrade_media() -> bool {
+    UPGRADE_MEDIA.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// Applications a build deliberately leaves out of `/bin` because the system
 /// supplies them as signed packages instead. Empty for every ordinary image;

@@ -103,6 +103,10 @@ pub fn run(opts: &crate::Options) -> Result<()> {
     let expect_missing = std::env::var_os("STOAT_UPGRADE_EXPECT_MISSING").is_some();
 
     crate::set_image_profile(crate::ImageProfile::Product);
+    // This gate intentionally builds the legacy-upgrade media: its fixture is a
+    // data volume made before Browser became a persistent package. The shipped
+    // product image does not carry this module (see `image --upgrade-media`).
+    crate::set_upgrade_media(true);
     let image = crate::build_image_with_resources(opts.release, &[], None, &[], &[], Some("stoatos-upgrade.img"), &[])?;
     let initramfs = std::fs::read(util::build_dir().join("initramfs.tar"))?;
     let initramfs_kib = initramfs.len() / 1024;

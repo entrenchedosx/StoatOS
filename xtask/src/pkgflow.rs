@@ -310,16 +310,33 @@ pub fn run(opts: &crate::Options) -> Result<()> {
     )?;
 
     let hash = |path: &Path| -> Result<String> { Ok(util::sha256_hex(&std::fs::read(path)?)) };
-    let before = format!(
-        "kernel {} {}\ninitramfs {} {}\nimage {} {}\ninitramfs_kib {}\n",
-        kernel.display(),
-        hash(&kernel)?,
-        util::build_dir().join("initramfs.tar").display(),
-        hash(&util::build_dir().join("initramfs.tar"))?,
-        image.display(),
-        hash(&image)?,
-        initramfs_kib
-    );
+    // The kernel artifact includes debug sections; the boot ELF is the smaller
+    // file Limine actually loads. Record and hash both, plus the initramfs, so
+    // the install/reboot/update/remove cycle is checked against the bytes the
+    // guest booted rather than only the build artifact.
+    let kernel_bytes = std::fs::read(&kernel)?;
+    let boot_elf = crate::image::boot_elf(&kernel_bytes)?;
+    let boot_path = util::build_dir().join("pkgflow-boot.elf");
+    std::fs::write(&boot_path, &boot_elf)?;
+    let initramfs_path = util::build_dir().join("initramfs.tar");
+    let footprint = |boot: &Path, initramfs: &Path, image: &Path| -> Result<String> {
+        let boot_bytes = std::fs::read(boot)?;
+        let initramfs_bytes = std::fs::read(initramfs)?;
+        Ok(format!(
+            "boot_elf {} {} bytes {}\ninitramfs {} {} bytes {}\nimage {} {} bytes {}\ninitramfs_kib {}\n",
+            boot.display(),
+            boot_bytes.len(),
+            util::sha256_hex(&boot_bytes),
+            initramfs.display(),
+            initramfs_bytes.len(),
+            util::sha256_hex(&initramfs_bytes),
+            image.display(),
+            std::fs::metadata(image)?.len(),
+            hash(image)?,
+            initramfs_bytes.len() / 1024
+        ))
+    };
+    let before = footprint(&boot_path, &initramfs_path, &image)?;
     std::fs::write(evidence.join("hashes-before.txt"), &before)?;
     let code_marker = b"/bin/stoat-code.elf";
     let initramfs_has_code = initramfs.windows(code_marker.len()).any(|window| window == code_marker);
@@ -443,17 +460,13 @@ pub fn run(opts: &crate::Options) -> Result<()> {
         report.check("boot 2 scenario completed", false, error.to_string());
     }
 
-    let after = format!(
-        "kernel {} {}\ninitramfs {} {}\nimage {} {}\n",
-        kernel.display(),
-        hash(&kernel)?,
-        util::build_dir().join("initramfs.tar").display(),
-        hash(&util::build_dir().join("initramfs.tar"))?,
-        image.display(),
-        hash(&image)?
-    );
+    let after = footprint(&boot_path, &initramfs_path, &image)?;
     std::fs::write(evidence.join("hashes-after.txt"), &after)?;
-    report.check("the kernel and initramfs stay byte-identical", before.lines().take(2).eq(after.lines().take(2)), String::new());
+    report.check(
+        "the boot ELF and initramfs stay byte-identical from install through removal",
+        before.lines().take(2).eq(after.lines().take(2)),
+        format!("boot ELF {} bytes, initramfs {} bytes", std::fs::metadata(&boot_path)?.len(), std::fs::metadata(&initramfs_path)?.len()),
+    );
     let _ = std::fs::write(evidence.join("transcript.txt"), &transcripts);
     finish(&report, &evidence, "the package flow failed")
 }

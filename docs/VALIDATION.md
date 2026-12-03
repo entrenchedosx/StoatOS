@@ -3655,3 +3655,76 @@ the 2,856 KiB module budget and 9,216 KiB payload limit were not raised.
 The boot-limit product variant reports 1,481 KiB / 5,774 KiB and still boots
 at 128 MiB. A formatting-only post-gate edit was compiled successfully with
 `cargo xtask build` and `cargo check -p xtask`; it does not change behavior.
+
+## Phase 68: optional applications out of the product boot payload (3 December 2026)
+
+The product boot payload still carried the **1,086 KiB** compressed Browser
+Limine module. It was only the one-time migration input for data volumes made
+before Phase 64; fresh volumes already carry Browser as a signed package and
+install it through StoatPKG. The ordinary `cargo xtask image` now omits the
+module. The legacy migration path is preserved as the explicit
+`cargo xtask image --upgrade-media` artifact and the `upgrade-proof` gate still
+builds and verifies that media.
+
+| | Before | After |
+| --- | ---: | ---: |
+| Kernel boot ELF | 3,207 KiB | **3,207 KiB (3,284,341 bytes)** |
+| Product initramfs | 1,480 KiB | **1,480 KiB (1,515,520 bytes)** |
+| Browser package module in product image | 1,086 KiB | **0 KiB** |
+| Product boot payload | 5,773 KiB | **4,687 KiB** |
+| 2,856 KiB budget image | 7,149 KiB payload | **6,062 KiB payload; boots at 128 MiB** |
+| `MODULE_BUDGET_KIB` | 2,856 KiB | **2,856 KiB, unchanged** |
+| Product image | 66 MiB | **66 MiB** |
+
+The initramfs contains no Browser, Help, Calculator, About or Code ELF and no
+`.sapp` archive. Its remaining packed groups are the core desktop ELFs
+(1,304,934 bytes), Terminal C commands (147,129), boot self-test probes
+(26,510), home seed documents (1,061) and the third-party notice (530). The
+measured member listing and sizing are in
+`docs/evidence/phase68-decoupling/`.
+
+`cargo xtask pkgflow --tcg --mem 128` reports **102 checks, 0 failed** on a
+128 MiB persistent volume. Code installs at runtime from the signed persistent
+repository, launches from the launcher, is listed in the Apps window, opens
+through its `.c` association, updates, uninstalls, reinstalls and survives a
+reboot. The gate now records both the boot ELF and initramfs before and after
+the cycle; `hashes-before.txt` and `hashes-after.txt` are byte-identical:
+
+```
+boot_elf  3284341 bytes  f181584d4ab4a810a7c4ba5ae0b3bc5be35ba99000ce4c654b26c1c80e0adccc
+initramfs 1515520 bytes  c5825ab6c614301f84e00b7051020ee89b41ad2ca07c0859d7ac4f3fc61a3806
+```
+
+`cargo xtask app-store --tcg --mem 128` separately reports **46 checks, 0
+failed** over three boots of one unchanged volume: Browser, Help and
+Calculator install through StoatPKG from disk, launch and paint, Help updates
+and uninstalls, the removal survives a reboot, and the other applications
+still work. `cargo xtask upgrade-proof --tcg` reports **25 checks, 0 failed**
+for the dedicated legacy media and its pre-Phase-64 fixture.
+
+### Gates on the final tree
+
+| Gate | Result | Evidence |
+| --- | --- | --- |
+| Build | **exit 0** | `cargo xtask build`; `docs/evidence/phase68-decoupling/build.log` |
+| Boot limit | **8 checks, 0 failed** at 128 MiB; unchanged 2,856 KiB budget | `cargo xtask bootlimit --tcg`; `bootlimit.log`, `bootlimit-results.txt` |
+| Package flow | **102 checks, 0 failed** at 128 MiB; runtime install/launch/app-centre/association/update/remove/reboot; identical boot ELF and initramfs hashes | `cargo xtask pkgflow --tcg --mem 128`; `pkgflow.log`, `results.txt`, `hashes-before.txt`, `hashes-after.txt` |
+| App store | **46 checks, 0 failed** over three boots at 128 MiB | `cargo xtask app-store --tcg --mem 128`; `app-store.log`, `app-store-results.txt` |
+| Apps | **68 checks, 0 failed** over two boots | `cargo xtask apps --tcg --mem 512`; `apps.log` |
+| UX | **389 checks, 0 failed** over two boots | `cargo xtask ux --tcg --mem 512`; `ux.log`, `ux-results.txt` |
+| Visual | **5 checks, 0 failed**, real 1280x800 composition | `cargo xtask visual --tcg --resolution 1280x800`; `visual.log` |
+| Host | **804 passed, 0 failed across 29 suites** | `cargo xtask test`; `host.log` |
+| Adversarial | **PASS** (host fuzz 99,969 cases, guest sandbox and stress) | `cargo xtask adversarial --tcg`; `adversarial.log` |
+| Browser | **BLOCKED, external environment** | Missing SpiderMonkey shell `build/ext/gecko-build/dist/bin/js`; unchanged and not weakened |
+
+Two UX attempts failed the same pre-existing settled-chrome allocation audit
+(365 checks, 1 failed: 20 repaints=0/40 repaints=19, then 20=7/40=26). The
+failed logs are preserved as `ux-first-fail.log` and `ux-second-fail.log`; the
+gate was not relaxed. The third run completed at **389 checks, 0 failed** with
+zero settled allocations. All QEMU runs were sequential; host builds used
+`CARGO_BUILD_JOBS=4` and no memory or parallelism limit was raised.
+
+Remaining coupling is stated in `docs/BOOT_MEMORY.md` and the Phase 68 evidence
+README: only the explicit legacy-upgrade media carries the 1,086 KiB Browser
+module; core desktop/shell ELFs and boot self-test probes remain in the product
+initramfs by design.

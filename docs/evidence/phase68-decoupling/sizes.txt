@@ -1,0 +1,6 @@
+kernel_artifact_bytes 9778704
+boot_elf_bytes 3284341
+initramfs_bytes 1515520
+product_payload_kib 4687
+package_module_kib 0
+module_budget_kib 2856
