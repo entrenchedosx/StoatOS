@@ -1,0 +1,1370 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: loading Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x1,0x0)
+BdsDxe: starting Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x1,0x0)
+[01;01H[01;01H[    0.000000] INFO  kernel: StoatOS 3.1.0 starting (git d6356e92b4 clean)
+[    0.000000] INFO  boot: Limine 12.9.6 via UEFI, Limine base revision 6, HHDM 0xffff800000000000
+[    0.000000] INFO  boot: KASLR: kernel base 0xffffffffbc8a8000 physical 0x394b8000 slide 0x3c8a8000
+[    0.000000] INFO  cpu: QEMU Virtual CPU version 2.5+ (AuthenticAMD), family 15 model 107 stepping 1
+[    0.000000] DEBUG interrupt: breakpoint at 0xffffffffbc8c253e
+[    0.000000] INFO  selftest: exceptions: ok (GDT, TSS, IDT loaded; breakpoint handled and resumed)
+[    0.000000] DEBUG memory: map 0x000000000-0x0000a0000      640 KiB usable
+[    0.000000] DEBUG memory: map 0x000100000-0x000800000     7168 KiB usable
+[    0.000000] DEBUG memory: map 0x000800000-0x000808000       32 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x000808000-0x00080b000       12 KiB usable
+[    0.000000] DEBUG memory: map 0x00080b000-0x00080c000        4 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x00080c000-0x000811000       20 KiB usable
+[    0.000000] DEBUG memory: map 0x000811000-0x000900000      956 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x000900000-0x001780000    14848 KiB bootloader
+[    0.000000] DEBUG memory: map 0x001780000-0x0391a4000   911504 KiB usable
+[    0.000000] DEBUG memory: map 0x0391a4000-0x0391a6000        8 KiB bootloader
+[    0.000000] DEBUG memory: map 0x0391a6000-0x039a14000     8632 KiB kernel+modules
+[    0.000000] DEBUG memory: map 0x039a14000-0x039d6c000     3424 KiB bootloader
+[    0.000000] DEBUG memory: map 0x039d6c000-0x03bb6c000    30720 KiB usable
+[    0.000000] DEBUG memory: map 0x03bb6c000-0x03bbb6000      296 KiB bootloader
+[    0.000000] DEBUG memory: map 0x03bbb6000-0x03dc7b000    33556 KiB usable
+[    0.000000] DEBUG memory: map 0x03dc7b000-0x03ea41000    14104 KiB bootloader
+[    0.000000] DEBUG memory: map 0x03ea41000-0x03eb02000      772 KiB reserved-mapped
+[    0.000000] DEBUG memory: map 0x03eb02000-0x03f4ed000    10156 KiB bootloader
+[    0.000000] DEBUG memory: map 0x03f4ed000-0x03f6ed000     2048 KiB reserved-mapped
+[    0.000000] DEBUG memory: map 0x03f6ed000-0x03f76d000      512 KiB reserved
+[    0.000000] DEBUG memory: map 0x03f76d000-0x03f77f000       72 KiB acpi-reclaimable
+[    0.000000] DEBUG memory: map 0x03f77f000-0x03f7ff000      512 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x03f7ff000-0x03fe45000     6424 KiB bootloader
+[    0.000000] DEBUG memory: map 0x03fe45000-0x03fe46000        4 KiB usable
+[    0.000000] DEBUG memory: map 0x03fe46000-0x03feb0000      424 KiB bootloader
+[    0.000000] DEBUG memory: map 0x03feb0000-0x03feb4000       16 KiB reserved
+[    0.000000] DEBUG memory: map 0x03feb4000-0x03feb6000        8 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x03feb6000-0x03fef4000      248 KiB bootloader
+[    0.000000] DEBUG memory: map 0x03fef4000-0x03ff78000      528 KiB reserved-mapped
+[    0.000000] DEBUG memory: map 0x03ff78000-0x040000000      544 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x080000000-0x0803e8000     4000 KiB framebuffer
+[    0.000000] DEBUG memory: map 0x0e0000000-0x0f0000000   262144 KiB reserved
+[    0.000000] DEBUG memory: map 0x0ffc00000-0x100000000     4096 KiB reserved
+[    0.000000] DEBUG memory: map 0xfd00000000-0x10000000000 12582912 KiB reserved
+[    0.000000] INFO  frames: 960 MiB usable RAM, 261702 frames tracked, 245738 free (959 MiB); bitmap 32 KiB at 0x100000
+[    0.000000] INFO  paging: kernel page tables active: direct map 1023 MiB, image 5300 KiB, framebuffer 4000 KiB (PML4 0x108000)
+[    0.000000] INFO  heap: kernel heap online: 16 MiB at 0xffffa00000000000
+[    0.000000] INFO  acpi: ACPI rev 2 XSDT: 6 table(s), 1 enabled CPU(s), 1 IOAPIC(s), 1 ECAM range(s), HPET true
+[    0.000000] INFO  selftest: acpi ok: RSDP and firmware tables validated
+[    0.000000] INFO  pci: ECAM segment 0 buses 0-255 at 0xe0000000; probing bus 0 and bridge secondary buses
+[    0.000000] INFO  pci: 0000:00:00.0 vendor=8086 device=29c0 class=0600 name=host-bridge irq=255/0 bars=-,-,-,-,-,-
+[    0.000000] INFO  pci: 0000:00:01.0 vendor=1af4 device=1001 class=0100 name=storage irq=10/1 bars=io:0x6080,mem:0x81044000,-,-,mem:0xc000000000:pref:64,-
+[    0.000000] INFO  pci: 0000:00:02.0 vendor=1af4 device=1001 class=0100 name=storage irq=11/1 bars=io:0x6000,mem:0x81043000,-,-,-,-
+[    0.000000] INFO  pci: 0000:00:03.0 vendor=1af4 device=1000 class=0200 name=network irq=11/1 bars=io:0x6160,mem:0x81042000,-,-,-,-
+[    0.000000] INFO  pci: 0000:00:04.0 vendor=1234 device=1111 class=0300 name=display irq=255/0 bars=mem:0x80000000:pref,-,mem:0x81041000,-,-,-
+[    0.000000] INFO  pci: 0000:00:1f.0 vendor=8086 device=2918 class=0601 name=isa-bridge irq=255/0 bars=-,-,-,-,-,-
+[    0.000000] INFO  pci: 0000:00:1f.2 vendor=8086 device=2922 class=0106 name=sata irq=10/1 bars=-,-,-,-,io:0x6140,mem:0x81040000
+[    0.000000] INFO  pci: 0000:00:1f.3 vendor=8086 device=2930 class=0c05 name=other irq=10/1 bars=-,-,-,-,io:0x6100,-
+[    0.000000] INFO  pci: discovered 8 device(s) on 1 bus(es); ECAM segment 0 0-255 at 0xe0000000
+[    0.000000] INFO  storage: ahci controller 0000:00:1f.2: cap=0xc0141f05 version=0x80000000 ports=0x3f; capability probe only
+[    0.000000] INFO  selftest: pci ok: 8 device(s) enumerated
+[    0.000000] INFO  ioapic: 1 IOAPIC(s) identified; routing available, no GSI programmed yet
+[    0.000000] INFO  selftest: frames: ok (2048 allocations, contiguous 2 MiB, zeroing)
+[    0.000000] INFO  selftest: paging: ok (map, translate, unmap, double-map rejected)
+[    0.000000] INFO  selftest: cow: ok (last fork reference returns its frames)
+[    0.000000] INFO  selftest: cow: ok (file mapping quota and rollback)
+[    0.000000] INFO  selftest: user layout: ok (stack/mmap/TLS/thread slides randomized, 91 distinct stacks)
+[    0.000000] INFO  selftest: user layout: 91 distinct stack layouts in 128 draws
+[    0.000000] INFO  selftest: protections: ok (W^X sections, NX, stack guards, SMEP=unsupported SMAP=unsupported CR4=0x20)
+[    0.000000] INFO  selftest: heap: ok (peak 20482 KiB, grew 16384 -> 36868 KiB, no leaks)
+[    0.000000] INFO  selftest: memory: all self-tests passed
+[    0.000000] INFO  selftest: driver MMIO bounds: PASS (hostile NVMe stride and xHCI capability windows rejected)
+[    0.000000] INFO  selftest: unix sockets: ok (slot reuse, stale ids, EOF, poll, listener teardown)
+[    0.000000] INFO  time: TSC calibrated against PIT channel 2: 3706 MHz
+[    0.000000] INFO  ahci: controller 0000:00:1f.2 BAR5=0x81040000 version=0x10000 cap=0xc0141f05 ports=0x3f; initialized (polling)
+[    0.000000] INFO  ahci: port 0: SSTS=0x0 SIG=0xffffffff CMD=0x6 TFD=0x7f
+[    0.000000] INFO  ahci: port 1: SSTS=0x0 SIG=0xffffffff CMD=0x6 TFD=0x7f
+[    0.000000] INFO  ahci: port 2: SSTS=0x113 SIG=0xffffffff CMD=0x6 TFD=0x7f
+[    0.000000] INFO  ahci: port 3: SSTS=0x0 SIG=0xffffffff CMD=0x6 TFD=0x7f
+[    0.000000] INFO  ahci: port 4: SSTS=0x0 SIG=0xffffffff CMD=0x6 TFD=0x7f
+[    0.000000] INFO  ahci: port 5: SSTS=0x0 SIG=0xffffffff CMD=0x6 TFD=0x7f
+[    0.000000] WARN  ahci: port 2: unsupported device signature 0xeb140101 (before start 0xffffffff); only SATA disks are accepted
+[    0.000000] DEBUG pci: released 0000:00:1f.2
+[    0.000000] DEBUG pci: released 0000:00:1f.2 BAR 5
+[    0.000000] INFO  ac97: no AC'97 audio function on bus 0
+[    0.000000] INFO  vfs: initramfs unpacked: 77 files, 0 directories, 7646647 bytes
+[    0.000000] INFO  virtio-blk: PCI command 0x0007, interrupt line 10 pin 1
+[    0.000000] INFO  virtio-blk: claimed PCI 0000:00:01.0 and BAR 0 (Some(Io { base: 24704 })) exclusively
+[    0.000000] DEBUG pci: released 0000:00:01.0
+[    0.000000] DEBUG pci: released 0000:00:01.0 BAR 0
+[    0.000000] INFO  virtio-blk: PCI command 0x0007, interrupt line 11 pin 1
+[    0.000000] INFO  virtio-blk: claimed PCI 0000:00:02.0 and BAR 0 (Some(Io { base: 24576 })) exclusively
+[    0.000000] INFO  virtio-blk: STOATDATA at 00:02.0, 262144 sectors; flush negotiated, 8 requests in flight
+[    0.000000] INFO  block: STOATDATA sector 0 read through common interface: head=[53, 54, 4f, 41, 43, 4f, 57, 32]
+[    0.000000] INFO  installer: partition_table=none destructive=disabled read_only=true
+[    0.000000] INFO  storage: persistent /home mounted (stoat-cow-v2, 134217728 bytes); synchronous flush on mutation
+[    0.000000] INFO  vfs: mounted ramfs at /
+[    0.000000] INFO  vfs: mounted stoat-cow-v2 at /home
+[    0.000000] INFO  vfs: mounted sysfs at /sys
+[    0.000000] INFO  sysfs: /sys/acpi: 858 bytes readable
+[    0.000000] INFO  sysfs: /sys/pci: 1548 bytes readable
+[    0.000000] INFO  sysfs: /sys/net: 19 bytes readable
+[    0.000000] INFO  sysfs: /sys/install: 381 bytes readable
+[    0.000000] INFO  sysfs: /sys/block: 198 bytes readable
+[    0.000000] INFO  sysfs: /sys/usb: 57 bytes readable
+[    0.000000] INFO  sysfs: /sys/audio: 136 bytes readable
+[    0.000000] INFO  sysfs: /sys/interrupts: 338 bytes readable
+[    0.000000] INFO  sysfs: /sys/cpu: 141 bytes readable
+[    0.000000] INFO  block: block-devices:
+[    0.000000] INFO  block: name=STOATDATA controller=virtio-blk driver=stoat-virtio-blk address=0000:00:02.0 sectors=262144 logical_sector=512 physical_sector=512 read_only=false flush=true state=mounted-cowfs
+[    0.000000] INFO  vfs: root filesystem ready (77 files from the initramfs)
+[    0.000000] INFO  interrupt: legacy IRQ 0 claimed by legacy
+[    0.000000] INFO  time: system tick at 1000 Hz; RTC reads 2026-12-03 00:26:37 UTC
+[    0.000000] INFO  random: seeded: 0 RDRAND words, 4096/4096 useful jitter samples (256 bits, timing jitter only - not strong)
+[    0.000000] INFO  apic: local APIC XApic, id 0, version 0x50014
+[    0.000000] INFO  smp: BSP apic_id=0; 1 processor(s) detected, 1 online
+[    0.000000] INFO  smp: 0 secondary processor(s) online
+[    0.000000] INFO  virtio-blk: completion interrupt: MSI-X vector 0x50 to local APIC 0
+[    0.000000] INFO  display: 1280x800 32 bpp framebuffer, write-combined
+[    0.000000] INFO  interrupt: legacy IRQ 1 claimed by legacy
+[    0.000000] INFO  interrupt: legacy IRQ 12 claimed by legacy
+[    0.000000] INFO  ps2: keyboard: true, mouse: true (wheel: true), scancode set 1 via controller translation
+[    0.000000] INFO  ps2: pointer: absolute (vmmouse); the host cursor and the pointer cannot drift apart
+[    0.050992] INFO  selftest: timer: ok (50 ticks in ~68 ms)
+[    0.051992] INFO  virtio-blk: completion interrupt verified (1 so far, polled_during_verify=0)
+[    0.051992] INFO  memory: reclaimed 49260 KiB of bootloader memory
+[    0.052991] INFO  desktop: glass quality Auto -> Full Glass
+[    0.449489] INFO  desktop: wallpaper "Forest" rendered in 397 ms
+[    0.450015] INFO  desktop: settings in force: accent Sage, wallpaper Forest, pointer speed 16/16, clock 24-hour, mode dark
+[    0.456202] INFO  desktop: desktop folder has 0 item(s): ; restored 0 icon position(s)
+[    0.458510] INFO  desktop: dock pins: Files, Terminal
+[    0.459318] INFO  desktop: layout: screen=1280x800 panel_h=30 taskbar_y=734 launcher_button=60,15 launcher_panel=8,34,352,690 launcher_row0=184,127 launcher_row_pitch=46 launcher_restart=99,691 launcher_shutdown=269,691 shortcut0=66,88 shortcut_pitch=94 title_h=36 button_w=30 button_h=24 button_margin=8 button_gap=4
+[    0.461579] INFO  virtio-net: legacy device at 00:03.0, MAC 52:54:00:12:34:56, queue size 256, link up
+[    0.462635] INFO  net: DHCP started on 52:54:00:12:34:56
+[    0.464789] INFO  virtio-net: tx slot=0 len=304 head=0
+[    0.465400] WARN  net: DHCP lease lost
+[    0.466174] INFO  virtio-net: receive interrupt: MSI-X vector 0x51 to local APIC 0
+[    0.466437] INFO  net: interface ready (state configuring)
+[    0.476166] INFO  loader: load 3535 us (parse 71 space 1857 map 115 copy 157 stack 1135 tls 198) 36 frames
+[    0.478558] INFO  process: spawn pid=1 parent=0 worker-a entry=0x400000 cr3=0x932000 tp=0x7e0033840040 traced=false
+[    0.479836] INFO  process: spawn pid=2 parent=0 worker-b entry=0x400000 cr3=0x956000 tp=0x7e000c440040 traced=false
+[    0.480951] INFO  process: spawn pid=3 parent=0 syscall-test entry=0x400000 cr3=0x97a000 tp=0x7e0022df0040 traced=false
+[    0.481286] INFO  process: spawn pid=4 parent=0 fault-test entry=0x400000 cr3=0x9a1000 tp=0x7e0034fa0040 traced=false
+[    0.481658] INFO  process: spawn pid=5 parent=0 stoat-status entry=0x400000 cr3=0x9c5000 tp=0x7e0017f20040 traced=false
+[    0.482191] INFO  process: spawn pid=6 parent=0 platform-demo entry=0x400000 cr3=0x9ea000 tp=0x7e00085a1000 traced=false
+[    0.483026] INFO  process: spawn pid=7 parent=0 c-ff-runner entry=0x400000 cr3=0xa18000 tp=0x7e000c280040 traced=false
+[    0.483516] INFO  process: scheduler active: 4-tick quantum, 128 process slots, 64 threads per process, 1 CPU(s) online
+[    0.486721] INFO  process: ring3: entered pid=1 tid=1 worker-a cs=0x23 fsbase=0x7e0033840040
+[    0.489461] INFO  user: pid=1 tid=1 worker-a: worker-a started cpu-bound
+[    0.492903] INFO  process: ring3: entered pid=2 tid=2 worker-b cs=0x23 fsbase=0x7e000c440040
+[    0.493181] INFO  user: pid=2 tid=2 worker-b: worker-b started cpu-bound
+[    0.497773] INFO  process: ring3: entered pid=3 tid=3 syscall-test cs=0x23 fsbase=0x7e0022df0040
+[    0.504548] INFO  process: ring3: entered pid=4 tid=4 fault-test cs=0x23 fsbase=0x7e0034fa0040
+[    0.504750] INFO  user: pid=4 tid=4 fault-test: fault-test provoking supervisor page fault
+[    0.505029] WARN  process: fault contained: pid=4 fault-test vector=14 rip=0x400031 error=0x4 cr2=0xffffffff80000000 rax=0xffffffff80000000 rsp=0x7ffffb9fef60 fsbase=0x7e0034fa0040
+[    0.505361] INFO  process: exit pid=4 fault-test status=142 preemptions=0 threads=1
+[    0.506604] INFO  process: ring3: entered pid=5 tid=5 stoat-status cs=0x23 fsbase=0x7e0017f20040
+[    0.507092] INFO  process: ring3: entered pid=6 tid=6 platform-demo cs=0x23 fsbase=0x7e00085a1000
+[    0.509081] INFO  user: pid=6 tid=6 platform-demo: platform-demo clock PASS samples=1024 elapsed_us=801 minimum_delta_us=1
+[    0.510330] INFO  process: ring3: entered pid=7 tid=7 c-ff-runner cs=0x23 fsbase=0x7e000c280040
+[    0.512295] INFO  user: pid=7 tid=7 c-ff-runner: ff: suite start
+[    0.582385] INFO  selftest: kernel threads: ok (spawn, sleep/wake, exit, join and slot reuse on 6 guarded stacks)
+[    0.587468] INFO  user: pid=7 tid=7 c-ff-runner: ff: PASS kernel-kernel-threads
+[    0.609746] INFO  user: pid=7 tid=7 c-ff-runner: ff: PASS kernel-no-fatal
+[    0.624995] INFO  user: pid=7 tid=7 c-ff-runner: ff: PASS kernel-supervisor-protections
+[    0.634665] INFO  user: pid=7 tid=7 c-ff-runner: ff: PASS sys/sandbox
+[    0.635117] INFO  user: pid=7 tid=7 c-ff-runner: ff: PASS sys/random
+[    0.651716] INFO  user: pid=7 tid=7 c-ff-runner: ff: PASS sys/meminfo
+[    0.652129] INFO  user: pid=7 tid=7 c-ff-runner: ff: PASS sys/files
+[    0.652375] INFO  user: pid=7 tid=7 c-ff-runner: ff: PASS sys/selftest
+[    0.655232] INFO  pkg: trusted publishers: 2
+[    0.701816] INFO  user: pid=6 tid=6 platform-demo: platform-demo memory PASS arenas before=1183744 peak=5378048 after=2232320 large=4194304 reclaimed
+[    0.703228] INFO  process: thread pid=6 tid=8 entry=0x400c20 stack=0x7fefff1d0000 tp=0x7e00085b1000
+[    0.703576] INFO  process: thread pid=6 tid=9 entry=0x400c20 stack=0x7fefff1b0000 tp=0x7e00085c1000
+[    0.704162] INFO  process: ring3: entered pid=6 tid=8 platform-demo-thread-1 cs=0x23 fsbase=0x7e00085b1000
+[    0.704739] INFO  process: ring3: entered pid=6 tid=9 platform-demo-thread-2 cs=0x23 fsbase=0x7e00085c1000
+[    0.720696] INFO  process: thread pid=6 tid=10 entry=0x400c20 stack=0x7fefff190000 tp=0x7e00085d1000
+[    0.720968] INFO  process: thread pid=6 tid=11 entry=0x400c20 stack=0x7fefff170000 tp=0x7e00085e1000
+[    0.721216] INFO  process: ring3: entered pid=6 tid=10 platform-demo-thread-3 cs=0x23 fsbase=0x7e00085d1000
+[    0.721438] INFO  process: ring3: entered pid=6 tid=11 platform-demo-thread-4 cs=0x23 fsbase=0x7e00085e1000
+[    0.781910] INFO  process: thread exit tid=8 pid=6 platform-demo-thread-1 status=0 live=4
+[    0.794650] INFO  process: thread exit tid=9 pid=6 platform-demo-thread-2 status=0 live=3
+[    0.806909] INFO  process: thread exit tid=10 pid=6 platform-demo-thread-3 status=0 live=2
+[    0.818946] INFO  process: thread exit tid=11 pid=6 platform-demo-thread-4 status=0 live=1
+[    0.840609] INFO  user: pid=6 tid=6 platform-demo: platform-demo mutex-wake-chain PASS waiters=4
+[    0.844586] INFO  user: pid=1 tid=1 worker-a: worker FPU isolation PASS x87 XMM15
+[    0.844763] INFO  user: pid=1 tid=1 worker-a: worker-a cpu-bound complete
+[    0.844975] INFO  user: pid=2 tid=2 worker-b: worker FPU isolation PASS x87 XMM15
+[    0.845139] INFO  user: pid=2 tid=2 worker-b: worker-b cpu-bound complete
+[    0.845681] INFO  process: thread pid=6 tid=12 entry=0x401690 stack=0x7fefff1d0000 tp=0x7e00085b1000
+[    0.845952] INFO  process: thread pid=6 tid=13 entry=0x401690 stack=0x7fefff1b0000 tp=0x7e00085c1000
+[    0.846197] INFO  process: thread pid=6 tid=14 entry=0x401690 stack=0x7fefff190000 tp=0x7e00085d1000
+[    0.846442] INFO  process: thread pid=6 tid=15 entry=0x401690 stack=0x7fefff170000 tp=0x7e00085e1000
+[    0.846754] INFO  process: ring3: entered pid=6 tid=12 platform-demo-thread-1 cs=0x23 fsbase=0x7e00085b1000
+[    0.846977] INFO  process: ring3: entered pid=6 tid=13 platform-demo-thread-2 cs=0x23 fsbase=0x7e00085c1000
+[    0.847191] INFO  process: ring3: entered pid=6 tid=14 platform-demo-thread-3 cs=0x23 fsbase=0x7e00085d1000
+[    0.847404] INFO  process: ring3: entered pid=6 tid=15 platform-demo-thread-4 cs=0x23 fsbase=0x7e00085e1000
+[    0.852618] INFO  process: thread exit tid=12 pid=6 platform-demo-thread-1 status=0 live=4
+[    0.853536] INFO  process: thread exit tid=13 pid=6 platform-demo-thread-2 status=0 live=3
+[    0.855476] INFO  process: thread exit tid=14 pid=6 platform-demo-thread-3 status=0 live=2
+[    0.855691] INFO  process: thread exit tid=15 pid=6 platform-demo-thread-4 status=0 live=1
+[    0.856040] INFO  process: thread pid=6 tid=16 entry=0x401690 stack=0x7fefff1d0000 tp=0x7e00085b1000
+[    0.856267] INFO  process: thread pid=6 tid=17 entry=0x401690 stack=0x7fefff1b0000 tp=0x7e00085c1000
+[    0.856486] INFO  process: thread pid=6 tid=18 entry=0x401690 stack=0x7fefff190000 tp=0x7e00085d1000
+[    0.856704] INFO  process: thread pid=6 tid=19 entry=0x401690 stack=0x7fefff170000 tp=0x7e00085e1000
+[    0.856921] INFO  process: ring3: entered pid=6 tid=16 platform-demo-thread-1 cs=0x23 fsbase=0x7e00085b1000
+[    0.857140] INFO  process: ring3: entered pid=6 tid=17 platform-demo-thread-2 cs=0x23 fsbase=0x7e00085c1000
+[    0.857350] INFO  process: ring3: entered pid=6 tid=18 platform-demo-thread-3 cs=0x23 fsbase=0x7e00085d1000
+[    0.857609] INFO  process: ring3: entered pid=6 tid=19 platform-demo-thread-4 cs=0x23 fsbase=0x7e00085e1000
+[    0.864946] INFO  process: thread exit tid=16 pid=6 platform-demo-thread-1 status=0 live=4
+[    0.865167] INFO  process: thread exit tid=17 pid=6 platform-demo-thread-2 status=0 live=3
+[    0.865370] INFO  process: thread exit tid=18 pid=6 platform-demo-thread-3 status=0 live=2
+[    0.865586] INFO  process: thread exit tid=19 pid=6 platform-demo-thread-4 status=0 live=1
+[    0.877502] INFO  user: pid=1 tid=1 worker-a: worker-a woke and exiting
+[    0.877695] INFO  process: exit pid=1 worker-a status=0 preemptions=22 threads=1
+[    0.877903] INFO  user: pid=2 tid=2 worker-b: worker-b woke and exiting
+[    0.878057] INFO  process: exit pid=2 worker-b status=0 preemptions=21 threads=1
+[    0.883316] INFO  provision: installed stoat-about 1.0.0 signed by StoatOS Desktop Publisher
+[    0.883980] INFO  process: spawn pid=8 parent=3 fault-test entry=0x400000 cr3=0xa61000 tp=0x7e002f970040 traced=false
+[    0.884802] INFO  process: ring3: entered pid=8 tid=20 fault-test cs=0x23 fsbase=0x7e002f970040
+[    0.884997] INFO  user: pid=8 tid=20 fault-test: fault-test provoking supervisor page fault
+[    0.885180] WARN  process: fault contained: pid=8 fault-test vector=14 rip=0x400031 error=0x4 cr2=0xffffffff80000000 rax=0xffffffff80000000 rsp=0x7ffffeefef70 fsbase=0x7e002f970040
+[    0.885412] INFO  process: exit pid=8 fault-test status=142 preemptions=0 threads=1
+[    0.886498] INFO  process: spawn pid=9 parent=7 c-ff-jit entry=0x400000 cr3=0xa85000 tp=0x7e0007910040 traced=false
+[    0.886941] INFO  process: ring3: entered pid=9 tid=21 c-ff-jit cs=0x23 fsbase=0x7e0007910040
+[    0.890877] INFO  process: fork pid=10 parent=9 cr3=0xac5000
+[    0.891615] WARN  process: fault contained: pid=10 c-ff-jit-fork vector=14 rip=0x40069b error=0x7 cr2=0x10001d800000 rax=0x0 rsp=0x7ffffb8feee0 fsbase=0x7e0007910040
+[    0.891851] INFO  process: exit pid=10 c-ff-jit-fork status=142 preemptions=0 threads=1
+[    0.929474] INFO  provision: installed stoat-calculator 1.0.0 signed by StoatOS Desktop Publisher
+[    0.965339] INFO  provision: installed stoat-help 1.0.0 signed by StoatOS Desktop Publisher
+[    0.967053] INFO  provision: first-boot marker written to /home/.stoatos/desktop-provisioned
+[    0.967261] INFO  provision: desktop applications provisioning finished: 3 installed, 0 refused
+[    0.968713] INFO  process: spawn pid=11 parent=0 stoat-terminal entry=0x400000 cr3=0xb18000 tp=0x7e001e100040 traced=false
+[    0.969034] INFO  gui: launched stoat-terminal as isolated pid=11 arg=
+[    0.970852] INFO  process: spawn pid=12 parent=3 fault-test entry=0x400000 cr3=0xccd000 tp=0x7e0026550040 traced=false
+[    0.972053] INFO  process: ring3: entered pid=12 tid=24 fault-test cs=0x23 fsbase=0x7e0026550040
+[    0.972270] INFO  user: pid=12 tid=24 fault-test: fault-test provoking supervisor page fault
+[    0.972459] WARN  process: fault contained: pid=12 fault-test vector=14 rip=0x400031 error=0x4 cr2=0xffffffff80000000 rax=0xffffffff80000000 rsp=0x7ffffc8fef70 fsbase=0x7e0026550040
+[    0.972688] INFO  process: exit pid=12 fault-test status=142 preemptions=0 threads=1
+[    0.973050] INFO  gui: launch Terminal pid=11; waiting for user window
+[    0.973240] INFO  kernel: boot complete
+[    0.976756] INFO  virtio-net: tx slot=0 len=316 head=0
+[    0.978633] INFO  process: reaped pid=1 worker-a freed_frames=36 free_before=247712 free_after=247748
+[    0.978916] INFO  process: reaped pid=2 worker-b freed_frames=36 free_before=247748 free_after=247784
+[    0.979164] INFO  process: reaped pid=4 fault-test freed_frames=36 free_before=247784 free_after=247820
+[    0.979395] INFO  process: reaped pid=8 fault-test freed_frames=36 free_before=247820 free_after=247856
+[    0.979625] INFO  process: reaped pid=12 fault-test freed_frames=36 free_before=247856 free_after=247892
+[    0.980440] INFO  process: reaped pid=10 c-ff-jit-fork freed_frames=64 free_before=247892 free_after=247912
+[    0.984018] INFO  process: ring3: entered pid=11 tid=23 stoat-terminal cs=0x23 fsbase=0x7e001e100040
+[    0.993116] INFO  user: pid=6 tid=6 platform-demo: platform-demo PASS threads=8 tls=8 mutex condvar futex-timeout join-reuse fs
+[    0.993540] INFO  process: exit pid=6 platform-demo status=0 preemptions=7 threads=1
+[    0.994476] INFO  process: exit pid=9 c-ff-jit status=0 preemptions=2 threads=1
+[    0.995645] INFO  user: pid=11 tid=23 stoat-terminal: terminal: metrics: cell=8 line_h=19 padding=12
+[    1.005821] INFO  user: pid=7 tid=7 c-ff-runner: ff: PASS ff-jit
+[    1.006130] INFO  user: pid=7 tid=7 c-ff-runner: ff-jit: assembled code executed after RW->RX transition
+[    1.006332] INFO  user: pid=7 tid=7 c-ff-runner: ff-jit: patched code re-executed after RX->RW->RX
+[    1.006517] INFO  user: pid=7 tid=7 c-ff-runner: ff-jit: write to RX signalled SIGSEGV, parent survived
+[    1.006711] INFO  user: pid=7 tid=7 c-ff-runner: ff-jit: frames free 247712 -> 247976 after madvise of 64 pages
+[    1.006923] INFO  user: pid=7 tid=7 c-ff-runner: ff-jit: madvise released 264 pages, next touch is zero-filled
+[    1.007701] INFO  process: spawn pid=13 parent=7 c-ff-ipc entry=0x400000 cr3=0x937000 tp=0x7e0029600040 traced=false
+[    1.008189] INFO  process: ring3: entered pid=13 tid=25 c-ff-ipc cs=0x23 fsbase=0x7e0029600040
+[    1.010941] INFO  gui: create pid=11 handle=1 client=760x440 kind=0
+[    1.021694] INFO  gui: shared surface pid=11 handle=1 760x440 run=654 pages
+[    1.022157] INFO  user: pid=11 tid=23 stoat-terminal: app: Terminal running in Ring 3 PID 11 handle 1
+[    1.022939] INFO  wm: title window 1 "Terminal — ~"
+[    1.044142] INFO  process: spawn pid=14 parent=3 fault-null entry=0x400000 cr3=0x9ab000 tp=0x7e003bb90040 traced=false
+[    1.046905] INFO  process: spawn pid=15 parent=13 c-ff-ipc entry=0x400000 cr3=0xa6c000 tp=0x7e0037ec0040 traced=false
+[    1.047459] INFO  process: spawn pid=16 parent=13 c-ff-ipc entry=0x400000 cr3=0xaee000 tp=0x7e0017a80040 traced=false
+[    1.053875] INFO  process: ring3: entered pid=14 tid=26 fault-null cs=0x23 fsbase=0x7e003bb90040
+[    1.054079] INFO  user: pid=14 tid=26 fault-null: isolation probe started
+[    1.054231] WARN  process: fault contained: pid=14 fault-null vector=14 rip=0x40002c error=0x4 cr2=0x0 rax=0x0 rsp=0x7ffffe9fef70 fsbase=0x7e003bb90040
+[    1.054459] INFO  process: exit pid=14 fault-null status=142 preemptions=0 threads=1
+[    1.054884] INFO  process: spawn pid=17 parent=3 fault-write entry=0x400000 cr3=0xce8000 tp=0x7e00045f0040 traced=false
+[    1.055316] INFO  process: ring3: entered pid=15 tid=27 c-ff-ipc cs=0x23 fsbase=0x7e0037ec0040
+[    1.056009] INFO  process: ring3: entered pid=16 tid=28 c-ff-ipc cs=0x23 fsbase=0x7e0017a80040
+[    1.068284] INFO  process: exit pid=16 c-ff-ipc status=137 preemptions=0 threads=1
+[    1.069143] INFO  process: ring3: entered pid=17 tid=29 fault-write cs=0x23 fsbase=0x7e00045f0040
+[    1.069435] INFO  user: pid=17 tid=29 fault-write: isolation probe started
+[    1.069675] WARN  process: fault contained: pid=17 fault-write vector=14 rip=0x40002f error=0x7 cr2=0x400000 rax=0x400000 rsp=0x7ffff8cfef70 fsbase=0x7e00045f0040
+[    1.070011] INFO  process: exit pid=17 fault-write status=142 preemptions=0 threads=1
+[    1.070671] INFO  process: spawn pid=18 parent=3 fault-nx entry=0x400000 cr3=0xd14000 tp=0x7e0008940040 traced=false
+[    1.073259] INFO  process: exit pid=15 c-ff-ipc status=0 preemptions=0 threads=1
+[    1.076313] INFO  process: ring3: entered pid=18 tid=30 fault-nx cs=0x23 fsbase=0x7e0008940040
+[    1.076610] INFO  user: pid=18 tid=30 fault-nx: isolation probe started
+[    1.076939] WARN  process: fault contained: pid=18 fault-nx vector=14 rip=0x100022400000 error=0x15 cr2=0x100022400000 rax=0x100022400000 rsp=0x7ffffd7fef58 fsbase=0x7e0008940040
+[    1.077279] INFO  process: exit pid=18 fault-nx status=142 preemptions=0 threads=1
+[    1.077922] INFO  process: spawn pid=19 parent=3 fault-syscall entry=0x400000 cr3=0xd3d000 tp=0x7e0006030040 traced=false
+[    1.079218] INFO  process: ring3: entered pid=19 tid=31 fault-syscall cs=0x23 fsbase=0x7e0006030040
+[    1.079551] INFO  user: pid=19 tid=31 fault-syscall: isolation probe started
+[    1.079800] WARN  process: fault contained: pid=19 fault-syscall vector=6 rip=0x40002a error=0x0 cr2=0x100022400000 rax=0x18 rsp=0x7ffff96fef70 fsbase=0x7e0006030040
+[    1.080144] INFO  process: exit pid=19 fault-syscall status=134 preemptions=0 threads=1
+[    1.080783] INFO  process: spawn pid=20 parent=3 fault-privileged entry=0x400000 cr3=0xd61000 tp=0x7e0001000040 traced=false
+[    1.081272] INFO  process: ring3: entered pid=20 tid=32 fault-privileged cs=0x23 fsbase=0x7e0001000040
+[    1.081591] INFO  user: pid=20 tid=32 fault-privileged: isolation probe started
+[    1.081829] WARN  process: fault contained: pid=20 fault-privileged vector=13 rip=0x40002a error=0x0 cr2=0x100022400000 rax=0x18 rsp=0x7ffffa2fef60 fsbase=0x7e0001000040
+[    1.082176] INFO  process: exit pid=20 fault-privileged status=141 preemptions=0 threads=1
+[    1.082586] INFO  user: pid=3 tid=3 syscall-test: isolation probes PASS null write NX syscall privileged
+[    1.082929] INFO  user: pid=3 tid=3 syscall-test: panic-safety probes PASS mmap mremap mprotect munmap madvise sigaltstack shm socket gui abi
+[    1.083274] INFO  user: pid=3 tid=3 syscall-test: syscall-test PASS pointers filesystem allocation sleep ABI
+[    1.083631] INFO  process: exit pid=3 syscall-test status=0 preemptions=1 threads=1
+[    1.101319] INFO  desktop: first frame presented; desktop ready
+[    1.109331] INFO  net: DHCP lease 10.0.2.15/24 gateway 10.0.2.2 dns 10.0.2.3
+[    1.109937] INFO  process: reaped pid=3 syscall-test freed_frames=42 free_before=246913 free_after=246955
+[    1.110394] INFO  process: reaped pid=6 platform-demo freed_frames=310 free_before=246955 free_after=247265
+[    1.110931] INFO  process: reaped pid=9 c-ff-jit freed_frames=65 free_before=247265 free_after=247330
+[    1.111280] INFO  process: reaped pid=14 fault-null freed_frames=36 free_before=247330 free_after=247366
+[    1.111990] INFO  process: reaped pid=15 c-ff-ipc freed_frames=74 free_before=247366 free_after=247441
+[    1.112364] INFO  process: reaped pid=16 c-ff-ipc freed_frames=69 free_before=247441 free_after=247510
+[    1.112715] INFO  process: reaped pid=17 fault-write freed_frames=36 free_before=247510 free_after=247546
+[    1.113085] INFO  process: reaped pid=18 fault-nx freed_frames=41 free_before=247546 free_after=247587
+[    1.113435] INFO  process: reaped pid=19 fault-syscall freed_frames=36 free_before=247587 free_after=247623
+[    1.113798] INFO  process: reaped pid=20 fault-privileged freed_frames=36 free_before=247623 free_after=247659
+[    1.114246] INFO  selftest: preemption fairness: worker-a=22 worker-b=21 (both workers were preempted by the timer, fairly)
+[    1.114595] INFO  selftest: userspace: verified (Ring3, syscall validation, timer preemption, fault containment, frame cleanup, graphical IPC, threads/TLS)
+[    1.116760] INFO  wm: open window 1 "Terminal — ~" at (150, 70) 762x477
+[    1.117940] INFO  wm: focus window 1
+[    1.118969] INFO  gui: attached pid=11 handle=1 window=1 kind=0
+[    1.131117] INFO  desktop: task window=1 rect=695,742,48,44
+[    1.156396] INFO  process: exit pid=13 c-ff-ipc status=0 preemptions=0 threads=1
+[    1.171691] INFO  user: pid=7 tid=7 c-ff-runner: ff: PASS ff-ipc
+[    1.171997] INFO  user: pid=7 tid=7 c-ff-runner: ff-ipc: 20 structured round trips across processes
+[    1.172277] INFO  user: pid=7 tid=7 c-ff-runner: ff-ipc: shared counter=1000, eventfd woken through epoll
+[    1.172570] INFO  user: pid=7 tid=7 c-ff-runner: ff-ipc: SCM_RIGHTS descriptor from child usable (shared handle)
+[    1.172881] INFO  user: pid=7 tid=7 c-ff-runner: ff-ipc: crash child EOF, reaped by waitpid(-1,WNOHANG), WTERMSIG=9
+[    1.173203] INFO  user: pid=7 tid=7 c-ff-runner: ff-ipc: backpressure accepted=65536 bytes, then EAGAIN, all delivered
+[    1.173529] INFO  user: pid=7 tid=7 c-ff-runner: ff-ipc: reclaimed descriptions 15->18 processes 1->1 frames 247899->247659
+[    1.175815] INFO  process: spawn pid=21 parent=7 c-ff-sandbox entry=0x400000 cr3=0x934000 tp=0x7e0034cd0840 traced=false
+[    1.176581] INFO  process: reaped pid=13 c-ff-ipc freed_frames=74 free_before=247587 free_after=247661
+[    1.187662] INFO  process: ring3: entered pid=21 tid=33 c-ff-sandbox cs=0x23 fsbase=0x7e0034cd0840
+[    1.215320] INFO  loader: load 3715 us (parse 2 space 1527 map 12 copy 1085 stack 59 tls 1026) 72 frames
+[    1.215549] INFO  process: spawn pid=22 parent=21 c-ff-sandbox entry=0x400000 cr3=0x93d000 tp=0x7e00159f0840 traced=false
+[    1.216339] INFO  sandbox: pid=22 restricted root=/tmp/ffbox frame_limit=16384
+[    1.216755] INFO  process: ring3: entered pid=22 tid=34 c-ff-sandbox cs=0x23 fsbase=0x7e00159f0840
+[    1.236772] INFO  virtio-net: tx slot=0 len=42 head=0
+[    1.239918] INFO  virtio-net: tx slot=0 len=71 head=0
+[    1.315698] INFO  net: DNS example.com -> 172.66.147.243
+[    1.399009] WARN  sandbox: pid=22 denied read path=/tmp/ff-outside.txt
+[    1.399377] WARN  sandbox: pid=22 denied read path=/home/stoat/ff-secret.txt
+[    1.399670] WARN  sandbox: pid=22 denied read path=/tmp/ff-outside.txt
+[    1.399944] WARN  sandbox: pid=22 denied read path=/tmp/ff-outside.txt
+[    1.400206] WARN  sandbox: pid=22 denied read path=/tmp/ff-outside.txt
+[    1.400457] WARN  sandbox: pid=22 denied read path=/sys/kmsg
+[    1.401183] WARN  sandbox: pid=22 denied read path=/
+[    1.403056] WARN  sandbox: pid=22 denied read path=/tmp/ff-outside.txt
+[    1.471541] INFO  process: fork pid=23 parent=22 cr3=0x9f9000
+[    1.471996] INFO  process: ring3: entered pid=23 tid=35 c-ff-sandbox-fork cs=0x23 fsbase=0x7e00159f0840
+[    1.472403] INFO  process: exit pid=23 c-ff-sandbox-fork status=0 preemptions=0 threads=1
+[    1.473323] INFO  process: fork pid=24 parent=22 cr3=0xa0d000
+[    1.473954] INFO  process: fork pid=25 parent=22 cr3=0xa61000
+[    1.476412] INFO  process: fork pid=26 parent=22 cr3=0xa74000
+[    1.476866] INFO  process: ring3: entered pid=26 tid=38 c-ff-sandbox-fork cs=0x23 fsbase=0x7e00159f0840
+[    1.501428] INFO  process: ring3: entered pid=24 tid=36 c-ff-sandbox-fork cs=0x23 fsbase=0x7e00159f0840
+[    1.501803] INFO  process: exit pid=24 c-ff-sandbox-fork status=0 preemptions=0 threads=1
+[    1.502194] INFO  process: ring3: entered pid=25 tid=37 c-ff-sandbox-fork cs=0x23 fsbase=0x7e00159f0840
+[    1.502532] INFO  process: exit pid=25 c-ff-sandbox-fork status=0 preemptions=0 threads=1
+[    1.502933] INFO  process: exit pid=26 c-ff-sandbox-fork status=0 preemptions=0 threads=1
+[    1.503618] INFO  process: exit pid=22 c-ff-sandbox status=0 preemptions=0 threads=1
+[    1.564677] INFO  process: reaped pid=22 c-ff-sandbox freed_frames=77 free_before=247495 free_after=247518
+[    1.565214] INFO  process: reaped pid=23 c-ff-sandbox-fork freed_frames=77 free_before=247518 free_after=247540
+[    1.565625] INFO  process: reaped pid=24 c-ff-sandbox-fork freed_frames=77 free_before=247540 free_after=247559
+[    1.566015] INFO  process: reaped pid=25 c-ff-sandbox-fork freed_frames=77 free_before=247559 free_after=247578
+[    1.566859] INFO  process: reaped pid=26 c-ff-sandbox-fork freed_frames=77 free_before=247578 free_after=247655
+[    1.586873] INFO  loader: load 4964 us (parse 6 space 76 map 22 copy 4717 stack 120 tls 21) 72 frames
+[    1.587198] INFO  process: spawn pid=27 parent=21 c-ff-sandbox entry=0x400000 cr3=0x93d000 tp=0x7e0009580840 traced=false
+[    1.587633] INFO  sandbox: pid=27 restricted root=/tmp/ffbox frame_limit=16384
+[    1.588349] INFO  process: spawn pid=28 parent=21 c-ff-sandbox entry=0x400000 cr3=0x9f4000 tp=0x7e0014f40840 traced=false
+[    1.588710] INFO  sandbox: pid=28 restricted root=/tmp/ffbox frame_limit=16384
+[    1.589183] INFO  process: ring3: entered pid=27 tid=39 c-ff-sandbox cs=0x23 fsbase=0x7e0009580840
+[    1.591569] INFO  process: exit pid=27 c-ff-sandbox status=0 preemptions=0 threads=1
+[    1.592147] INFO  process: ring3: entered pid=28 tid=40 c-ff-sandbox cs=0x23 fsbase=0x7e0014f40840
+[    1.595574] INFO  process: exit pid=28 c-ff-sandbox status=0 preemptions=0 threads=1
+[    1.648280] INFO  process: spawn pid=29 parent=21 c-ff-sandbox entry=0x400000 cr3=0xa7d000 tp=0x7e0013430840 traced=false
+[    1.648656] INFO  sandbox: pid=29 restricted root=/tmp/ffbox frame_limit=16384
+[    1.649104] INFO  process: ring3: entered pid=29 tid=41 c-ff-sandbox cs=0x23 fsbase=0x7e0013430840
+[    1.785482] INFO  process: reaped pid=27 c-ff-sandbox freed_frames=72 free_before=240551 free_after=240623
+[    1.785938] INFO  process: reaped pid=28 c-ff-sandbox freed_frames=72 free_before=240623 free_after=240695
+[    1.786373] INFO  wm: window 1 motion settled after 5 frame(s)
+[    1.907454] INFO  glass-body: built frame=150,70,762,477 backdrop=116,36,830,545 read=0,0,830,545 clip=0,0,1280,649
+[    1.969480] WARN  process: page fault cannot be backed: pid=29 c-ff-sandbox cr2=0x100011db5000
+[    1.969701] INFO  process: exit pid=29 c-ff-sandbox status=137 preemptions=2 threads=1
+[    1.970544] INFO  process: spawn pid=30 parent=21 c-ff-sandbox entry=0x400000 cr3=0x6acf000 tp=0x7e0009010840 traced=false
+[    1.970856] INFO  sandbox: pid=30 restricted root=/tmp/ffbox frame_limit=16384
+[    1.971353] INFO  process: ring3: entered pid=30 tid=42 c-ff-sandbox cs=0x23 fsbase=0x7e0009010840
+[    1.972426] INFO  process: thread pid=30 tid=43 entry=0x409e68 stack=0x7feff83d0000 tp=0x7e0009020840
+[    1.972716] INFO  process: thread pid=30 tid=44 entry=0x409e68 stack=0x7feff83b0000 tp=0x7e0009030840
+[    1.973056] INFO  process: thread pid=30 tid=45 entry=0x409e68 stack=0x7feff8390000 tp=0x7e0009040840
+[    1.973307] INFO  process: thread pid=30 tid=46 entry=0x409e68 stack=0x7feff8370000 tp=0x7e0009050840
+[    1.973569] INFO  process: thread pid=30 tid=47 entry=0x409e68 stack=0x7feff8350000 tp=0x7e0009060840
+[    1.973819] INFO  process: thread pid=30 tid=48 entry=0x409e68 stack=0x7feff8330000 tp=0x7e0009070840
+[    1.974137] INFO  process: thread pid=30 tid=49 entry=0x409e68 stack=0x7feff8310000 tp=0x7e0009080840
+[    1.974493] INFO  process: ring3: entered pid=30 tid=43 c-ff-sandbox-thread-1 cs=0x23 fsbase=0x7e0009020840
+[    1.974826] INFO  process: ring3: entered pid=30 tid=44 c-ff-sandbox-thread-2 cs=0x23 fsbase=0x7e0009030840
+[    1.975051] INFO  process: ring3: entered pid=30 tid=45 c-ff-sandbox-thread-3 cs=0x23 fsbase=0x7e0009040840
+[    1.975274] INFO  process: ring3: entered pid=30 tid=46 c-ff-sandbox-thread-4 cs=0x23 fsbase=0x7e0009050840
+[    1.975495] INFO  process: ring3: entered pid=30 tid=47 c-ff-sandbox-thread-5 cs=0x23 fsbase=0x7e0009060840
+[    1.975717] INFO  process: ring3: entered pid=30 tid=48 c-ff-sandbox-thread-6 cs=0x23 fsbase=0x7e0009070840
+[    1.976037] INFO  process: ring3: entered pid=30 tid=49 c-ff-sandbox-thread-7 cs=0x23 fsbase=0x7e0009080840
+[    1.979810] INFO  process: reaped pid=29 c-ff-sandbox freed_frames=16433 free_before=231003 free_after=247436
+[    2.010362] INFO  desktop: compose: 8 frame(s), mean 107334 us, max 209430 us, paint max 208453 us, present max 2355 us, 471497 px/frame, glass grid 244 KiB, Full Glass
+[    2.010827] INFO  desktop: glass cache: 2 piece(s) reused, 381762 px since boot, 1 rebuilt
+[    2.011127] INFO  desktop: liquid: 8 surface(s), per surface grid 4047 us, lens 18542 us, write 18368 us, all 40977 us
+[    2.011501] INFO  desktop: paint: backdrop 11154 us, windows 81782 us (shadow 1090, glass 129, content 1722, light 506, occlusion 28, extra 7, scan 27, setup 78227), chrome 13205 us per frame, paths animated 4 maximized 0, rects 1 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 471497 px in 522688 px
+[    2.012386] INFO  desktop: chrome: panel 3628 us, dock 6188+2218+488+316 us (shadow/glass/items/light), overlays 14 us, drag 38 us, cursor 55 us per frame
+[    2.012822] INFO  desktop: log: 31 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 9211 us max
+[    2.022293] INFO  process: thread exit tid=43 pid=30 c-ff-sandbox-thread-1 status=0 live=7
+[    2.022869] INFO  process: thread exit tid=44 pid=30 c-ff-sandbox-thread-2 status=0 live=6
+[    2.023201] INFO  process: thread exit tid=45 pid=30 c-ff-sandbox-thread-3 status=0 live=5
+[    2.023650] INFO  process: thread exit tid=46 pid=30 c-ff-sandbox-thread-4 status=0 live=4
+[    2.024135] INFO  process: thread exit tid=47 pid=30 c-ff-sandbox-thread-5 status=0 live=3
+[    2.024473] INFO  process: thread exit tid=48 pid=30 c-ff-sandbox-thread-6 status=0 live=2
+[    2.024698] INFO  process: thread exit tid=49 pid=30 c-ff-sandbox-thread-7 status=0 live=1
+[    2.025172] INFO  process: exit pid=30 c-ff-sandbox status=0 preemptions=0 threads=1
+[    2.026015] INFO  process: exit pid=21 c-ff-sandbox status=0 preemptions=0 threads=1
+[    2.026310] INFO  user: pid=7 tid=7 c-ff-runner: ff: PASS ff-sandbox
+[    2.026694] INFO  user: pid=7 tid=7 c-ff-runner: ff-sandbox: rights-report bytes=168 [rights-recv inside: n=1 errno=0 fd=5 fstat=0 size=69 read=31 data=broker-inside ctrunc=0|rights-recv outside: n=1 errno=0 fd=-1 fstat=-9 size=0 read=-1 data=- ctrunc=1|]
+[    2.027283] INFO  user: pid=7 tid=7 c-ff-runner: ff-sandbox: probe checks=48 denials=all
+[    2.027464] INFO  user: pid=7 tid=7 c-ff-runner: ff-sandbox: memory quota ended the runaway child (status=9)
+[    2.027666] INFO  user: pid=7 tid=7 c-ff-runner: ff-sandbox: thread quota enforced at 8 threads
+[    2.028308] INFO  process: spawn pid=31 parent=7 c-ff-stress entry=0x400000 cr3=0x93c000 tp=0x7e00361c0840 traced=false
+[    2.028694] INFO  process: reaped pid=21 c-ff-sandbox freed_frames=77 free_before=247476 free_after=247553
+[    2.028954] INFO  process: reaped pid=30 c-ff-sandbox freed_frames=79 free_before=247553 free_after=247632
+[    2.037327] INFO  process: ring3: entered pid=31 tid=50 c-ff-stress cs=0x23 fsbase=0x7e00361c0840
+[    2.044407] INFO  process: fork pid=32 parent=31 cr3=0x93b000
+[    2.046118] INFO  process: ring3: entered pid=32 tid=51 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.046420] INFO  process: exit pid=32 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.047259] INFO  process: fork pid=33 parent=31 cr3=0x94e000
+[    2.047516] INFO  process: ring3: entered pid=33 tid=52 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.047809] INFO  process: exit pid=33 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.048452] INFO  process: fork pid=34 parent=31 cr3=0x98c000
+[    2.048695] INFO  process: ring3: entered pid=34 tid=53 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.048991] INFO  process: exit pid=34 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.049632] INFO  process: fork pid=35 parent=31 cr3=0x989000
+[    2.049875] INFO  process: ring3: entered pid=35 tid=54 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.050165] INFO  process: exit pid=35 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.050800] INFO  process: fork pid=36 parent=31 cr3=0x99c000
+[    2.051054] INFO  process: ring3: entered pid=36 tid=55 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.051345] INFO  process: exit pid=36 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.051981] INFO  process: fork pid=37 parent=31 cr3=0x9b8000
+[    2.052222] INFO  process: ring3: entered pid=37 tid=56 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.052511] INFO  process: exit pid=37 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.053216] INFO  process: fork pid=38 parent=31 cr3=0x9ef000
+[    2.053534] INFO  process: ring3: entered pid=38 tid=57 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.053820] INFO  process: exit pid=38 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.054236] INFO  process: reaped pid=32 c-ff-stress-fork freed_frames=106 free_before=247501 free_after=247519
+[    2.054644] INFO  process: reaped pid=33 c-ff-stress-fork freed_frames=106 free_before=247519 free_after=247537
+[    2.055048] INFO  process: reaped pid=34 c-ff-stress-fork freed_frames=106 free_before=247537 free_after=247555
+[    2.055459] INFO  process: reaped pid=35 c-ff-stress-fork freed_frames=106 free_before=247555 free_after=247573
+[    2.055864] INFO  process: reaped pid=36 c-ff-stress-fork freed_frames=106 free_before=247573 free_after=247591
+[    2.056265] INFO  process: reaped pid=37 c-ff-stress-fork freed_frames=106 free_before=247591 free_after=247609
+[    2.056665] INFO  process: reaped pid=38 c-ff-stress-fork freed_frames=106 free_before=247609 free_after=247627
+[    2.085482] INFO  process: fork pid=39 parent=31 cr3=0x97a000
+[    2.085699] INFO  process: ring3: entered pid=39 tid=58 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.085940] INFO  process: exit pid=39 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.086494] INFO  process: fork pid=40 parent=31 cr3=0x94e000
+[    2.086696] INFO  process: ring3: entered pid=40 tid=59 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.086951] INFO  process: exit pid=40 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.087450] INFO  process: fork pid=41 parent=31 cr3=0x93b000
+[    2.087617] INFO  process: ring3: entered pid=41 tid=60 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.087811] INFO  process: exit pid=41 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.088218] INFO  process: fork pid=42 parent=31 cr3=0x98a000
+[    2.088373] INFO  process: ring3: entered pid=42 tid=61 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.088569] INFO  process: exit pid=42 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.088987] INFO  process: fork pid=43 parent=31 cr3=0x99c000
+[    2.089148] INFO  process: ring3: entered pid=43 tid=62 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.089338] INFO  process: exit pid=43 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.089894] INFO  process: fork pid=44 parent=31 cr3=0x9b8000
+[    2.090051] INFO  process: ring3: entered pid=44 tid=63 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.090241] INFO  process: exit pid=44 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.090651] INFO  process: fork pid=45 parent=31 cr3=0x9ef000
+[    2.090809] INFO  process: ring3: entered pid=45 tid=64 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.091005] INFO  process: exit pid=45 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.091928] INFO  process: fork pid=46 parent=31 cr3=0xa61000
+[    2.092086] INFO  process: ring3: entered pid=46 tid=65 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.092277] INFO  process: exit pid=46 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.092684] INFO  process: fork pid=47 parent=31 cr3=0xa73000
+[    2.092843] INFO  process: ring3: entered pid=47 tid=66 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.093036] INFO  process: exit pid=47 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.093441] INFO  process: fork pid=48 parent=31 cr3=0xa85000
+[    2.093595] INFO  process: ring3: entered pid=48 tid=67 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.093786] INFO  process: exit pid=48 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.094189] INFO  process: fork pid=49 parent=31 cr3=0xa97000
+[    2.094342] INFO  process: ring3: entered pid=49 tid=68 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.094534] INFO  process: exit pid=49 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.094938] INFO  process: fork pid=50 parent=31 cr3=0xaa9000
+[    2.095229] INFO  process: ring3: entered pid=50 tid=69 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.095422] INFO  process: exit pid=50 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.095831] INFO  process: fork pid=51 parent=31 cr3=0xabb000
+[    2.095985] INFO  process: ring3: entered pid=51 tid=70 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.096177] INFO  process: exit pid=51 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.096587] INFO  process: fork pid=52 parent=31 cr3=0xacd000
+[    2.096742] INFO  process: ring3: entered pid=52 tid=71 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.096934] INFO  process: exit pid=52 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.097335] INFO  process: fork pid=53 parent=31 cr3=0xadf000
+[    2.097490] INFO  process: ring3: entered pid=53 tid=72 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.097682] INFO  process: exit pid=53 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.098082] INFO  process: fork pid=54 parent=31 cr3=0xaf1000
+[    2.098235] INFO  process: ring3: entered pid=54 tid=73 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.098427] INFO  process: exit pid=54 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.098834] INFO  process: fork pid=55 parent=31 cr3=0xb03000
+[    2.098988] INFO  process: ring3: entered pid=55 tid=74 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.099180] INFO  process: exit pid=55 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.099580] INFO  process: fork pid=56 parent=31 cr3=0xb15000
+[    2.099734] INFO  process: ring3: entered pid=56 tid=75 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.099926] INFO  process: exit pid=56 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.100337] INFO  process: fork pid=57 parent=31 cr3=0xb67000
+[    2.100494] INFO  process: ring3: entered pid=57 tid=76 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.100890] INFO  process: exit pid=57 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.101365] INFO  process: fork pid=58 parent=31 cr3=0xb79000
+[    2.101532] INFO  process: ring3: entered pid=58 tid=77 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.101725] INFO  process: exit pid=58 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.102213] INFO  process: fork pid=59 parent=31 cr3=0xb8b000
+[    2.102374] INFO  process: ring3: entered pid=59 tid=78 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.102624] INFO  process: exit pid=59 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.103287] INFO  process: fork pid=60 parent=31 cr3=0xb9d000
+[    2.103531] INFO  process: ring3: entered pid=60 tid=79 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.103816] INFO  process: exit pid=60 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.104467] INFO  process: fork pid=61 parent=31 cr3=0xbaf000
+[    2.104710] INFO  process: ring3: entered pid=61 tid=80 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.104997] INFO  process: exit pid=61 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.105652] INFO  process: fork pid=62 parent=31 cr3=0xbc1000
+[    2.105895] INFO  process: ring3: entered pid=62 tid=81 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.106184] INFO  process: exit pid=62 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.106854] INFO  process: fork pid=63 parent=31 cr3=0xbd3000
+[    2.107104] INFO  process: ring3: entered pid=63 tid=82 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.107398] INFO  process: exit pid=63 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.108033] INFO  process: fork pid=64 parent=31 cr3=0xbe5000
+[    2.108282] INFO  process: ring3: entered pid=64 tid=83 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.108572] INFO  process: exit pid=64 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.109210] INFO  process: fork pid=65 parent=31 cr3=0xbf7000
+[    2.109448] INFO  process: ring3: entered pid=65 tid=84 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.109737] INFO  process: exit pid=65 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.110377] INFO  process: fork pid=66 parent=31 cr3=0xc09000
+[    2.110616] INFO  process: ring3: entered pid=66 tid=85 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.110904] INFO  process: exit pid=66 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.111540] INFO  process: fork pid=67 parent=31 cr3=0xc1b000
+[    2.111779] INFO  process: ring3: entered pid=67 tid=86 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.112067] INFO  process: exit pid=67 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.112722] INFO  process: fork pid=68 parent=31 cr3=0xc2d000
+[    2.112965] INFO  process: ring3: entered pid=68 tid=87 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.113254] INFO  process: exit pid=68 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.113890] INFO  process: fork pid=69 parent=31 cr3=0xc3f000
+[    2.114136] INFO  process: ring3: entered pid=69 tid=88 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.114425] INFO  process: exit pid=69 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.115062] INFO  process: fork pid=70 parent=31 cr3=0xc51000
+[    2.115302] INFO  process: ring3: entered pid=70 tid=89 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.115590] INFO  process: exit pid=70 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.116236] INFO  process: fork pid=71 parent=31 cr3=0xcd7000
+[    2.116478] INFO  process: ring3: entered pid=71 tid=90 c-ff-stress-fork cs=0x23 fsbase=0x7e00361c0840
+[    2.116768] INFO  process: exit pid=71 c-ff-stress-fork status=0 preemptions=0 threads=1
+[    2.119551] INFO  process: spawn pid=72 parent=31 c-ff-stress entry=0x400000 cr3=0xd15000 tp=0x7e0017d30840 traced=false
+[    2.120222] INFO  process: spawn pid=73 parent=31 c-ff-stress entry=0x400000 cr3=0xd7a000 tp=0x7e003ee10840 traced=false
+[    2.120831] INFO  process: spawn pid=74 parent=31 c-ff-stress entry=0x400000 cr3=0xddf000 tp=0x7e0028f80840 traced=false
+[    2.121495] INFO  process: ring3: entered pid=72 tid=91 c-ff-stress cs=0x23 fsbase=0x7e0017d30840
+[    2.122535] INFO  process: thread pid=72 tid=94 entry=0x4075b8 stack=0x7feffc0d0000 tp=0x7e0017d40840
+[    2.122830] INFO  process: thread pid=72 tid=95 entry=0x4075b8 stack=0x7feffc0b0000 tp=0x7e0017d50840
+[    2.123069] INFO  process: thread pid=72 tid=96 entry=0x4075b8 stack=0x7feffc090000 tp=0x7e0017d60840
+[    2.123309] INFO  process: thread pid=72 tid=97 entry=0x4075b8 stack=0x7feffc070000 tp=0x7e0017d70840
+[    2.123645] INFO  process: ring3: entered pid=73 tid=92 c-ff-stress cs=0x23 fsbase=0x7e003ee10840
+[    2.124628] INFO  process: thread pid=73 tid=98 entry=0x4075b8 stack=0x7feffb9d0000 tp=0x7e003ee20840
+[    2.124913] INFO  process: thread pid=73 tid=99 entry=0x4075b8 stack=0x7feffb9b0000 tp=0x7e003ee30840
+[    2.125147] INFO  process: thread pid=73 tid=100 entry=0x4075b8 stack=0x7feffb990000 tp=0x7e003ee40840
+[    2.125383] INFO  process: thread pid=73 tid=101 entry=0x4075b8 stack=0x7feffb970000 tp=0x7e003ee50840
+[    2.125716] INFO  process: ring3: entered pid=74 tid=93 c-ff-stress cs=0x23 fsbase=0x7e0028f80840
+[    2.126677] INFO  process: thread pid=74 tid=102 entry=0x4075b8 stack=0x7feff9bd0000 tp=0x7e0028f90840
+[    2.126954] INFO  process: thread pid=74 tid=103 entry=0x4075b8 stack=0x7feff9bb0000 tp=0x7e0028fa0840
+[    2.127189] INFO  process: thread pid=74 tid=104 entry=0x4075b8 stack=0x7feff9b90000 tp=0x7e0028fb0840
+[    2.127464] INFO  process: thread pid=74 tid=105 entry=0x4075b8 stack=0x7feff9b70000 tp=0x7e0028fc0840
+[    2.127744] INFO  process: ring3: entered pid=72 tid=94 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e0017d40840
+[    2.128752] INFO  process: thread exit tid=94 pid=72 c-ff-stress-thread-1 status=0 live=4
+[    2.128950] INFO  process: ring3: entered pid=72 tid=95 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e0017d50840
+[    2.129632] INFO  process: thread exit tid=95 pid=72 c-ff-stress-thread-2 status=0 live=3
+[    2.129821] INFO  process: ring3: entered pid=72 tid=96 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e0017d60840
+[    2.130490] INFO  process: thread exit tid=96 pid=72 c-ff-stress-thread-3 status=0 live=2
+[    2.130683] INFO  process: ring3: entered pid=72 tid=97 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e0017d70840
+[    2.131348] INFO  process: thread exit tid=97 pid=72 c-ff-stress-thread-4 status=0 live=1
+[    2.131561] INFO  process: ring3: entered pid=73 tid=98 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e003ee20840
+[    2.131963] INFO  process: ring3: entered pid=73 tid=99 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e003ee30840
+[    2.133215] INFO  process: thread exit tid=99 pid=73 c-ff-stress-thread-2 status=0 live=4
+[    2.133426] INFO  process: ring3: entered pid=73 tid=100 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e003ee40840
+[    2.134096] INFO  process: thread exit tid=100 pid=73 c-ff-stress-thread-3 status=0 live=3
+[    2.134284] INFO  process: ring3: entered pid=73 tid=101 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e003ee50840
+[    2.134950] INFO  process: thread exit tid=101 pid=73 c-ff-stress-thread-4 status=0 live=2
+[    2.135163] INFO  process: ring3: entered pid=74 tid=102 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e0028f90840
+[    2.136094] INFO  process: thread exit tid=102 pid=74 c-ff-stress-thread-1 status=0 live=4
+[    2.136287] INFO  process: ring3: entered pid=74 tid=103 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e0028fa0840
+[    2.136954] INFO  process: thread exit tid=103 pid=74 c-ff-stress-thread-2 status=0 live=3
+[    2.137145] INFO  process: ring3: entered pid=74 tid=104 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e0028fb0840
+[    2.137809] INFO  process: thread exit tid=104 pid=74 c-ff-stress-thread-3 status=0 live=2
+[    2.137996] INFO  process: ring3: entered pid=74 tid=105 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e0028fc0840
+[    2.138658] INFO  process: thread exit tid=105 pid=74 c-ff-stress-thread-4 status=0 live=1
+[    2.138929] INFO  process: reaped pid=39 c-ff-stress-fork freed_frames=106 free_before=246462 free_after=246480
+[    2.139206] INFO  process: reaped pid=40 c-ff-stress-fork freed_frames=106 free_before=246480 free_after=246498
+[    2.139476] INFO  process: reaped pid=41 c-ff-stress-fork freed_frames=106 free_before=246498 free_after=246516
+[    2.139739] INFO  process: reaped pid=42 c-ff-stress-fork freed_frames=106 free_before=246516 free_after=246534
+[    2.140003] INFO  process: reaped pid=43 c-ff-stress-fork freed_frames=106 free_before=246534 free_after=246552
+[    2.140267] INFO  process: reaped pid=44 c-ff-stress-fork freed_frames=106 free_before=246552 free_after=246570
+[    2.140530] INFO  process: reaped pid=45 c-ff-stress-fork freed_frames=106 free_before=246570 free_after=246588
+[    2.140800] INFO  process: reaped pid=46 c-ff-stress-fork freed_frames=106 free_before=246588 free_after=246606
+[    2.141066] INFO  process: reaped pid=47 c-ff-stress-fork freed_frames=106 free_before=246606 free_after=246624
+[    2.141333] INFO  process: reaped pid=48 c-ff-stress-fork freed_frames=106 free_before=246624 free_after=246642
+[    2.141597] INFO  process: reaped pid=49 c-ff-stress-fork freed_frames=106 free_before=246642 free_after=246660
+[    2.141861] INFO  process: reaped pid=50 c-ff-stress-fork freed_frames=106 free_before=246660 free_after=246678
+[    2.142125] INFO  process: reaped pid=51 c-ff-stress-fork freed_frames=106 free_before=246678 free_after=246696
+[    2.142394] INFO  process: reaped pid=52 c-ff-stress-fork freed_frames=106 free_before=246696 free_after=246714
+[    2.142658] INFO  process: reaped pid=53 c-ff-stress-fork freed_frames=106 free_before=246714 free_after=246732
+[    2.142923] INFO  process: reaped pid=54 c-ff-stress-fork freed_frames=106 free_before=246732 free_after=246750
+[    2.143191] INFO  process: reaped pid=55 c-ff-stress-fork freed_frames=106 free_before=246750 free_after=246768
+[    2.143454] INFO  process: reaped pid=56 c-ff-stress-fork freed_frames=106 free_before=246768 free_after=246786
+[    2.143718] INFO  process: reaped pid=57 c-ff-stress-fork freed_frames=106 free_before=246786 free_after=246804
+[    2.143981] INFO  process: reaped pid=58 c-ff-stress-fork freed_frames=106 free_before=246804 free_after=246822
+[    2.144245] INFO  process: reaped pid=59 c-ff-stress-fork freed_frames=106 free_before=246822 free_after=246840
+[    2.144510] INFO  process: reaped pid=60 c-ff-stress-fork freed_frames=106 free_before=246840 free_after=246858
+[    2.144775] INFO  process: reaped pid=61 c-ff-stress-fork freed_frames=106 free_before=246858 free_after=246876
+[    2.145045] INFO  process: reaped pid=62 c-ff-stress-fork freed_frames=106 free_before=246876 free_after=246894
+[    2.145311] INFO  process: reaped pid=63 c-ff-stress-fork freed_frames=106 free_before=246894 free_after=246912
+[    2.145576] INFO  process: reaped pid=64 c-ff-stress-fork freed_frames=106 free_before=246912 free_after=246930
+[    2.145840] INFO  process: reaped pid=65 c-ff-stress-fork freed_frames=106 free_before=246930 free_after=246948
+[    2.146106] INFO  process: reaped pid=66 c-ff-stress-fork freed_frames=106 free_before=246948 free_after=246966
+[    2.146372] INFO  process: reaped pid=67 c-ff-stress-fork freed_frames=106 free_before=246966 free_after=246984
+[    2.146637] INFO  process: reaped pid=68 c-ff-stress-fork freed_frames=106 free_before=246984 free_after=247002
+[    2.146905] INFO  process: reaped pid=69 c-ff-stress-fork freed_frames=106 free_before=247002 free_after=247020
+[    2.147169] INFO  process: reaped pid=70 c-ff-stress-fork freed_frames=106 free_before=247020 free_after=247038
+[    2.147446] INFO  process: reaped pid=71 c-ff-stress-fork freed_frames=106 free_before=247038 free_after=247063
+[    2.150585] INFO  process: exit pid=72 c-ff-stress status=0 preemptions=0 threads=1
+[    2.152070] INFO  process: exit pid=74 c-ff-stress status=0 preemptions=0 threads=1
+[    2.153257] INFO  process: thread exit tid=98 pid=73 c-ff-stress-thread-1 status=0 live=1
+[    2.153659] INFO  process: reaped pid=72 c-ff-stress freed_frames=108 free_before=247223 free_after=247331
+[    2.154061] INFO  process: reaped pid=74 c-ff-stress freed_frames=108 free_before=247331 free_after=247439
+[    2.164292] INFO  process: exit pid=73 c-ff-stress status=0 preemptions=0 threads=1
+[    2.165327] INFO  process: spawn pid=75 parent=31 c-ff-stress entry=0x400000 cr3=0x939000 tp=0x7e00061b0840 traced=false
+[    2.166179] INFO  process: spawn pid=76 parent=31 c-ff-stress entry=0x400000 cr3=0xa65000 tp=0x7e0027260840 traced=false
+[    2.166995] INFO  process: spawn pid=77 parent=31 c-ff-stress entry=0x400000 cr3=0xaca000 tp=0x7e00157a0840 traced=false
+[    2.167795] INFO  process: ring3: entered pid=77 tid=108 c-ff-stress cs=0x23 fsbase=0x7e00157a0840
+[    2.169266] INFO  process: thread pid=77 tid=109 entry=0x4075b8 stack=0x7fefff9d0000 tp=0x7e00157b0840
+[    2.169705] INFO  process: thread pid=77 tid=110 entry=0x4075b8 stack=0x7fefff9b0000 tp=0x7e00157c0840
+[    2.170064] INFO  process: thread pid=77 tid=111 entry=0x4075b8 stack=0x7fefff990000 tp=0x7e00157d0840
+[    2.170447] INFO  process: thread pid=77 tid=112 entry=0x4075b8 stack=0x7fefff970000 tp=0x7e00157e0840
+[    2.170918] INFO  process: ring3: entered pid=77 tid=109 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e00157b0840
+[    2.172339] INFO  process: thread exit tid=109 pid=77 c-ff-stress-thread-1 status=0 live=4
+[    2.172632] INFO  process: ring3: entered pid=77 tid=110 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e00157c0840
+[    2.173662] INFO  process: thread exit tid=110 pid=77 c-ff-stress-thread-2 status=0 live=3
+[    2.173957] INFO  process: ring3: entered pid=77 tid=111 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e00157d0840
+[    2.174980] INFO  process: thread exit tid=111 pid=77 c-ff-stress-thread-3 status=0 live=2
+[    2.175266] INFO  process: ring3: entered pid=77 tid=112 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e00157e0840
+[    2.176292] INFO  process: thread exit tid=112 pid=77 c-ff-stress-thread-4 status=0 live=1
+[    2.176723] INFO  process: reaped pid=73 c-ff-stress freed_frames=108 free_before=247129 free_after=247237
+[    2.179309] INFO  process: ring3: entered pid=75 tid=106 c-ff-stress cs=0x23 fsbase=0x7e00061b0840
+[    2.180631] INFO  process: thread pid=75 tid=113 entry=0x4075b8 stack=0x7fefff8d0000 tp=0x7e00061c0840
+[    2.181050] INFO  process: thread pid=75 tid=114 entry=0x4075b8 stack=0x7fefff8b0000 tp=0x7e00061d0840
+[    2.181467] INFO  process: thread pid=75 tid=115 entry=0x4075b8 stack=0x7fefff890000 tp=0x7e00061e0840
+[    2.181820] INFO  process: thread pid=75 tid=116 entry=0x4075b8 stack=0x7fefff870000 tp=0x7e00061f0840
+[    2.182288] INFO  process: ring3: entered pid=76 tid=107 c-ff-stress cs=0x23 fsbase=0x7e0027260840
+[    2.183732] INFO  process: thread pid=76 tid=117 entry=0x4075b8 stack=0x7feffadd0000 tp=0x7e0027270840
+[    2.184148] INFO  process: thread pid=76 tid=118 entry=0x4075b8 stack=0x7feffadb0000 tp=0x7e0027280840
+[    2.184503] INFO  process: thread pid=76 tid=119 entry=0x4075b8 stack=0x7feffad90000 tp=0x7e0027290840
+[    2.184873] INFO  process: thread pid=76 tid=120 entry=0x4075b8 stack=0x7feffad70000 tp=0x7e00272a0840
+[    2.186274] INFO  process: exit pid=77 c-ff-stress status=0 preemptions=0 threads=1
+[    2.186715] INFO  process: ring3: entered pid=75 tid=113 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e00061c0840
+[    2.188104] INFO  process: thread exit tid=113 pid=75 c-ff-stress-thread-1 status=0 live=4
+[    2.188401] INFO  process: ring3: entered pid=75 tid=114 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e00061d0840
+[    2.189413] INFO  process: thread exit tid=114 pid=75 c-ff-stress-thread-2 status=0 live=3
+[    2.189697] INFO  process: ring3: entered pid=75 tid=115 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e00061e0840
+[    2.190715] INFO  process: thread exit tid=115 pid=75 c-ff-stress-thread-3 status=0 live=2
+[    2.191000] INFO  process: ring3: entered pid=75 tid=116 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e00061f0840
+[    2.192010] INFO  process: thread exit tid=116 pid=75 c-ff-stress-thread-4 status=0 live=1
+[    2.192343] INFO  process: ring3: entered pid=76 tid=117 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e0027270840
+[    2.193738] INFO  process: thread exit tid=117 pid=76 c-ff-stress-thread-1 status=0 live=4
+[    2.194027] INFO  process: ring3: entered pid=76 tid=118 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e0027280840
+[    2.194696] INFO  process: ring3: entered pid=76 tid=119 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e0027290840
+[    2.195748] INFO  process: thread exit tid=119 pid=76 c-ff-stress-thread-3 status=0 live=3
+[    2.196033] INFO  process: ring3: entered pid=76 tid=120 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e00272a0840
+[    2.197049] INFO  process: thread exit tid=120 pid=76 c-ff-stress-thread-4 status=0 live=2
+[    2.197460] INFO  process: reaped pid=77 c-ff-stress freed_frames=108 free_before=247119 free_after=247227
+[    2.212241] INFO  process: exit pid=75 c-ff-stress status=0 preemptions=0 threads=1
+[    2.215118] INFO  process: thread exit tid=118 pid=76 c-ff-stress-thread-2 status=0 live=1
+[    2.215561] INFO  process: reaped pid=75 c-ff-stress freed_frames=108 free_before=247331 free_after=247439
+[    2.227631] INFO  process: exit pid=76 c-ff-stress status=0 preemptions=0 threads=1
+[    2.229996] INFO  process: spawn pid=78 parent=31 c-ff-stress entry=0x400000 cr3=0x939000 tp=0x7e000bb20840 traced=false
+[    2.230539] INFO  process: spawn pid=79 parent=31 c-ff-stress entry=0x400000 cr3=0xaca000 tp=0x7e003dc10840 traced=false
+[    2.231066] INFO  process: spawn pid=80 parent=31 c-ff-stress entry=0x400000 cr3=0xb6f000 tp=0x7e001d120840 traced=false
+[    2.231594] INFO  process: ring3: entered pid=79 tid=122 c-ff-stress cs=0x23 fsbase=0x7e003dc10840
+[    2.232881] INFO  process: thread pid=79 tid=124 entry=0x4075b8 stack=0x7feff8dd0000 tp=0x7e003dc20840
+[    2.233295] INFO  process: thread pid=79 tid=125 entry=0x4075b8 stack=0x7feff8db0000 tp=0x7e003dc30840
+[    2.233647] INFO  process: thread pid=79 tid=126 entry=0x4075b8 stack=0x7feff8d90000 tp=0x7e003dc40840
+[    2.234004] INFO  process: thread pid=79 tid=127 entry=0x4075b8 stack=0x7feff8d70000 tp=0x7e003dc50840
+[    2.234470] INFO  process: ring3: entered pid=80 tid=123 c-ff-stress cs=0x23 fsbase=0x7e001d120840
+[    2.235887] INFO  process: thread pid=80 tid=128 entry=0x4075b8 stack=0x7feff88d0000 tp=0x7e001d130840
+[    2.236309] INFO  process: thread pid=80 tid=129 entry=0x4075b8 stack=0x7feff88b0000 tp=0x7e001d140840
+[    2.236666] INFO  process: thread pid=80 tid=130 entry=0x4075b8 stack=0x7feff8890000 tp=0x7e001d150840
+[    2.237022] INFO  process: thread pid=80 tid=131 entry=0x4075b8 stack=0x7feff8870000 tp=0x7e001d160840
+[    2.237489] INFO  process: ring3: entered pid=79 tid=124 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e003dc20840
+[    2.241043] INFO  process: thread exit tid=124 pid=79 c-ff-stress-thread-1 status=0 live=4
+[    2.241345] INFO  process: ring3: entered pid=79 tid=125 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e003dc30840
+[    2.242377] INFO  process: thread exit tid=125 pid=79 c-ff-stress-thread-2 status=0 live=3
+[    2.242741] INFO  process: ring3: entered pid=79 tid=127 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e003dc50840
+[    2.243777] INFO  process: thread exit tid=127 pid=79 c-ff-stress-thread-4 status=0 live=2
+[    2.244105] INFO  process: ring3: entered pid=80 tid=128 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e001d130840
+[    2.245517] INFO  process: thread exit tid=128 pid=80 c-ff-stress-thread-1 status=0 live=4
+[    2.245811] INFO  process: ring3: entered pid=80 tid=129 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e001d140840
+[    2.246836] INFO  process: thread exit tid=129 pid=80 c-ff-stress-thread-2 status=0 live=3
+[    2.247126] INFO  process: ring3: entered pid=80 tid=130 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e001d150840
+[    2.248141] INFO  process: thread exit tid=130 pid=80 c-ff-stress-thread-3 status=0 live=2
+[    2.248437] INFO  process: ring3: entered pid=80 tid=131 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e001d160840
+[    2.249455] INFO  process: thread exit tid=131 pid=80 c-ff-stress-thread-4 status=0 live=1
+[    2.249867] INFO  process: reaped pid=76 c-ff-stress freed_frames=108 free_before=247042 free_after=247150
+[    2.274297] INFO  process: ring3: entered pid=78 tid=121 c-ff-stress cs=0x23 fsbase=0x7e000bb20840
+[    2.276961] INFO  process: thread pid=78 tid=132 entry=0x4075b8 stack=0x7feffb5d0000 tp=0x7e000bb30840
+[    2.277254] INFO  process: thread pid=78 tid=133 entry=0x4075b8 stack=0x7feffb5b0000 tp=0x7e000bb40840
+[    2.277491] INFO  process: thread pid=78 tid=134 entry=0x4075b8 stack=0x7feffb590000 tp=0x7e000bb50840
+[    2.277727] INFO  process: thread pid=78 tid=135 entry=0x4075b8 stack=0x7feffb570000 tp=0x7e000bb60840
+[    2.278901] INFO  process: exit pid=80 c-ff-stress status=0 preemptions=0 threads=1
+[    2.279177] INFO  process: ring3: entered pid=79 tid=126 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e003dc40840
+[    2.279854] INFO  process: thread exit tid=126 pid=79 c-ff-stress-thread-3 status=0 live=1
+[    2.280070] INFO  process: ring3: entered pid=78 tid=132 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e000bb30840
+[    2.280978] INFO  process: thread exit tid=132 pid=78 c-ff-stress-thread-1 status=0 live=4
+[    2.281172] INFO  process: ring3: entered pid=78 tid=133 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e000bb40840
+[    2.281835] INFO  process: thread exit tid=133 pid=78 c-ff-stress-thread-2 status=0 live=3
+[    2.282022] INFO  process: ring3: entered pid=78 tid=134 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e000bb50840
+[    2.282675] INFO  process: thread exit tid=134 pid=78 c-ff-stress-thread-3 status=0 live=2
+[    2.282861] INFO  process: ring3: entered pid=78 tid=135 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e000bb60840
+[    2.283521] INFO  process: thread exit tid=135 pid=78 c-ff-stress-thread-4 status=0 live=1
+[    2.283809] INFO  process: reaped pid=80 c-ff-stress freed_frames=108 free_before=247183 free_after=247291
+[    2.290752] INFO  process: exit pid=78 c-ff-stress status=0 preemptions=0 threads=1
+[    2.291653] INFO  process: exit pid=79 c-ff-stress status=0 preemptions=0 threads=1
+[    2.292517] INFO  process: spawn pid=81 parent=31 c-ff-stress entry=0x400000 cr3=0xa6c000 tp=0x7e0037470840 traced=false
+[    2.294930] INFO  process: spawn pid=82 parent=31 c-ff-stress entry=0x400000 cr3=0xb76000 tp=0x7e00184f0840 traced=false
+[    2.295792] INFO  process: spawn pid=83 parent=31 c-ff-stress entry=0x400000 cr3=0xbe2000 tp=0x7e000cee0840 traced=false
+[    2.296601] INFO  process: ring3: entered pid=82 tid=137 c-ff-stress cs=0x23 fsbase=0x7e00184f0840
+[    2.298080] INFO  process: thread pid=82 tid=139 entry=0x4075b8 stack=0x7feffcad0000 tp=0x7e0018500840
+[    2.298494] INFO  process: thread pid=82 tid=140 entry=0x4075b8 stack=0x7feffcab0000 tp=0x7e0018510840
+[    2.298846] INFO  process: thread pid=82 tid=141 entry=0x4075b8 stack=0x7feffca90000 tp=0x7e0018520840
+[    2.299205] INFO  process: thread pid=82 tid=142 entry=0x4075b8 stack=0x7feffca70000 tp=0x7e0018530840
+[    2.299749] INFO  process: ring3: entered pid=83 tid=138 c-ff-stress cs=0x23 fsbase=0x7e000cee0840
+[    2.301175] INFO  process: thread pid=83 tid=143 entry=0x4075b8 stack=0x7feffdad0000 tp=0x7e000cef0840
+[    2.301597] INFO  process: thread pid=83 tid=144 entry=0x4075b8 stack=0x7feffdab0000 tp=0x7e000cf00840
+[    2.301953] INFO  process: thread pid=83 tid=145 entry=0x4075b8 stack=0x7feffda90000 tp=0x7e000cf10840
+[    2.302306] INFO  process: thread pid=83 tid=146 entry=0x4075b8 stack=0x7feffda70000 tp=0x7e000cf20840
+[    2.302724] INFO  process: ring3: entered pid=82 tid=139 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e0018500840
+[    2.305942] INFO  process: ring3: entered pid=82 tid=140 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e0018510840
+[    2.307198] INFO  process: thread exit tid=140 pid=82 c-ff-stress-thread-2 status=0 live=4
+[    2.307508] INFO  process: ring3: entered pid=82 tid=141 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e0018520840
+[    2.308560] INFO  process: thread exit tid=141 pid=82 c-ff-stress-thread-3 status=0 live=3
+[    2.308849] INFO  process: ring3: entered pid=82 tid=142 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e0018530840
+[    2.309880] INFO  process: thread exit tid=142 pid=82 c-ff-stress-thread-4 status=0 live=2
+[    2.310215] INFO  process: ring3: entered pid=83 tid=143 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e000cef0840
+[    2.311629] INFO  process: thread exit tid=143 pid=83 c-ff-stress-thread-1 status=0 live=4
+[    2.311919] INFO  process: ring3: entered pid=83 tid=144 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e000cf00840
+[    2.312937] INFO  process: thread exit tid=144 pid=83 c-ff-stress-thread-2 status=0 live=3
+[    2.313220] INFO  process: ring3: entered pid=83 tid=145 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e000cf10840
+[    2.314246] INFO  process: thread exit tid=145 pid=83 c-ff-stress-thread-3 status=0 live=2
+[    2.314531] INFO  process: ring3: entered pid=83 tid=146 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e000cf20840
+[    2.315549] INFO  process: thread exit tid=146 pid=83 c-ff-stress-thread-4 status=0 live=1
+[    2.315992] INFO  process: reaped pid=78 c-ff-stress freed_frames=108 free_before=246884 free_after=246992
+[    2.316425] INFO  process: reaped pid=79 c-ff-stress freed_frames=108 free_before=246992 free_after=247100
+[    2.337681] INFO  process: ring3: entered pid=81 tid=136 c-ff-stress cs=0x23 fsbase=0x7e0037470840
+[    2.341304] INFO  process: thread pid=81 tid=147 entry=0x4075b8 stack=0x7feff9fd0000 tp=0x7e0037480840
+[    2.341950] INFO  process: thread pid=81 tid=148 entry=0x4075b8 stack=0x7feff9fb0000 tp=0x7e0037490840
+[    2.342316] INFO  process: thread pid=81 tid=149 entry=0x4075b8 stack=0x7feff9f90000 tp=0x7e00374a0840
+[    2.342673] INFO  process: thread pid=81 tid=150 entry=0x4075b8 stack=0x7feff9f70000 tp=0x7e00374b0840
+[    2.344317] INFO  process: exit pid=83 c-ff-stress status=0 preemptions=0 threads=1
+[    2.345129] INFO  process: thread exit tid=139 pid=82 c-ff-stress-thread-1 status=0 live=1
+[    2.346421] INFO  process: exit pid=82 c-ff-stress status=0 preemptions=0 threads=1
+[    2.346852] INFO  process: ring3: entered pid=81 tid=147 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e0037480840
+[    2.351059] INFO  process: thread exit tid=147 pid=81 c-ff-stress-thread-1 status=0 live=4
+[    2.351476] INFO  process: ring3: entered pid=81 tid=148 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e0037490840
+[    2.352595] INFO  process: thread exit tid=148 pid=81 c-ff-stress-thread-2 status=0 live=3
+[    2.353311] INFO  process: ring3: entered pid=81 tid=149 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e00374a0840
+[    2.355909] INFO  process: thread exit tid=149 pid=81 c-ff-stress-thread-3 status=0 live=2
+[    2.356658] INFO  process: reaped pid=82 c-ff-stress freed_frames=108 free_before=247223 free_after=247331
+[    2.357071] INFO  process: reaped pid=83 c-ff-stress freed_frames=108 free_before=247331 free_after=247439
+[    2.401105] INFO  process: ring3: entered pid=81 tid=150 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e00374b0840
+[    2.402057] INFO  process: thread exit tid=150 pid=81 c-ff-stress-thread-4 status=0 live=1
+[    2.463082] INFO  process: exit pid=81 c-ff-stress status=0 preemptions=0 threads=1
+[    2.464308] INFO  process: spawn pid=84 parent=31 c-ff-stress entry=0x400000 cr3=0x97a000 tp=0x7e000efa0840 traced=false
+[    2.464963] INFO  process: spawn pid=85 parent=31 c-ff-stress entry=0x400000 cr3=0xaca000 tp=0x7e00116b0840 traced=false
+[    2.466873] INFO  process: spawn pid=86 parent=31 c-ff-stress entry=0x400000 cr3=0xb76000 tp=0x7e000de80840 traced=false
+[    2.467447] INFO  process: ring3: entered pid=85 tid=152 c-ff-stress cs=0x23 fsbase=0x7e00116b0840
+[    2.469974] INFO  process: thread pid=85 tid=154 entry=0x4075b8 stack=0x7feffbcd0000 tp=0x7e00116c0840
+[    2.470305] INFO  process: thread pid=85 tid=155 entry=0x4075b8 stack=0x7feffbcb0000 tp=0x7e00116d0840
+[    2.470545] INFO  process: thread pid=85 tid=156 entry=0x4075b8 stack=0x7feffbc90000 tp=0x7e00116e0840
+[    2.470783] INFO  process: thread pid=85 tid=157 entry=0x4075b8 stack=0x7feffbc70000 tp=0x7e00116f0840
+[    2.471119] INFO  process: ring3: entered pid=86 tid=153 c-ff-stress cs=0x23 fsbase=0x7e000de80840
+[    2.472118] INFO  process: thread pid=86 tid=158 entry=0x4075b8 stack=0x7feffb6d0000 tp=0x7e000de90840
+[    2.472403] INFO  process: thread pid=86 tid=159 entry=0x4075b8 stack=0x7feffb6b0000 tp=0x7e000dea0840
+[    2.472641] INFO  process: thread pid=86 tid=160 entry=0x4075b8 stack=0x7feffb690000 tp=0x7e000deb0840
+[    2.472877] INFO  process: thread pid=86 tid=161 entry=0x4075b8 stack=0x7feffb670000 tp=0x7e000dec0840
+[    2.473199] INFO  process: ring3: entered pid=85 tid=154 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e00116c0840
+[    2.474233] INFO  process: thread exit tid=154 pid=85 c-ff-stress-thread-1 status=0 live=4
+[    2.474437] INFO  process: ring3: entered pid=85 tid=155 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e00116d0840
+[    2.475100] INFO  process: thread exit tid=155 pid=85 c-ff-stress-thread-2 status=0 live=3
+[    2.475289] INFO  process: ring3: entered pid=85 tid=156 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e00116e0840
+[    2.475948] INFO  process: thread exit tid=156 pid=85 c-ff-stress-thread-3 status=0 live=2
+[    2.476135] INFO  process: ring3: entered pid=85 tid=157 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e00116f0840
+[    2.476789] INFO  process: thread exit tid=157 pid=85 c-ff-stress-thread-4 status=0 live=1
+[    2.477000] INFO  process: ring3: entered pid=86 tid=158 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e000de90840
+[    2.477927] INFO  process: thread exit tid=158 pid=86 c-ff-stress-thread-1 status=0 live=4
+[    2.478124] INFO  process: ring3: entered pid=86 tid=159 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e000dea0840
+[    2.478663] INFO  process: ring3: entered pid=86 tid=160 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e000deb0840
+[    2.479575] INFO  process: thread exit tid=160 pid=86 c-ff-stress-thread-3 status=0 live=3
+[    2.479807] INFO  process: ring3: entered pid=86 tid=161 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e000dec0840
+[    2.480492] INFO  process: thread exit tid=161 pid=86 c-ff-stress-thread-4 status=0 live=2
+[    2.480798] INFO  process: reaped pid=81 c-ff-stress freed_frames=108 free_before=247042 free_after=247150
+[    2.525689] INFO  process: ring3: entered pid=84 tid=151 c-ff-stress cs=0x23 fsbase=0x7e000efa0840
+[    2.528709] INFO  process: thread pid=84 tid=162 entry=0x4075b8 stack=0x7feffd8d0000 tp=0x7e000efb0840
+[    2.529128] INFO  process: thread pid=84 tid=163 entry=0x4075b8 stack=0x7feffd8b0000 tp=0x7e000efc0840
+[    2.529404] INFO  process: thread pid=84 tid=164 entry=0x4075b8 stack=0x7feffd890000 tp=0x7e000efd0840
+[    2.529690] INFO  process: thread pid=84 tid=165 entry=0x4075b8 stack=0x7feffd870000 tp=0x7e000efe0840
+[    2.530775] INFO  process: exit pid=85 c-ff-stress status=0 preemptions=0 threads=1
+[    2.531796] INFO  process: thread exit tid=159 pid=86 c-ff-stress-thread-2 status=0 live=1
+[    2.532020] INFO  process: ring3: entered pid=84 tid=162 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e000efb0840
+[    2.532958] INFO  process: thread exit tid=162 pid=84 c-ff-stress-thread-1 status=0 live=4
+[    2.533151] INFO  process: ring3: entered pid=84 tid=163 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e000efc0840
+[    2.533952] INFO  process: thread exit tid=163 pid=84 c-ff-stress-thread-2 status=0 live=3
+[    2.534190] INFO  process: ring3: entered pid=84 tid=164 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e000efd0840
+[    2.534884] INFO  process: thread exit tid=164 pid=84 c-ff-stress-thread-3 status=0 live=2
+[    2.535075] INFO  process: ring3: entered pid=84 tid=165 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e000efe0840
+[    2.535749] INFO  process: thread exit tid=165 pid=84 c-ff-stress-thread-4 status=0 live=1
+[    2.536055] INFO  process: reaped pid=85 c-ff-stress freed_frames=108 free_before=247163 free_after=247271
+[    2.542344] INFO  process: exit pid=84 c-ff-stress status=0 preemptions=0 threads=1
+[    2.543170] INFO  process: exit pid=86 c-ff-stress status=0 preemptions=0 threads=1
+[    2.544010] INFO  process: spawn pid=87 parent=31 c-ff-stress entry=0x400000 cr3=0xa6c000 tp=0x7e000e2f0840 traced=false
+[    2.546279] INFO  process: spawn pid=88 parent=31 c-ff-stress entry=0x400000 cr3=0xad1000 tp=0x7e0004370840 traced=false
+[    2.546896] INFO  process: spawn pid=89 parent=31 c-ff-stress entry=0x400000 cr3=0xbdb000 tp=0x7e003f6e0840 traced=false
+[    2.547470] INFO  process: ring3: entered pid=88 tid=167 c-ff-stress cs=0x23 fsbase=0x7e0004370840
+[    2.548592] INFO  process: thread pid=88 tid=169 entry=0x4075b8 stack=0x7feffdfd0000 tp=0x7e0004380840
+[    2.548878] INFO  process: thread pid=88 tid=170 entry=0x4075b8 stack=0x7feffdfb0000 tp=0x7e0004390840
+[    2.549116] INFO  process: thread pid=88 tid=171 entry=0x4075b8 stack=0x7feffdf90000 tp=0x7e00043a0840
+[    2.549373] INFO  process: thread pid=88 tid=172 entry=0x4075b8 stack=0x7feffdf70000 tp=0x7e00043b0840
+[    2.549750] INFO  process: ring3: entered pid=89 tid=168 c-ff-stress cs=0x23 fsbase=0x7e003f6e0840
+[    2.551011] INFO  process: thread pid=89 tid=173 entry=0x4075b8 stack=0x7feffd5d0000 tp=0x7e003f6f0840
+[    2.551301] INFO  process: thread pid=89 tid=174 entry=0x4075b8 stack=0x7feffd5b0000 tp=0x7e003f700840
+[    2.551550] INFO  process: thread pid=89 tid=175 entry=0x4075b8 stack=0x7feffd590000 tp=0x7e003f710840
+[    2.551786] INFO  process: thread pid=89 tid=176 entry=0x4075b8 stack=0x7feffd570000 tp=0x7e003f720840
+[    2.552071] INFO  process: ring3: entered pid=88 tid=169 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e0004380840
+[    2.553053] INFO  process: thread exit tid=169 pid=88 c-ff-stress-thread-1 status=0 live=4
+[    2.553253] INFO  process: ring3: entered pid=88 tid=170 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e0004390840
+[    2.553936] INFO  process: thread exit tid=170 pid=88 c-ff-stress-thread-2 status=0 live=3
+[    2.554127] INFO  process: ring3: entered pid=88 tid=171 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e00043a0840
+[    2.554794] INFO  process: thread exit tid=171 pid=88 c-ff-stress-thread-3 status=0 live=2
+[    2.554982] INFO  process: ring3: entered pid=88 tid=172 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e00043b0840
+[    2.555737] INFO  process: thread exit tid=172 pid=88 c-ff-stress-thread-4 status=0 live=1
+[    2.556062] INFO  process: ring3: entered pid=89 tid=173 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e003f6f0840
+[    2.557139] INFO  process: thread exit tid=173 pid=89 c-ff-stress-thread-1 status=0 live=4
+[    2.557445] INFO  process: ring3: entered pid=89 tid=174 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e003f700840
+[    2.557707] INFO  process: ring3: entered pid=89 tid=175 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e003f710840
+[    2.558391] INFO  process: thread exit tid=175 pid=89 c-ff-stress-thread-3 status=0 live=3
+[    2.558582] INFO  process: ring3: entered pid=89 tid=176 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e003f720840
+[    2.559248] INFO  process: thread exit tid=176 pid=89 c-ff-stress-thread-4 status=0 live=2
+[    2.559555] INFO  process: reaped pid=84 c-ff-stress freed_frames=108 free_before=246934 free_after=247042
+[    2.559833] INFO  process: reaped pid=86 c-ff-stress freed_frames=108 free_before=247042 free_after=247150
+[    2.589237] INFO  process: ring3: entered pid=87 tid=166 c-ff-stress cs=0x23 fsbase=0x7e000e2f0840
+[    2.593523] INFO  process: thread pid=87 tid=177 entry=0x4075b8 stack=0x7feffafd0000 tp=0x7e000e300840
+[    2.593968] INFO  process: thread pid=87 tid=178 entry=0x4075b8 stack=0x7feffafb0000 tp=0x7e000e310840
+[    2.594321] INFO  process: thread pid=87 tid=179 entry=0x4075b8 stack=0x7feffaf90000 tp=0x7e000e320840
+[    2.594670] INFO  process: thread pid=87 tid=180 entry=0x4075b8 stack=0x7feffaf70000 tp=0x7e000e330840
+[    2.596138] INFO  process: exit pid=88 c-ff-stress status=0 preemptions=0 threads=1
+[    2.599688] INFO  process: thread exit tid=174 pid=89 c-ff-stress-thread-2 status=0 live=1
+[    2.600018] INFO  process: ring3: entered pid=87 tid=177 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e000e300840
+[    2.601404] INFO  process: thread exit tid=177 pid=87 c-ff-stress-thread-1 status=0 live=4
+[    2.601701] INFO  process: ring3: entered pid=87 tid=178 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e000e310840
+[    2.602703] INFO  process: thread exit tid=178 pid=87 c-ff-stress-thread-2 status=0 live=3
+[    2.602987] INFO  process: ring3: entered pid=87 tid=179 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e000e320840
+[    2.603989] INFO  process: thread exit tid=179 pid=87 c-ff-stress-thread-3 status=0 live=2
+[    2.604267] INFO  process: ring3: entered pid=87 tid=180 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e000e330840
+[    2.604891] INFO  process: reaped pid=88 c-ff-stress freed_frames=108 free_before=247163 free_after=247271
+[    2.654235] INFO  process: exit pid=89 c-ff-stress status=0 preemptions=0 threads=1
+[    2.655096] INFO  process: thread exit tid=180 pid=87 c-ff-stress-thread-4 status=0 live=1
+[    2.655381] INFO  process: reaped pid=89 c-ff-stress freed_frames=108 free_before=247391 free_after=247499
+[    2.669240] INFO  process: exit pid=87 c-ff-stress status=0 preemptions=0 threads=1
+[    2.670522] INFO  process: spawn pid=90 parent=31 c-ff-stress entry=0x400000 cr3=0x97a000 tp=0x7e0000bc0840 traced=false
+[    2.673564] INFO  process: spawn pid=91 parent=31 c-ff-stress entry=0x400000 cr3=0xad1000 tp=0x7e00111f0840 traced=false
+[    2.674443] INFO  process: spawn pid=92 parent=31 c-ff-stress entry=0x400000 cr3=0xb76000 tp=0x7e0031b00840 traced=false
+[    2.675289] INFO  process: ring3: entered pid=91 tid=182 c-ff-stress cs=0x23 fsbase=0x7e00111f0840
+[    2.678940] INFO  process: thread pid=91 tid=184 entry=0x4075b8 stack=0x7feff82d0000 tp=0x7e0011200840
+[    2.679370] INFO  process: thread pid=91 tid=185 entry=0x4075b8 stack=0x7feff82b0000 tp=0x7e0011210840
+[    2.679730] INFO  process: thread pid=91 tid=186 entry=0x4075b8 stack=0x7feff8290000 tp=0x7e0011220840
+[    2.680085] INFO  process: thread pid=91 tid=187 entry=0x4075b8 stack=0x7feff8270000 tp=0x7e0011230840
+[    2.680583] INFO  process: ring3: entered pid=92 tid=183 c-ff-stress cs=0x23 fsbase=0x7e0031b00840
+[    2.681987] INFO  process: thread pid=92 tid=188 entry=0x4075b8 stack=0x7fefff0d0000 tp=0x7e0031b10840
+[    2.682409] INFO  process: thread pid=92 tid=189 entry=0x4075b8 stack=0x7fefff0b0000 tp=0x7e0031b20840
+[    2.682762] INFO  process: thread pid=92 tid=190 entry=0x4075b8 stack=0x7fefff090000 tp=0x7e0031b30840
+[    2.683113] INFO  process: thread pid=92 tid=191 entry=0x4075b8 stack=0x7fefff070000 tp=0x7e0031b40840
+[    2.684635] INFO  process: ring3: entered pid=91 tid=184 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e0011200840
+[    2.685850] INFO  process: thread exit tid=184 pid=91 c-ff-stress-thread-1 status=0 live=4
+[    2.686099] INFO  process: ring3: entered pid=91 tid=185 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e0011210840
+[    2.686835] INFO  process: thread exit tid=185 pid=91 c-ff-stress-thread-2 status=0 live=3
+[    2.687026] INFO  process: ring3: entered pid=91 tid=186 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e0011220840
+[    2.687685] INFO  process: thread exit tid=186 pid=91 c-ff-stress-thread-3 status=0 live=2
+[    2.687875] INFO  process: ring3: entered pid=91 tid=187 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e0011230840
+[    2.688533] INFO  process: thread exit tid=187 pid=91 c-ff-stress-thread-4 status=0 live=1
+[    2.688750] INFO  process: ring3: entered pid=92 tid=188 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e0031b10840
+[    2.689673] INFO  process: thread exit tid=188 pid=92 c-ff-stress-thread-1 status=0 live=4
+[    2.689865] INFO  process: ring3: entered pid=92 tid=189 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e0031b20840
+[    2.690542] INFO  process: thread exit tid=189 pid=92 c-ff-stress-thread-2 status=0 live=3
+[    2.690732] INFO  process: ring3: entered pid=92 tid=190 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e0031b30840
+[    2.691390] INFO  process: thread exit tid=190 pid=92 c-ff-stress-thread-3 status=0 live=2
+[    2.691579] INFO  process: ring3: entered pid=92 tid=191 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e0031b40840
+[    2.692235] INFO  process: thread exit tid=191 pid=92 c-ff-stress-thread-4 status=0 live=1
+[    2.692522] INFO  process: reaped pid=87 c-ff-stress freed_frames=108 free_before=247041 free_after=247149
+[    2.716158] INFO  process: ring3: entered pid=90 tid=181 c-ff-stress cs=0x23 fsbase=0x7e0000bc0840
+[    2.719056] INFO  process: thread pid=90 tid=192 entry=0x4075b8 stack=0x7feffa3d0000 tp=0x7e0000bd0840
+[    2.719349] INFO  process: thread pid=90 tid=193 entry=0x4075b8 stack=0x7feffa3b0000 tp=0x7e0000be0840
+[    2.719584] INFO  process: thread pid=90 tid=194 entry=0x4075b8 stack=0x7feffa390000 tp=0x7e0000bf0840
+[    2.719834] INFO  process: thread pid=90 tid=195 entry=0x4075b8 stack=0x7feffa370000 tp=0x7e0000c00840
+[    2.720798] INFO  process: exit pid=91 c-ff-stress status=0 preemptions=0 threads=1
+[    2.721696] INFO  process: exit pid=92 c-ff-stress status=0 preemptions=0 threads=1
+[    2.722523] INFO  process: ring3: entered pid=90 tid=192 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e0000bd0840
+[    2.723476] INFO  process: thread exit tid=192 pid=90 c-ff-stress-thread-1 status=0 live=4
+[    2.723669] INFO  process: ring3: entered pid=90 tid=193 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e0000be0840
+[    2.724329] INFO  process: thread exit tid=193 pid=90 c-ff-stress-thread-2 status=0 live=3
+[    2.724516] INFO  process: ring3: entered pid=90 tid=194 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e0000bf0840
+[    2.725171] INFO  process: thread exit tid=194 pid=90 c-ff-stress-thread-3 status=0 live=2
+[    2.725355] INFO  process: ring3: entered pid=90 tid=195 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e0000c00840
+[    2.726011] INFO  process: thread exit tid=195 pid=90 c-ff-stress-thread-4 status=0 live=1
+[    2.726283] INFO  process: reaped pid=91 c-ff-stress freed_frames=109 free_before=247221 free_after=247330
+[    2.726551] INFO  process: reaped pid=92 c-ff-stress freed_frames=108 free_before=247330 free_after=247438
+[    2.732928] INFO  process: exit pid=90 c-ff-stress status=0 preemptions=0 threads=1
+[    2.733852] INFO  process: spawn pid=93 parent=31 c-ff-stress entry=0x400000 cr3=0xa6c000 tp=0x7e002a6e0840 traced=false
+[    2.735772] INFO  process: spawn pid=94 parent=31 c-ff-stress entry=0x400000 cr3=0xad2000 tp=0x7e002e920840 traced=false
+[    2.737654] INFO  process: spawn pid=95 parent=31 c-ff-stress entry=0x400000 cr3=0xb77000 tp=0x7e0023410840 traced=false
+[    2.738198] INFO  process: ring3: entered pid=94 tid=197 c-ff-stress cs=0x23 fsbase=0x7e002e920840
+[    2.739215] INFO  process: thread pid=94 tid=199 entry=0x4075b8 stack=0x7feffb9d0000 tp=0x7e002e930840
+[    2.739495] INFO  process: thread pid=94 tid=200 entry=0x4075b8 stack=0x7feffb9b0000 tp=0x7e002e940840
+[    2.739729] INFO  process: thread pid=94 tid=201 entry=0x4075b8 stack=0x7feffb990000 tp=0x7e002e950840
+[    2.739971] INFO  process: thread pid=94 tid=202 entry=0x4075b8 stack=0x7feffb970000 tp=0x7e002e960840
+[    2.740289] INFO  process: ring3: entered pid=95 tid=198 c-ff-stress cs=0x23 fsbase=0x7e0023410840
+[    2.741263] INFO  process: thread pid=95 tid=203 entry=0x4075b8 stack=0x7feffc7d0000 tp=0x7e0023420840
+[    2.741538] INFO  process: thread pid=95 tid=204 entry=0x4075b8 stack=0x7feffc7b0000 tp=0x7e0023430840
+[    2.741772] INFO  process: thread pid=95 tid=205 entry=0x4075b8 stack=0x7feffc790000 tp=0x7e0023440840
+[    2.742016] INFO  process: thread pid=95 tid=206 entry=0x4075b8 stack=0x7feffc770000 tp=0x7e0023450840
+[    2.742325] INFO  process: ring3: entered pid=94 tid=199 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e002e930840
+[    2.743255] INFO  process: thread exit tid=199 pid=94 c-ff-stress-thread-1 status=0 live=4
+[    2.743450] INFO  process: ring3: entered pid=94 tid=200 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e002e940840
+[    2.744114] INFO  process: thread exit tid=200 pid=94 c-ff-stress-thread-2 status=0 live=3
+[    2.744302] INFO  process: ring3: entered pid=94 tid=201 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e002e950840
+[    2.744957] INFO  process: thread exit tid=201 pid=94 c-ff-stress-thread-3 status=0 live=2
+[    2.745144] INFO  process: ring3: entered pid=94 tid=202 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e002e960840
+[    2.745801] INFO  process: thread exit tid=202 pid=94 c-ff-stress-thread-4 status=0 live=1
+[    2.746020] INFO  process: ring3: entered pid=95 tid=203 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e0023420840
+[    2.746942] INFO  process: thread exit tid=203 pid=95 c-ff-stress-thread-1 status=0 live=4
+[    2.747137] INFO  process: ring3: entered pid=95 tid=204 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e0023430840
+[    2.747796] INFO  process: thread exit tid=204 pid=95 c-ff-stress-thread-2 status=0 live=3
+[    2.748062] INFO  process: ring3: entered pid=95 tid=205 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e0023440840
+[    2.748393] INFO  process: ring3: entered pid=95 tid=206 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e0023450840
+[    2.749226] INFO  process: thread exit tid=206 pid=95 c-ff-stress-thread-4 status=0 live=2
+[    2.749563] INFO  process: reaped pid=90 c-ff-stress freed_frames=109 free_before=247041 free_after=247150
+[    2.780215] INFO  process: ring3: entered pid=93 tid=196 c-ff-stress cs=0x23 fsbase=0x7e002a6e0840
+[    2.782965] INFO  process: thread pid=93 tid=207 entry=0x4075b8 stack=0x7feffbed0000 tp=0x7e002a6f0840
+[    2.783259] INFO  process: thread pid=93 tid=208 entry=0x4075b8 stack=0x7feffbeb0000 tp=0x7e002a700840
+[    2.783500] INFO  process: thread pid=93 tid=209 entry=0x4075b8 stack=0x7feffbe90000 tp=0x7e002a710840
+[    2.783734] INFO  process: thread pid=93 tid=210 entry=0x4075b8 stack=0x7feffbe70000 tp=0x7e002a720840
+[    2.784752] INFO  process: exit pid=94 c-ff-stress status=0 preemptions=0 threads=1
+[    2.785793] INFO  process: thread exit tid=205 pid=95 c-ff-stress-thread-3 status=0 live=1
+[    2.786014] INFO  process: ring3: entered pid=93 tid=207 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e002a6f0840
+[    2.786931] INFO  process: thread exit tid=207 pid=93 c-ff-stress-thread-1 status=0 live=4
+[    2.787123] INFO  process: ring3: entered pid=93 tid=208 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e002a700840
+[    2.787782] INFO  process: thread exit tid=208 pid=93 c-ff-stress-thread-2 status=0 live=3
+[    2.787967] INFO  process: ring3: entered pid=93 tid=209 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e002a710840
+[    2.788653] INFO  process: thread exit tid=209 pid=93 c-ff-stress-thread-3 status=0 live=2
+[    2.788859] INFO  process: ring3: entered pid=93 tid=210 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e002a720840
+[    2.789558] INFO  process: thread exit tid=210 pid=93 c-ff-stress-thread-4 status=0 live=1
+[    2.789847] INFO  process: reaped pid=94 c-ff-stress freed_frames=108 free_before=247183 free_after=247291
+[    2.797099] INFO  process: exit pid=93 c-ff-stress status=0 preemptions=0 threads=1
+[    2.798038] INFO  process: exit pid=95 c-ff-stress status=0 preemptions=0 threads=1
+[    2.799089] INFO  process: spawn pid=96 parent=31 c-ff-stress entry=0x400000 cr3=0x97a000 tp=0x7e003c000840 traced=false
+[    2.801121] INFO  process: spawn pid=97 parent=31 c-ff-stress entry=0x400000 cr3=0xab8000 tp=0x7e0036930840 traced=false
+[    2.801703] INFO  process: spawn pid=98 parent=31 c-ff-stress entry=0x400000 cr3=0xb76000 tp=0x7e0037930840 traced=false
+[    2.802251] INFO  process: ring3: entered pid=97 tid=212 c-ff-stress cs=0x23 fsbase=0x7e0036930840
+[    2.803285] INFO  process: thread pid=97 tid=214 entry=0x4075b8 stack=0x7feffdad0000 tp=0x7e0036940840
+[    2.803565] INFO  process: thread pid=97 tid=215 entry=0x4075b8 stack=0x7feffdab0000 tp=0x7e0036950840
+[    2.803808] INFO  process: thread pid=97 tid=216 entry=0x4075b8 stack=0x7feffda90000 tp=0x7e0036960840
+[    2.804053] INFO  process: thread pid=97 tid=217 entry=0x4075b8 stack=0x7feffda70000 tp=0x7e0036970840
+[    2.804410] INFO  process: ring3: entered pid=98 tid=213 c-ff-stress cs=0x23 fsbase=0x7e0037930840
+[    2.805416] INFO  process: thread pid=98 tid=218 entry=0x4075b8 stack=0x7feffdad0000 tp=0x7e0037940840
+[    2.805696] INFO  process: thread pid=98 tid=219 entry=0x4075b8 stack=0x7feffdab0000 tp=0x7e0037950840
+[    2.805936] INFO  process: thread pid=98 tid=220 entry=0x4075b8 stack=0x7feffda90000 tp=0x7e0037960840
+[    2.806171] INFO  process: thread pid=98 tid=221 entry=0x4075b8 stack=0x7feffda70000 tp=0x7e0037970840
+[    2.806485] INFO  process: ring3: entered pid=97 tid=214 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e0036940840
+[    2.807486] INFO  process: thread exit tid=214 pid=97 c-ff-stress-thread-1 status=0 live=4
+[    2.807753] INFO  process: ring3: entered pid=97 tid=215 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e0036950840
+[    2.808740] INFO  process: thread exit tid=215 pid=97 c-ff-stress-thread-2 status=0 live=3
+[    2.809016] INFO  process: ring3: entered pid=97 tid=216 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e0036960840
+[    2.810020] INFO  process: thread exit tid=216 pid=97 c-ff-stress-thread-3 status=0 live=2
+[    2.810307] INFO  process: ring3: entered pid=97 tid=217 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e0036970840
+[    2.811294] INFO  process: thread exit tid=217 pid=97 c-ff-stress-thread-4 status=0 live=1
+[    2.811634] INFO  process: ring3: entered pid=98 tid=218 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e0037940840
+[    2.812085] INFO  process: ring3: entered pid=98 tid=219 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e0037950840
+[    2.813438] INFO  process: thread exit tid=219 pid=98 c-ff-stress-thread-2 status=0 live=4
+[    2.813682] INFO  process: ring3: entered pid=98 tid=220 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e0037960840
+[    2.814695] INFO  process: thread exit tid=220 pid=98 c-ff-stress-thread-3 status=0 live=3
+[    2.814908] INFO  process: ring3: entered pid=98 tid=221 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e0037970840
+[    2.815581] INFO  process: thread exit tid=221 pid=98 c-ff-stress-thread-4 status=0 live=2
+[    2.815964] INFO  process: reaped pid=93 c-ff-stress freed_frames=108 free_before=246934 free_after=247042
+[    2.816392] INFO  process: reaped pid=95 c-ff-stress freed_frames=108 free_before=247042 free_after=247150
+[    2.844262] INFO  process: ring3: entered pid=96 tid=211 c-ff-stress cs=0x23 fsbase=0x7e003c000840
+[    2.847067] INFO  process: thread pid=96 tid=222 entry=0x4075b8 stack=0x7feff90d0000 tp=0x7e003c010840
+[    2.847361] INFO  process: thread pid=96 tid=223 entry=0x4075b8 stack=0x7feff90b0000 tp=0x7e003c020840
+[    2.847600] INFO  process: thread pid=96 tid=224 entry=0x4075b8 stack=0x7feff9090000 tp=0x7e003c030840
+[    2.847841] INFO  process: thread pid=96 tid=225 entry=0x4075b8 stack=0x7feff9070000 tp=0x7e003c040840
+[    2.848816] INFO  process: exit pid=97 c-ff-stress status=0 preemptions=0 threads=1
+[    2.850981] INFO  process: thread exit tid=218 pid=98 c-ff-stress-thread-1 status=0 live=1
+[    2.851859] INFO  process: exit pid=98 c-ff-stress status=0 preemptions=0 threads=1
+[    2.852138] INFO  process: ring3: entered pid=96 tid=222 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e003c010840
+[    2.853071] INFO  process: thread exit tid=222 pid=96 c-ff-stress-thread-1 status=0 live=4
+[    2.853264] INFO  process: ring3: entered pid=96 tid=223 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e003c020840
+[    2.853929] INFO  process: thread exit tid=223 pid=96 c-ff-stress-thread-2 status=0 live=3
+[    2.854122] INFO  process: ring3: entered pid=96 tid=224 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e003c030840
+[    2.854778] INFO  process: thread exit tid=224 pid=96 c-ff-stress-thread-3 status=0 live=2
+[    2.854963] INFO  process: ring3: entered pid=96 tid=225 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e003c040840
+[    2.855698] INFO  process: thread exit tid=225 pid=96 c-ff-stress-thread-4 status=0 live=1
+[    2.855982] INFO  process: reaped pid=97 c-ff-stress freed_frames=108 free_before=247223 free_after=247331
+[    2.856263] INFO  process: reaped pid=98 c-ff-stress freed_frames=108 free_before=247331 free_after=247439
+[    2.861005] INFO  process: exit pid=96 c-ff-stress status=0 preemptions=0 threads=1
+[    2.862079] INFO  process: spawn pid=99 parent=31 c-ff-stress entry=0x400000 cr3=0xa6c000 tp=0x7e0020a90840 traced=false
+[    2.865035] INFO  process: spawn pid=100 parent=31 c-ff-stress entry=0x400000 cr3=0xad1000 tp=0x7e00056f0840 traced=false
+[    2.865874] INFO  process: spawn pid=101 parent=31 c-ff-stress entry=0x400000 cr3=0xb76000 tp=0x7e0002df0840 traced=false
+[    2.866693] INFO  process: ring3: entered pid=100 tid=227 c-ff-stress cs=0x23 fsbase=0x7e00056f0840
+[    2.870290] INFO  process: thread pid=100 tid=229 entry=0x4075b8 stack=0x7feff98d0000 tp=0x7e0005700840
+[    2.870718] INFO  process: thread pid=100 tid=230 entry=0x4075b8 stack=0x7feff98b0000 tp=0x7e0005710840
+[    2.871085] INFO  process: thread pid=100 tid=231 entry=0x4075b8 stack=0x7feff9890000 tp=0x7e0005720840
+[    2.871452] INFO  process: thread pid=100 tid=232 entry=0x4075b8 stack=0x7feff9870000 tp=0x7e0005730840
+[    2.871923] INFO  process: ring3: entered pid=101 tid=228 c-ff-stress cs=0x23 fsbase=0x7e0002df0840
+[    2.873355] INFO  process: thread pid=101 tid=233 entry=0x4075b8 stack=0x7feff83d0000 tp=0x7e0002e00840
+[    2.873776] INFO  process: thread pid=101 tid=234 entry=0x4075b8 stack=0x7feff83b0000 tp=0x7e0002e10840
+[    2.874135] INFO  process: thread pid=101 tid=235 entry=0x4075b8 stack=0x7feff8390000 tp=0x7e0002e20840
+[    2.874491] INFO  process: thread pid=101 tid=236 entry=0x4075b8 stack=0x7feff8370000 tp=0x7e0002e30840
+[    2.874954] INFO  process: ring3: entered pid=100 tid=229 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e0005700840
+[    2.876139] INFO  process: ring3: entered pid=100 tid=230 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e0005710840
+[    2.877560] INFO  process: thread exit tid=230 pid=100 c-ff-stress-thread-2 status=0 live=4
+[    2.877811] INFO  process: ring3: entered pid=100 tid=231 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e0005720840
+[    2.878856] INFO  process: thread exit tid=231 pid=100 c-ff-stress-thread-3 status=0 live=3
+[    2.879150] INFO  process: ring3: entered pid=100 tid=232 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e0005730840
+[    2.880175] INFO  process: thread exit tid=232 pid=100 c-ff-stress-thread-4 status=0 live=2
+[    2.880502] INFO  process: ring3: entered pid=101 tid=233 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e0002e00840
+[    2.881905] INFO  process: thread exit tid=233 pid=101 c-ff-stress-thread-1 status=0 live=4
+[    2.882202] INFO  process: ring3: entered pid=101 tid=234 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e0002e10840
+[    2.883234] INFO  process: thread exit tid=234 pid=101 c-ff-stress-thread-2 status=0 live=3
+[    2.883522] INFO  process: ring3: entered pid=101 tid=235 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e0002e20840
+[    2.884555] INFO  process: thread exit tid=235 pid=101 c-ff-stress-thread-3 status=0 live=2
+[    2.884843] INFO  process: ring3: entered pid=101 tid=236 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e0002e30840
+[    2.885885] INFO  process: thread exit tid=236 pid=101 c-ff-stress-thread-4 status=0 live=1
+[    2.886304] INFO  process: reaped pid=96 c-ff-stress freed_frames=108 free_before=246977 free_after=247085
+[    2.908213] INFO  process: ring3: entered pid=99 tid=226 c-ff-stress cs=0x23 fsbase=0x7e0020a90840
+[    2.910943] INFO  process: thread pid=99 tid=237 entry=0x4075b8 stack=0x7feff8ed0000 tp=0x7e0020aa0840
+[    2.911250] INFO  process: thread pid=99 tid=238 entry=0x4075b8 stack=0x7feff8eb0000 tp=0x7e0020ab0840
+[    2.911492] INFO  process: thread pid=99 tid=239 entry=0x4075b8 stack=0x7feff8e90000 tp=0x7e0020ac0840
+[    2.911728] INFO  process: thread pid=99 tid=240 entry=0x4075b8 stack=0x7feff8e70000 tp=0x7e0020ad0840
+[    2.912719] INFO  process: exit pid=101 c-ff-stress status=0 preemptions=0 threads=1
+[    2.913029] INFO  process: thread exit tid=229 pid=100 c-ff-stress-thread-1 status=0 live=1
+[    2.913861] INFO  process: exit pid=100 c-ff-stress status=0 preemptions=0 threads=1
+[    2.914148] INFO  process: ring3: entered pid=99 tid=237 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e0020aa0840
+[    2.915102] INFO  process: thread exit tid=237 pid=99 c-ff-stress-thread-1 status=0 live=4
+[    2.915297] INFO  process: ring3: entered pid=99 tid=238 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e0020ab0840
+[    2.915960] INFO  process: thread exit tid=238 pid=99 c-ff-stress-thread-2 status=0 live=3
+[    2.916155] INFO  process: ring3: entered pid=99 tid=239 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e0020ac0840
+[    2.916813] INFO  process: thread exit tid=239 pid=99 c-ff-stress-thread-3 status=0 live=2
+[    2.917010] INFO  process: ring3: entered pid=99 tid=240 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e0020ad0840
+[    2.917668] INFO  process: thread exit tid=240 pid=99 c-ff-stress-thread-4 status=0 live=1
+[    2.917931] INFO  process: reaped pid=100 c-ff-stress freed_frames=108 free_before=247222 free_after=247330
+[    2.918207] INFO  process: reaped pid=101 c-ff-stress freed_frames=109 free_before=247330 free_after=247439
+[    2.925705] INFO  process: exit pid=99 c-ff-stress status=0 preemptions=0 threads=1
+[    2.926677] INFO  process: spawn pid=102 parent=31 c-ff-stress entry=0x400000 cr3=0x97a000 tp=0x7e002d0a0840 traced=false
+[    2.929659] INFO  process: spawn pid=103 parent=31 c-ff-stress entry=0x400000 cr3=0xad1000 tp=0x7e0005ee0840 traced=false
+[    2.932656] INFO  process: spawn pid=104 parent=31 c-ff-stress entry=0x400000 cr3=0xb76000 tp=0x7e0000560840 traced=false
+[    2.933479] INFO  process: ring3: entered pid=103 tid=242 c-ff-stress cs=0x23 fsbase=0x7e0005ee0840
+[    2.934977] INFO  process: thread pid=103 tid=244 entry=0x4075b8 stack=0x7fefffdd0000 tp=0x7e0005ef0840
+[    2.935398] INFO  process: thread pid=103 tid=245 entry=0x4075b8 stack=0x7fefffdb0000 tp=0x7e0005f00840
+[    2.935758] INFO  process: thread pid=103 tid=246 entry=0x4075b8 stack=0x7fefffd90000 tp=0x7e0005f10840
+[    2.936134] INFO  process: thread pid=103 tid=247 entry=0x4075b8 stack=0x7fefffd70000 tp=0x7e0005f20840
+[    2.936607] INFO  process: ring3: entered pid=104 tid=243 c-ff-stress cs=0x23 fsbase=0x7e0000560840
+[    2.938025] INFO  process: thread pid=104 tid=248 entry=0x4075b8 stack=0x7feffbbd0000 tp=0x7e0000570840
+[    2.938445] INFO  process: thread pid=104 tid=249 entry=0x4075b8 stack=0x7feffbbb0000 tp=0x7e0000580840
+[    2.938804] INFO  process: thread pid=104 tid=250 entry=0x4075b8 stack=0x7feffbb90000 tp=0x7e0000590840
+[    2.939162] INFO  process: thread pid=104 tid=251 entry=0x4075b8 stack=0x7feffbb70000 tp=0x7e00005a0840
+[    2.939634] INFO  process: ring3: entered pid=103 tid=244 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e0005ef0840
+[    2.940126] INFO  process: ring3: entered pid=103 tid=245 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e0005f00840
+[    2.941462] INFO  process: thread exit tid=245 pid=103 c-ff-stress-thread-2 status=0 live=4
+[    2.941755] INFO  process: ring3: entered pid=103 tid=246 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e0005f10840
+[    2.942792] INFO  process: thread exit tid=246 pid=103 c-ff-stress-thread-3 status=0 live=3
+[    2.943081] INFO  process: ring3: entered pid=103 tid=247 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e0005f20840
+[    2.944116] INFO  process: thread exit tid=247 pid=103 c-ff-stress-thread-4 status=0 live=2
+[    2.944449] INFO  process: ring3: entered pid=104 tid=248 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e0000570840
+[    2.945874] INFO  process: thread exit tid=248 pid=104 c-ff-stress-thread-1 status=0 live=4
+[    2.946175] INFO  process: ring3: entered pid=104 tid=249 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e0000580840
+[    2.947203] INFO  process: thread exit tid=249 pid=104 c-ff-stress-thread-2 status=0 live=3
+[    2.947492] INFO  process: ring3: entered pid=104 tid=250 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e0000590840
+[    2.948530] INFO  process: thread exit tid=250 pid=104 c-ff-stress-thread-3 status=0 live=2
+[    2.948822] INFO  process: ring3: entered pid=104 tid=251 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e00005a0840
+[    2.949850] INFO  process: thread exit tid=251 pid=104 c-ff-stress-thread-4 status=0 live=1
+[    2.950261] INFO  process: reaped pid=99 c-ff-stress freed_frames=108 free_before=247042 free_after=247150
+[    2.972358] INFO  process: ring3: entered pid=102 tid=241 c-ff-stress cs=0x23 fsbase=0x7e002d0a0840
+[    2.975113] INFO  process: thread pid=102 tid=252 entry=0x4075b8 stack=0x7feffacd0000 tp=0x7e002d0b0840
+[    2.975412] INFO  process: thread pid=102 tid=253 entry=0x4075b8 stack=0x7feffacb0000 tp=0x7e002d0c0840
+[    2.975654] INFO  process: thread pid=102 tid=254 entry=0x4075b8 stack=0x7feffac90000 tp=0x7e002d0d0840
+[    2.975901] INFO  process: thread pid=102 tid=255 entry=0x4075b8 stack=0x7feffac70000 tp=0x7e002d0e0840
+[    2.976934] INFO  process: exit pid=104 c-ff-stress status=0 preemptions=0 threads=1
+[    2.977692] INFO  process: thread exit tid=244 pid=103 c-ff-stress-thread-1 status=0 live=1
+[    2.978552] INFO  process: exit pid=103 c-ff-stress status=0 preemptions=0 threads=1
+[    2.978824] INFO  process: ring3: entered pid=102 tid=252 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e002d0b0840
+[    2.979759] INFO  process: thread exit tid=252 pid=102 c-ff-stress-thread-1 status=0 live=4
+[    2.979959] INFO  process: ring3: entered pid=102 tid=253 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e002d0c0840
+[    2.980627] INFO  process: thread exit tid=253 pid=102 c-ff-stress-thread-2 status=0 live=3
+[    2.980815] INFO  process: ring3: entered pid=102 tid=254 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e002d0d0840
+[    2.981479] INFO  process: thread exit tid=254 pid=102 c-ff-stress-thread-3 status=0 live=2
+[    2.981666] INFO  process: ring3: entered pid=102 tid=255 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e002d0e0840
+[    2.982327] INFO  process: thread exit tid=255 pid=102 c-ff-stress-thread-4 status=0 live=1
+[    2.982618] INFO  process: reaped pid=103 c-ff-stress freed_frames=108 free_before=247223 free_after=247331
+[    2.982896] INFO  process: reaped pid=104 c-ff-stress freed_frames=108 free_before=247331 free_after=247439
+[    2.988609] INFO  process: exit pid=102 c-ff-stress status=0 preemptions=0 threads=1
+[    2.989737] INFO  process: spawn pid=105 parent=31 c-ff-stress entry=0x400000 cr3=0xa6c000 tp=0x7e0036030840 traced=false
+[    2.992723] INFO  process: spawn pid=106 parent=31 c-ff-stress entry=0x400000 cr3=0xad1000 tp=0x7e0034a00840 traced=false
+[    2.995703] INFO  process: spawn pid=107 parent=31 c-ff-stress entry=0x400000 cr3=0xb76000 tp=0x7e000b3d0840 traced=false
+[    2.996512] INFO  process: ring3: entered pid=106 tid=257 c-ff-stress cs=0x23 fsbase=0x7e0034a00840
+[    2.997953] INFO  process: thread pid=106 tid=259 entry=0x4075b8 stack=0x7fefffcd0000 tp=0x7e0034a10840
+[    2.998371] INFO  process: thread pid=106 tid=260 entry=0x4075b8 stack=0x7fefffcb0000 tp=0x7e0034a20840
+[    2.998728] INFO  process: thread pid=106 tid=261 entry=0x4075b8 stack=0x7fefffc90000 tp=0x7e0034a30840
+[    2.999083] INFO  process: thread pid=106 tid=262 entry=0x4075b8 stack=0x7fefffc70000 tp=0x7e0034a40840
+[    2.999566] INFO  process: ring3: entered pid=107 tid=258 c-ff-stress cs=0x23 fsbase=0x7e000b3d0840
+[    3.000961] INFO  process: thread pid=107 tid=263 entry=0x4075b8 stack=0x7fefff8d0000 tp=0x7e000b3e0840
+[    3.001387] INFO  process: thread pid=107 tid=264 entry=0x4075b8 stack=0x7fefff8b0000 tp=0x7e000b3f0840
+[    3.001746] INFO  process: thread pid=107 tid=265 entry=0x4075b8 stack=0x7fefff890000 tp=0x7e000b400840
+[    3.002098] INFO  process: thread pid=107 tid=266 entry=0x4075b8 stack=0x7fefff870000 tp=0x7e000b410840
+[    3.002550] INFO  process: ring3: entered pid=106 tid=259 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e0034a10840
+[    3.003216] INFO  process: ring3: entered pid=106 tid=260 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e0034a20840
+[    3.004548] INFO  process: thread exit tid=260 pid=106 c-ff-stress-thread-2 status=0 live=4
+[    3.004854] INFO  process: ring3: entered pid=106 tid=261 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e0034a30840
+[    3.005876] INFO  process: thread exit tid=261 pid=106 c-ff-stress-thread-3 status=0 live=3
+[    3.006162] INFO  process: ring3: entered pid=106 tid=262 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e0034a40840
+[    3.007191] INFO  process: thread exit tid=262 pid=106 c-ff-stress-thread-4 status=0 live=2
+[    3.007518] INFO  process: ring3: entered pid=107 tid=263 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e000b3e0840
+[    3.008944] INFO  process: thread exit tid=263 pid=107 c-ff-stress-thread-1 status=0 live=4
+[    3.009240] INFO  process: ring3: entered pid=107 tid=264 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e000b3f0840
+[    3.010273] INFO  process: thread exit tid=264 pid=107 c-ff-stress-thread-2 status=0 live=3
+[    3.010562] INFO  process: ring3: entered pid=107 tid=265 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e000b400840
+[    3.011597] INFO  process: thread exit tid=265 pid=107 c-ff-stress-thread-3 status=0 live=2
+[    3.011888] INFO  process: ring3: entered pid=107 tid=266 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e000b410840
+[    3.012925] INFO  process: thread exit tid=266 pid=107 c-ff-stress-thread-4 status=0 live=1
+[    3.013350] INFO  process: reaped pid=102 c-ff-stress freed_frames=108 free_before=247028 free_after=247136
+[    3.019732] INFO  desktop: compose: 3 frame(s), mean 2376 us, max 5989 us, paint max 5959 us, present max 30 us, 2406 px/frame, glass grid 244 KiB, Full Glass
+[    3.020046] INFO  desktop: glass cache: 5 piece(s) reused, 400430 px since boot, 1 rebuilt
+[    3.020339] INFO  desktop: liquid: 1 surface(s), per surface grid 0 us, lens 0 us, write 0 us, all 0 us
+[    3.020595] INFO  desktop: paint: backdrop 432 us, windows 1685 us (shadow 516, glass 53, content 712, light 290, occlusion 0, extra 0, scan 1, setup 7), chrome 84 us per frame, paths animated 0 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 2406 px in 2406 px
+[    3.021283] INFO  desktop: chrome: panel 65 us, dock 0+0+0+0 us (shadow/glass/items/light), overlays 1 us, drag 3 us, cursor 0 us per frame
+[    3.021531] INFO  desktop: log: 16 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 9211 us max
+[    3.034310] INFO  process: ring3: entered pid=105 tid=256 c-ff-stress cs=0x23 fsbase=0x7e0036030840
+[    3.037781] INFO  process: thread pid=105 tid=267 entry=0x4075b8 stack=0x7feffd2d0000 tp=0x7e0036040840
+[    3.038121] INFO  process: thread pid=105 tid=268 entry=0x4075b8 stack=0x7feffd2b0000 tp=0x7e0036050840
+[    3.038377] INFO  process: thread pid=105 tid=269 entry=0x4075b8 stack=0x7feffd290000 tp=0x7e0036060840
+[    3.038621] INFO  process: thread pid=105 tid=270 entry=0x4075b8 stack=0x7feffd270000 tp=0x7e0036070840
+[    3.039770] INFO  process: exit pid=107 c-ff-stress status=0 preemptions=0 threads=1
+[    3.040449] INFO  process: thread exit tid=259 pid=106 c-ff-stress-thread-1 status=0 live=1
+[    3.041335] INFO  process: exit pid=106 c-ff-stress status=0 preemptions=0 threads=1
+[    3.041608] INFO  process: ring3: entered pid=105 tid=267 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e0036040840
+[    3.042579] INFO  process: thread exit tid=267 pid=105 c-ff-stress-thread-1 status=0 live=4
+[    3.042776] INFO  process: ring3: entered pid=105 tid=268 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e0036050840
+[    3.043452] INFO  process: thread exit tid=268 pid=105 c-ff-stress-thread-2 status=0 live=3
+[    3.043641] INFO  process: ring3: entered pid=105 tid=269 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e0036060840
+[    3.044337] INFO  process: thread exit tid=269 pid=105 c-ff-stress-thread-3 status=0 live=2
+[    3.044545] INFO  process: ring3: entered pid=105 tid=270 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e0036070840
+[    3.045233] INFO  process: thread exit tid=270 pid=105 c-ff-stress-thread-4 status=0 live=1
+[    3.045537] INFO  process: reaped pid=106 c-ff-stress freed_frames=108 free_before=247222 free_after=247330
+[    3.045819] INFO  process: reaped pid=107 c-ff-stress freed_frames=109 free_before=247330 free_after=247439
+[    3.051069] INFO  process: exit pid=105 c-ff-stress status=0 preemptions=0 threads=1
+[    3.052023] INFO  process: spawn pid=108 parent=31 c-ff-stress entry=0x400000 cr3=0x97a000 tp=0x7e00143e0840 traced=false
+[    3.053946] INFO  process: spawn pid=109 parent=31 c-ff-stress entry=0x400000 cr3=0xad1000 tp=0x7e001afb0840 traced=false
+[    3.056163] INFO  process: spawn pid=110 parent=31 c-ff-stress entry=0x400000 cr3=0xb76000 tp=0x7e0022320840 traced=false
+[    3.056997] INFO  process: ring3: entered pid=109 tid=272 c-ff-stress cs=0x23 fsbase=0x7e001afb0840
+[    3.058462] INFO  process: thread pid=109 tid=274 entry=0x4075b8 stack=0x7feffe5d0000 tp=0x7e001afc0840
+[    3.058881] INFO  process: thread pid=109 tid=275 entry=0x4075b8 stack=0x7feffe5b0000 tp=0x7e001afd0840
+[    3.059249] INFO  process: thread pid=109 tid=276 entry=0x4075b8 stack=0x7feffe590000 tp=0x7e001afe0840
+[    3.059605] INFO  process: thread pid=109 tid=277 entry=0x4075b8 stack=0x7feffe570000 tp=0x7e001aff0840
+[    3.060075] INFO  process: ring3: entered pid=110 tid=273 c-ff-stress cs=0x23 fsbase=0x7e0022320840
+[    3.061488] INFO  process: thread pid=110 tid=278 entry=0x4075b8 stack=0x7feff80d0000 tp=0x7e0022330840
+[    3.061903] INFO  process: thread pid=110 tid=279 entry=0x4075b8 stack=0x7feff80b0000 tp=0x7e0022340840
+[    3.062255] INFO  process: thread pid=110 tid=280 entry=0x4075b8 stack=0x7feff8090000 tp=0x7e0022350840
+[    3.062606] INFO  process: thread pid=110 tid=281 entry=0x4075b8 stack=0x7feff8070000 tp=0x7e0022360840
+[    3.063091] INFO  process: ring3: entered pid=109 tid=274 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e001afc0840
+[    3.064530] INFO  process: thread exit tid=274 pid=109 c-ff-stress-thread-1 status=0 live=4
+[    3.064836] INFO  process: ring3: entered pid=109 tid=275 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e001afd0840
+[    3.065563] INFO  process: ring3: entered pid=109 tid=276 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e001afe0840
+[    3.066394] INFO  process: thread exit tid=276 pid=109 c-ff-stress-thread-3 status=0 live=3
+[    3.066693] INFO  process: ring3: entered pid=109 tid=277 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e001aff0840
+[    3.067419] INFO  process: thread exit tid=277 pid=109 c-ff-stress-thread-4 status=0 live=2
+[    3.067654] INFO  process: ring3: entered pid=110 tid=278 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e0022330840
+[    3.068606] INFO  process: thread exit tid=278 pid=110 c-ff-stress-thread-1 status=0 live=4
+[    3.068804] INFO  process: ring3: entered pid=110 tid=279 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e0022340840
+[    3.069499] INFO  process: thread exit tid=279 pid=110 c-ff-stress-thread-2 status=0 live=3
+[    3.069695] INFO  process: ring3: entered pid=110 tid=280 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e0022350840
+[    3.070365] INFO  process: thread exit tid=280 pid=110 c-ff-stress-thread-3 status=0 live=2
+[    3.070557] INFO  process: ring3: entered pid=110 tid=281 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e0022360840
+[    3.071217] INFO  process: thread exit tid=281 pid=110 c-ff-stress-thread-4 status=0 live=1
+[    3.071519] INFO  process: reaped pid=105 c-ff-stress freed_frames=108 free_before=247012 free_after=247120
+[    3.097773] INFO  process: ring3: entered pid=108 tid=271 c-ff-stress cs=0x23 fsbase=0x7e00143e0840
+[    3.100829] INFO  process: thread pid=108 tid=282 entry=0x4075b8 stack=0x7feffc1d0000 tp=0x7e00143f0840
+[    3.101133] INFO  process: thread pid=108 tid=283 entry=0x4075b8 stack=0x7feffc1b0000 tp=0x7e0014400840
+[    3.101372] INFO  process: thread pid=108 tid=284 entry=0x4075b8 stack=0x7feffc190000 tp=0x7e0014410840
+[    3.101608] INFO  process: thread pid=108 tid=285 entry=0x4075b8 stack=0x7feffc170000 tp=0x7e0014420840
+[    3.102784] INFO  process: exit pid=110 c-ff-stress status=0 preemptions=0 threads=1
+[    3.103337] INFO  process: thread exit tid=275 pid=109 c-ff-stress-thread-2 status=0 live=1
+[    3.104058] INFO  process: exit pid=109 c-ff-stress status=0 preemptions=0 threads=1
+[    3.104329] INFO  process: ring3: entered pid=108 tid=282 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e00143f0840
+[    3.105253] INFO  process: thread exit tid=282 pid=108 c-ff-stress-thread-1 status=0 live=4
+[    3.105446] INFO  process: ring3: entered pid=108 tid=283 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e0014400840
+[    3.106117] INFO  process: thread exit tid=283 pid=108 c-ff-stress-thread-2 status=0 live=3
+[    3.106304] INFO  process: ring3: entered pid=108 tid=284 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e0014410840
+[    3.106958] INFO  process: thread exit tid=284 pid=108 c-ff-stress-thread-3 status=0 live=2
+[    3.107144] INFO  process: ring3: entered pid=108 tid=285 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e0014420840
+[    3.107808] INFO  process: thread exit tid=285 pid=108 c-ff-stress-thread-4 status=0 live=1
+[    3.108103] INFO  process: reaped pid=109 c-ff-stress freed_frames=108 free_before=247222 free_after=247330
+[    3.108384] INFO  process: reaped pid=110 c-ff-stress freed_frames=108 free_before=247330 free_after=247438
+[    3.114191] INFO  process: exit pid=108 c-ff-stress status=0 preemptions=0 threads=1
+[    3.115359] INFO  process: spawn pid=111 parent=31 c-ff-stress entry=0x400000 cr3=0xa6c000 tp=0x7e0034d10840 traced=false
+[    3.118331] INFO  process: spawn pid=112 parent=31 c-ff-stress entry=0x400000 cr3=0xad2000 tp=0x7e00070d0840 traced=false
+[    3.121317] INFO  process: spawn pid=113 parent=31 c-ff-stress entry=0x400000 cr3=0xb77000 tp=0x7e00081a0840 traced=false
+[    3.122161] INFO  process: ring3: entered pid=112 tid=287 c-ff-stress cs=0x23 fsbase=0x7e00070d0840
+[    3.123642] INFO  process: thread pid=112 tid=289 entry=0x4075b8 stack=0x7fefffdd0000 tp=0x7e00070e0840
+[    3.124054] INFO  process: thread pid=112 tid=290 entry=0x4075b8 stack=0x7fefffdb0000 tp=0x7e00070f0840
+[    3.124405] INFO  process: thread pid=112 tid=291 entry=0x4075b8 stack=0x7fefffd90000 tp=0x7e0007100840
+[    3.124781] INFO  process: thread pid=112 tid=292 entry=0x4075b8 stack=0x7fefffd70000 tp=0x7e0007110840
+[    3.125251] INFO  process: ring3: entered pid=113 tid=288 c-ff-stress cs=0x23 fsbase=0x7e00081a0840
+[    3.126664] INFO  process: thread pid=113 tid=293 entry=0x4075b8 stack=0x7feff85d0000 tp=0x7e00081b0840
+[    3.127083] INFO  process: thread pid=113 tid=294 entry=0x4075b8 stack=0x7feff85b0000 tp=0x7e00081c0840
+[    3.127439] INFO  process: thread pid=113 tid=295 entry=0x4075b8 stack=0x7feff8590000 tp=0x7e00081d0840
+[    3.127800] INFO  process: thread pid=113 tid=296 entry=0x4075b8 stack=0x7feff8570000 tp=0x7e00081e0840
+[    3.128264] INFO  process: ring3: entered pid=112 tid=289 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e00070e0840
+[    3.128665] INFO  process: ring3: entered pid=112 tid=290 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e00070f0840
+[    3.130057] INFO  process: thread exit tid=290 pid=112 c-ff-stress-thread-2 status=0 live=4
+[    3.130355] INFO  process: ring3: entered pid=112 tid=291 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e0007100840
+[    3.131362] INFO  process: thread exit tid=291 pid=112 c-ff-stress-thread-3 status=0 live=3
+[    3.131649] INFO  process: ring3: entered pid=112 tid=292 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e0007110840
+[    3.132671] INFO  process: thread exit tid=292 pid=112 c-ff-stress-thread-4 status=0 live=2
+[    3.132997] INFO  process: ring3: entered pid=113 tid=293 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e00081b0840
+[    3.134385] INFO  process: thread exit tid=293 pid=113 c-ff-stress-thread-1 status=0 live=4
+[    3.134676] INFO  process: ring3: entered pid=113 tid=294 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e00081c0840
+[    3.135691] INFO  process: thread exit tid=294 pid=113 c-ff-stress-thread-2 status=0 live=3
+[    3.135980] INFO  process: ring3: entered pid=113 tid=295 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e00081d0840
+[    3.137004] INFO  process: thread exit tid=295 pid=113 c-ff-stress-thread-3 status=0 live=2
+[    3.137292] INFO  process: ring3: entered pid=113 tid=296 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e00081e0840
+[    3.138316] INFO  process: thread exit tid=296 pid=113 c-ff-stress-thread-4 status=0 live=1
+[    3.138761] INFO  process: reaped pid=108 c-ff-stress freed_frames=109 free_before=247041 free_after=247150
+[    3.160867] INFO  process: ring3: entered pid=111 tid=286 c-ff-stress cs=0x23 fsbase=0x7e0034d10840
+[    3.164534] INFO  process: thread pid=111 tid=297 entry=0x4075b8 stack=0x7feffe0d0000 tp=0x7e0034d20840
+[    3.164976] INFO  process: thread pid=111 tid=298 entry=0x4075b8 stack=0x7feffe0b0000 tp=0x7e0034d30840
+[    3.165340] INFO  process: thread pid=111 tid=299 entry=0x4075b8 stack=0x7feffe090000 tp=0x7e0034d40840
+[    3.165706] INFO  process: thread pid=111 tid=300 entry=0x4075b8 stack=0x7feffe070000 tp=0x7e0034d50840
+[    3.167260] INFO  process: exit pid=113 c-ff-stress status=0 preemptions=0 threads=1
+[    3.168449] INFO  process: thread exit tid=289 pid=112 c-ff-stress-thread-1 status=0 live=1
+[    3.168778] INFO  process: ring3: entered pid=111 tid=297 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e0034d20840
+[    3.170189] INFO  process: thread exit tid=297 pid=111 c-ff-stress-thread-1 status=0 live=4
+[    3.170493] INFO  process: ring3: entered pid=111 tid=298 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e0034d30840
+[    3.171514] INFO  process: thread exit tid=298 pid=111 c-ff-stress-thread-2 status=0 live=3
+[    3.171808] INFO  process: ring3: entered pid=111 tid=299 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e0034d40840
+[    3.172824] INFO  process: thread exit tid=299 pid=111 c-ff-stress-thread-3 status=0 live=2
+[    3.173110] INFO  process: ring3: entered pid=111 tid=300 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e0034d50840
+[    3.174128] INFO  process: thread exit tid=300 pid=111 c-ff-stress-thread-4 status=0 live=1
+[    3.174568] INFO  process: reaped pid=113 c-ff-stress freed_frames=108 free_before=247143 free_after=247251
+[    3.177314] INFO  process: exit pid=111 c-ff-stress status=0 preemptions=0 threads=1
+[    3.178614] INFO  process: exit pid=112 c-ff-stress status=0 preemptions=0 threads=1
+[    3.179856] INFO  process: spawn pid=114 parent=31 c-ff-stress entry=0x400000 cr3=0x97a000 tp=0x7e000db90840 traced=false
+[    3.182844] INFO  process: spawn pid=115 parent=31 c-ff-stress entry=0x400000 cr3=0xa90000 tp=0x7e0009cc0840 traced=false
+[    3.183687] INFO  process: spawn pid=116 parent=31 c-ff-stress entry=0x400000 cr3=0xbdb000 tp=0x7e001fed0840 traced=false
+[    3.184503] INFO  process: ring3: entered pid=115 tid=302 c-ff-stress cs=0x23 fsbase=0x7e0009cc0840
+[    3.185986] INFO  process: thread pid=115 tid=304 entry=0x4075b8 stack=0x7feff99d0000 tp=0x7e0009cd0840
+[    3.186404] INFO  process: thread pid=115 tid=305 entry=0x4075b8 stack=0x7feff99b0000 tp=0x7e0009ce0840
+[    3.186758] INFO  process: thread pid=115 tid=306 entry=0x4075b8 stack=0x7feff9990000 tp=0x7e0009cf0840
+[    3.187112] INFO  process: thread pid=115 tid=307 entry=0x4075b8 stack=0x7feff9970000 tp=0x7e0009d00840
+[    3.187646] INFO  process: ring3: entered pid=116 tid=303 c-ff-stress cs=0x23 fsbase=0x7e001fed0840
+[    3.189063] INFO  process: thread pid=116 tid=308 entry=0x4075b8 stack=0x7feffded0000 tp=0x7e001fee0840
+[    3.189487] INFO  process: thread pid=116 tid=309 entry=0x4075b8 stack=0x7feffdeb0000 tp=0x7e001fef0840
+[    3.189845] INFO  process: thread pid=116 tid=310 entry=0x4075b8 stack=0x7feffde90000 tp=0x7e001ff00840
+[    3.190209] INFO  process: thread pid=116 tid=311 entry=0x4075b8 stack=0x7feffde70000 tp=0x7e001ff10840
+[    3.190623] INFO  process: ring3: entered pid=115 tid=304 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e0009cd0840
+[    3.192032] INFO  process: thread exit tid=304 pid=115 c-ff-stress-thread-1 status=0 live=4
+[    3.192437] INFO  process: ring3: entered pid=115 tid=306 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e0009cf0840
+[    3.193471] INFO  process: thread exit tid=306 pid=115 c-ff-stress-thread-3 status=0 live=3
+[    3.193763] INFO  process: ring3: entered pid=115 tid=307 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e0009d00840
+[    3.194794] INFO  process: thread exit tid=307 pid=115 c-ff-stress-thread-4 status=0 live=2
+[    3.195122] INFO  process: ring3: entered pid=116 tid=308 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e001fee0840
+[    3.196528] INFO  process: thread exit tid=308 pid=116 c-ff-stress-thread-1 status=0 live=4
+[    3.196822] INFO  process: ring3: entered pid=116 tid=309 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e001fef0840
+[    3.197837] INFO  process: thread exit tid=309 pid=116 c-ff-stress-thread-2 status=0 live=3
+[    3.198124] INFO  process: ring3: entered pid=116 tid=310 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e001ff00840
+[    3.199145] INFO  process: thread exit tid=310 pid=116 c-ff-stress-thread-3 status=0 live=2
+[    3.199429] INFO  process: ring3: entered pid=116 tid=311 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e001ff10840
+[    3.200520] INFO  process: thread exit tid=311 pid=116 c-ff-stress-thread-4 status=0 live=1
+[    3.200964] INFO  process: reaped pid=111 c-ff-stress freed_frames=108 free_before=246934 free_after=247042
+[    3.201381] INFO  process: reaped pid=112 c-ff-stress freed_frames=108 free_before=247042 free_after=247150
+[    3.223046] INFO  process: ring3: entered pid=114 tid=301 c-ff-stress cs=0x23 fsbase=0x7e000db90840
+[    3.226459] INFO  process: thread pid=114 tid=312 entry=0x4075b8 stack=0x7feffa2d0000 tp=0x7e000dba0840
+[    3.226921] INFO  process: thread pid=114 tid=313 entry=0x4075b8 stack=0x7feffa2b0000 tp=0x7e000dbb0840
+[    3.227289] INFO  process: thread pid=114 tid=314 entry=0x4075b8 stack=0x7feffa290000 tp=0x7e000dbc0840
+[    3.227649] INFO  process: thread pid=114 tid=315 entry=0x4075b8 stack=0x7feffa270000 tp=0x7e000dbd0840
+[    3.229409] INFO  process: exit pid=116 c-ff-stress status=0 preemptions=0 threads=1
+[    3.231548] INFO  process: ring3: entered pid=115 tid=305 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e0009ce0840
+[    3.234740] INFO  process: thread exit tid=305 pid=115 c-ff-stress-thread-2 status=0 live=1
+[    3.235079] INFO  process: ring3: entered pid=114 tid=312 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e000dba0840
+[    3.236493] INFO  process: thread exit tid=312 pid=114 c-ff-stress-thread-1 status=0 live=4
+[    3.236788] INFO  process: ring3: entered pid=114 tid=313 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e000dbb0840
+[    3.237800] INFO  process: thread exit tid=313 pid=114 c-ff-stress-thread-2 status=0 live=3
+[    3.238090] INFO  process: ring3: entered pid=114 tid=314 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e000dbc0840
+[    3.238934] INFO  process: ring3: entered pid=114 tid=315 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e000dbd0840
+[    3.239951] INFO  process: thread exit tid=315 pid=114 c-ff-stress-thread-4 status=0 live=2
+[    3.240405] INFO  process: reaped pid=116 c-ff-stress freed_frames=108 free_before=247122 free_after=247230
+[    3.287773] INFO  process: exit pid=115 c-ff-stress status=0 preemptions=0 threads=1
+[    3.288421] INFO  process: thread exit tid=314 pid=114 c-ff-stress-thread-3 status=0 live=1
+[    3.289105] INFO  process: exit pid=114 c-ff-stress status=0 preemptions=0 threads=1
+[    3.289788] INFO  process: thread pid=31 tid=316 entry=0x4075b8 stack=0x7feff88d0000 tp=0x7e00361d0840
+[    3.290081] INFO  process: thread pid=31 tid=317 entry=0x4075b8 stack=0x7feff88b0000 tp=0x7e00361e0840
+[    3.290319] INFO  process: thread pid=31 tid=318 entry=0x4075b8 stack=0x7feff8890000 tp=0x7e00361f0840
+[    3.290551] INFO  process: thread pid=31 tid=319 entry=0x4075b8 stack=0x7feff8870000 tp=0x7e0036200840
+[    3.290850] INFO  process: ring3: entered pid=31 tid=316 c-ff-stress-thread-1 cs=0x23 fsbase=0x7e00361d0840
+[    3.291869] INFO  process: thread exit tid=316 pid=31 c-ff-stress-thread-1 status=0 live=4
+[    3.292063] INFO  process: ring3: entered pid=31 tid=317 c-ff-stress-thread-2 cs=0x23 fsbase=0x7e00361e0840
+[    3.293059] INFO  process: thread exit tid=317 pid=31 c-ff-stress-thread-2 status=0 live=3
+[    3.293349] INFO  process: ring3: entered pid=31 tid=318 c-ff-stress-thread-3 cs=0x23 fsbase=0x7e00361f0840
+[    3.294367] INFO  process: thread exit tid=318 pid=31 c-ff-stress-thread-3 status=0 live=2
+[    3.294661] INFO  process: ring3: entered pid=31 tid=319 c-ff-stress-thread-4 cs=0x23 fsbase=0x7e0036200840
+[    3.295661] INFO  process: thread exit tid=319 pid=31 c-ff-stress-thread-4 status=0 live=1
+[    3.296128] INFO  process: reaped pid=114 c-ff-stress freed_frames=108 free_before=247328 free_after=247436
+[    3.296549] INFO  process: reaped pid=115 c-ff-stress freed_frames=108 free_before=247436 free_after=247544
+[    3.306778] INFO  process: spawn pid=117 parent=31 c-ff-stress entry=0x400000 cr3=0x939000 tp=0x7e0029cb0840 traced=false
+[    3.317857] INFO  process: ring3: entered pid=117 tid=320 c-ff-stress cs=0x23 fsbase=0x7e0029cb0840
+[    3.331600] INFO  process: exit pid=117 c-ff-stress status=0 preemptions=0 threads=1
+[    3.332827] INFO  process: spawn pid=118 parent=31 c-ff-stress entry=0x400000 cr3=0x95e000 tp=0x7e0010e30840 traced=false
+[    3.333494] INFO  process: reaped pid=117 c-ff-stress freed_frames=101 free_before=247422 free_after=247523
+[    3.349139] INFO  process: ring3: entered pid=118 tid=321 c-ff-stress cs=0x23 fsbase=0x7e0010e30840
+[    3.354677] INFO  process: exit pid=118 c-ff-stress status=0 preemptions=0 threads=1
+[    3.364601] INFO  process: reaped pid=118 c-ff-stress freed_frames=104 free_before=246294 free_after=246654
+[    4.043262] INFO  process: exit pid=31 c-ff-stress status=0 preemptions=0 threads=1
+[    4.043704] INFO  user: pid=7 tid=7 c-ff-runner: ff: PASS ff-stress
+[    4.043879] INFO  user: pid=7 tid=7 c-ff-runner: MEASURE fork_latency min=321 median=503 max=32357 us samples=40
+[    4.044103] INFO  user: pid=7 tid=7 c-ff-runner: ff-stress: 40 fork/copy-on-write cycles isolated
+[    4.044284] INFO  user: pid=7 tid=7 c-ff-runner: MEASURE spawn_latency min=515 median=1022 max=3012 us samples=45
+[    4.044492] INFO  user: pid=7 tid=7 c-ff-runner: ff-stress: 45 processes in 15 waves, each with 4 threads, all reaped
+[    4.044707] INFO  user: pid=7 tid=7 c-ff-runner: MEASURE thread_create_latency min=225 median=239 max=442 us samples=4
+[    4.044923] INFO  user: pid=7 tid=7 c-ff-runner: MEASURE unix_socket_throughput 171287 KiB/s bytes=4194304 elapsed_us=23913
+[    4.045152] INFO  user: pid=7 tid=7 c-ff-runner: MEASURE shm_notify_latency single=21705 us from_spawn_us=22550
+[    4.045357] INFO  user: pid=7 tid=7 c-ff-runner: MEASURE shm_visibility bytes=1048576
+[    4.045516] INFO  user: pid=7 tid=7 c-ff-runner: MEASURE page_fault_cost first_touch_us=65196 second_pass_us=9366 bytes=8388608 pages=2048
+[    4.045742] INFO  user: pid=7 tid=7 c-ff-runner: MEASURE munmap_cost unmap_us=725 pages=2048
+[    4.045938] INFO  user: pid=7 tid=7 c-ff-runner: MEASURE nanosleep_20ms_error min=23682 median=42848 max=43978 us samples=10
+[    4.046162] INFO  user: pid=7 tid=7 c-ff-runner: ff-stress: reclaimed processes 1->1 description 12->12 frames 247627->247620
+[    4.046806] INFO  process: spawn pid=119 parent=7 c-ff-mitigations entry=0x400000 cr3=0x93a000 tp=0x7e000ab40040 traced=false
+[    4.047278] INFO  process: reaped pid=31 c-ff-stress freed_frames=113 free_before=247560 free_after=247673
+[    4.056963] INFO  process: ring3: entered pid=119 tid=322 c-ff-mitigations cs=0x23 fsbase=0x7e000ab40040
+[    4.059188] INFO  process: fork pid=120 parent=119 cr3=0x934000
+[    4.060412] INFO  process: ring3: entered pid=120 tid=323 c-ff-mitigations-fork cs=0x23 fsbase=0x7e000ab40040
+[    4.060630] INFO  user.err: pid=120 tid=323 c-ff-mitigations-fork: *** stack smashing detected ***
+[    4.060826] INFO  user.err: pid=120 tid=323 c-ff-mitigations-fork: abort() called
+[    4.061034] INFO  process: exit pid=120 c-ff-mitigations-fork status=134 preemptions=0 threads=1
+[    4.063330] INFO  process: fork pid=121 parent=119 cr3=0x948000
+[    4.063535] WARN  process: fault contained: pid=121 c-ff-mitigations-fork vector=14 rip=0x40028c error=0x7 cr2=0x405000 rax=0x0 rsp=0x7ffff98feef0 fsbase=0x7e000ab40040
+[    4.063766] INFO  process: exit pid=121 c-ff-mitigations-fork status=142 preemptions=0 threads=1
+[    4.064326] INFO  process: exit pid=119 c-ff-mitigations status=0 preemptions=0 threads=1
+[    4.064629] INFO  user: pid=7 tid=7 c-ff-runner: ff: PASS ff-mitigations
+[    4.064778] INFO  user: pid=7 tid=7 c-ff-runner: ff-mitigations: layout stack=7ffff98feef0 mmap=10001ac00000 tls=7e000ab40040 stack_ok=1 arena_ok=1 tls_ok=1
+[    4.065008] INFO  user: pid=7 tid=7 c-ff-runner: ff-mitigations: canary status_signal=6 status_exit=-1 PASS
+[    4.065235] INFO  user: pid=7 tid=7 c-ff-runner: ff-mitigations: relro write_attempt status_signal=11 status_exit=-1 PASS
+[    4.065470] INFO  user: pid=7 tid=7 c-ff-runner: ff-mitigations: PASS
+[    4.065643] INFO  user: pid=7 tid=7 c-ff-runner: ff: SUMMARY pass=13 fail=0
+[    4.065791] INFO  user: pid=7 tid=7 c-ff-runner: ff: DONE
+[    4.066129] INFO  process: exit pid=7 c-ff-runner status=0 preemptions=0 threads=1
+[    4.066381] INFO  process: reaped pid=119 c-ff-mitigations freed_frames=60 free_before=247641 free_after=247658
+[    4.066644] INFO  process: reaped pid=120 c-ff-mitigations-fork freed_frames=60 free_before=247658 free_after=247673
+[    4.066923] INFO  process: reaped pid=121 c-ff-mitigations-fork freed_frames=60 free_before=247673 free_after=247733
+[    4.067186] INFO  process: reaped pid=7 c-ff-runner freed_frames=65 free_before=247733 free_after=247798
+[    4.342172] INFO  desktop: compose: 4 frame(s), mean 1050 us, max 3884 us, paint max 3860 us, present max 23 us, 1852 px/frame, glass grid 244 KiB, Full Glass
+[    4.342508] INFO  desktop: glass cache: 9 piece(s) reused, 419288 px since boot, 1 rebuilt
+[    4.342783] INFO  desktop: liquid: 1 surface(s), per surface grid 0 us, lens 0 us, write 0 us, all 0 us
+[    4.342982] INFO  desktop: paint: backdrop 232 us, windows 713 us (shadow 230, glass 18, content 288, light 165, occlusion 0, extra 0, scan 0, setup 4), chrome 55 us per frame, paths animated 0 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 1852 px in 1852 px
+[    4.343570] INFO  desktop: chrome: panel 36 us, dock 0+0+0+0 us (shadow/glass/items/light), overlays 1 us, drag 3 us, cursor 0 us per frame
+[    4.343800] INFO  desktop: log: 16 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 9211 us max

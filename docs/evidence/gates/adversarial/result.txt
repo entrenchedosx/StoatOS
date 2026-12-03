@@ -1,0 +1,5 @@
+StoatOS Firefox foundation suite: PASS
+checks=30 failures=0
+memory=1024 MiB
+accel=TCG
+serial=D:\TigerOS_main\build\firefox-foundation\serial.log

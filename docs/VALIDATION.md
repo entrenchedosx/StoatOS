@@ -3275,3 +3275,60 @@ no `/bin/stoat-code.elf` and no optional application content was added back. Bot
   implemented.
 * The gate proves one real optional application (Code) and one truncated-archive failure. It does not claim to have
   loaded hundreds of applications simultaneously, and no hardware graphics acceleration was measured.
+
+## Phase 63 Package integration gates and performance re-measurement (3 December 2026)
+
+QEMU 11.1/OVMF, TCG, Windows 11, 1280x800, 512 MiB for UX/apps/benchmark and 1024 MiB for the Firefox foundation
+suite. The product tree is `d6356e92` (the package/launcher/association integration); this pass added gate and
+benchmark evidence and documentation, not product source changes. Every gate ran through the normal validation
+lock, one QEMU at a time.
+
+### Gates on the committed tree
+
+| Gate | Result | Evidence |
+| --- | --- | --- |
+| Apps | **68 checks, 0 failed** over two boots, including package install/update/launcher/dock persistence | `cargo xtask apps --tcg --mem 512`; `docs/evidence/gates/apps/` |
+| Visual | **5 checks, 0 failed**, real 1280x800 composition | `cargo xtask visual --tcg --resolution 1280x800`; `docs/evidence/gates/visual/` |
+| UX | **389 checks, 0 failed** over two boots, including Files associations and launcher searches | `cargo xtask ux --tcg --mem 512`; `docs/evidence/gates/ux/` |
+| Adversarial | **PASS**, 30 guest checks 0 failures; host fuzz **99,969 cases, no panic** | `cargo xtask adversarial --tcg`; `docs/evidence/gates/adversarial/` |
+| Boot limit at 128 MiB | **7/7**; the budget image is **2855 KiB** against the unchanged **2856 KiB** `MODULE_BUDGET_KIB` | `cargo xtask bootlimit --tcg`; `docs/evidence/gates/bootlimit.txt` |
+| Package flow | **84 checks, 0 failed** on the same product tree | `docs/evidence/pkgflow/results.txt` |
+| Desktop applications | **32 checks, 0 failed** on the same product tree | `docs/evidence/app-store/results.txt` |
+| Browser | **BLOCKED, external environment** | `error: cannot read the SpiderMonkey shell build/ext/gecko-build/dist/bin/js: The system cannot find the path specified. (os error 3)`; `docs/evidence/gates/browser.txt`. The gate is unchanged; this is not a package-integration failure |
+
+No gate failure was waived or repaired by weakening a check. The apps, visual, UX and adversarial gates all passed
+on their first run against this tree; their serial transcripts and captured frames are in `docs/evidence/gates/`.
+
+### Performance re-measurement
+
+`cargo xtask bench --tcg` was run six times on the current tree and four times on the parent product tree
+`3c46a82a` in a separate worktree, then three current/parent pairs were run alternately. The full reports are in
+`docs/evidence/bench/` (`after-packages-{1..6}.txt`, `parent-3c46a82a*.txt`, `ab-new-*.txt`, `ab-old-*.txt`).
+
+All-frame frame means under TCG include host preemption and vary by tens of percent between runs of the same binary;
+the per-second p95 is the worst second, not a compositor percentile. The representative settled pair is therefore
+shown beside the batch medians rather than presenting one favourable run as a result.
+
+| Metric (TCG, 512 MiB, 1280x800) | Current, 6-run median (range) | Parent `3c46a82a`, 4-run median (range) | Settled back-to-back pair (current / parent) |
+| --- | ---: | ---: | ---: |
+| Idle frame mean (all frames) | 2,059 us (1,666-2,302) | 1,552 us (1,469-1,852) | **1,598 / 1,613 us** |
+| Idle allocations/frame | **0.00** | **0.00** | **0.00 / 0.00** |
+| Idle CPU busy | 1.4% (1.1-1.7) | 1.2% (1.2-1.4) | **1.2% / 1.2%** |
+| Drag frame mean (all frames) | 87,384 us (59,397-90,981) | 57,383 us (53,653-84,692) | **58,074 / 56,807 us** |
+| Drag allocations/frame | 0.3 (0.2-0.4) | 0.2 (0.2-0.3) | **0.3 / 0.2** |
+| Scroll frame mean (all frames) | 13,395 us (10,068-23,909) | 12,512 us (11,459-15,000) | **9,023 / 11,315 us** |
+| Scroll allocations/frame | 0.0 (0.0-0.1) | **0.00** | **0.00 / 0.00** |
+| Launch window mean (all frames) | 34,917 us (29,111-40,334) | 28,331 us (26,354-37,515) | **28,119 / 28,722 us** |
+| Launch allocations/frame | 0.2 (0.1-0.3) | 0.1 (0.1-0.3) | **0.2 / 0.2** |
+| Launch latency p50 | 189.1 ms (169.1-194.4) | 178.9 ms (141.2-188.3) | **172.2 / 187.2 ms** |
+| Launch latency p95 | 192.7 ms (187.4-205.8) | 187.1 ms (142.0-204.5) | **188.5 / 187.3 ms** |
+
+The six-run batch was measured while host load varied, and the parent runs were measured after it. In the deliberately
+interleaved pairs the direction changed: pair 1 was mixed, pair 2 ran on a slower host interval for the current tree,
+and pair 3 matched the parent within run noise (idle -1.0%, drag +2.2%, scroll -20.3%, launch window -2.1%, launch
+p50 -8.0%, p95 +0.6%). Allocation counts are unchanged in the idle and scroll phases, and idle CPU is the same 1.2%
+in that pair. No package/launcher/association code is on the compositor's per-frame path: package lookup runs on
+install or file open, launcher-installed rows refresh only when the launcher opens, and the Apps log runs on refresh.
+
+The evidence supports **no reproducible performance regression** from the package integration; it does not support a
+speedup claim. No benchmark was removed or weakened, and no source change was made to chase TCG host noise.

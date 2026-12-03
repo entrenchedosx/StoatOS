@@ -1,0 +1,9 @@
+MEASURE fork_latency min=321 median=503 max=32357 us samples=40
+MEASURE spawn_latency min=515 median=1022 max=3012 us samples=45
+MEASURE thread_create_latency min=225 median=239 max=442 us samples=4
+MEASURE unix_socket_throughput 171287 KiB/s bytes=4194304 elapsed_us=23913
+MEASURE shm_notify_latency single=21705 us from_spawn_us=22550
+MEASURE shm_visibility bytes=1048576
+MEASURE page_fault_cost first_touch_us=65196 second_pass_us=9366 bytes=8388608 pages=2048
+MEASURE munmap_cost unmap_us=725 pages=2048
+MEASURE nanosleep_20ms_error min=23682 median=42848 max=43978 us samples=10
