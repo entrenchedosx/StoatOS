@@ -1,0 +1,61 @@
+StoatOS Phase 64: Browser leaves the boot image
+================================================
+
+Observed on the current tree, debug build, QEMU TCG, 512 MiB desktop runs
+(and the 128 MiB boot-limit runs where noted).
+
+Before this change
+  cargo xtask image --tcg: initramfs 2565 KiB
+  Product initramfs tar: 2,627,584 bytes
+  Largest member: /bin/stoat-browser.elf.z  1,111,871 bytes
+  MODULE_BUDGET_KIB: 2856 (unchanged)
+
+After this change
+  cargo xtask image --tcg: initramfs 1478 KiB
+  Product initramfs tar: 1,513,984 bytes
+  /bin/stoat-browser.elf.z member: absent
+  initramfs members: 43
+  MODULE_BUDGET_KIB: 2856 (unchanged)
+  Reduction: 1,087 KiB (42.4% smaller); boot payload 5764 -> 4677 KiB
+
+The synthetic boot-limit budget image is still padded to exactly 2856 KiB by
+bootlimit (that is the boundary under test), but the shipped product image is
+1478 KiB. The two are separate build outputs.
+
+Browser package
+  build/packages/desktop/stoat-browser-1.0.0.sapp: 2,536 KiB
+  signed by StoatOS Desktop Publisher
+  installed on first boot to /home/stoat/Applications/stoat-browser/
+  all four optional desktop packages: 3,179 KiB on the 128 MiB data volume
+  boot 1: 4 installed, 0 refused
+  boot 2/3: marker says already provisioned; Browser still launches
+
+Fresh persistent disk and reboot evidence
+  cargo xtask app-store --tcg --mem 512: 46 checks, 0 failed
+  Browser opened with no /bin copy on boot 1, boot 2 and boot 3.
+  The initramfs does not contain any of the four optional executables.
+
+User data
+  cargo xtask pkgflow --tcg --mem 512: 84 checks, 0 failed
+  Code's saved project setting was read after update and after reboot.
+  The kernel and product initramfs hashes were byte-identical across the run.
+  cargo xtask ux --tcg --mem 512: 389 checks, 0 failed
+  Notes and archive edits survived the power cycle byte for byte.
+
+Requested gates on this tree
+  bootlimit: 8 checks, 0 failed (shipped 1,478 KiB image reached the desktop at 128 MiB)
+  pkgflow:   84 checks, 0 failed
+  apps:      68 checks, 0 failed
+  visual:     5 checks, 0 failed
+  ux:       389 checks, 0 failed
+  app-store: 46 checks, 0 failed
+  host tests: 804 passed, 0 failed across 29 suites (cargo xtask test)
+
+Browser gate
+  Still blocked before boot by the external missing SpiderMonkey shell
+  build/ext/gecko-build/dist/bin/js. That gate was not weakened or skipped.
+
+Hashes
+  582c4cbea5b02e5b2f0e84dc924f28e9ceccdc54cc399d84b23194e3a544105b  product initramfs
+  f989308df729f2aff74c7ea5e25e6f711071cba65f574703d9a6afc562805d54  product image
+  b8019a37ae6968c9fc1ce4ea10ddd7d1a568f663e4e0c375ed6db9c395731317  Browser package

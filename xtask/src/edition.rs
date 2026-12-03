@@ -285,8 +285,8 @@ fn desktop_control(guest: &mut Guest, shots: &Path, report: &mut Report) -> Resu
         &mut d,
         terminal,
         "apps",
-        "the Desktop edition provisions its three optional applications",
-        "apps: 3 installed, 0 incomplete",
+        "the Desktop edition provisions its optional applications",
+        &format!("apps: {} installed, 0 incomplete", crate::desktoppkgs::APPS.len()),
     )?;
     type_command(&mut d, terminal, "cat /etc/edition", "the Desktop edition carries no Security edition marker", "no such file")?;
     type_command(&mut d, terminal, "shutdown", "the Desktop guest powers off cleanly", "powering off")?;

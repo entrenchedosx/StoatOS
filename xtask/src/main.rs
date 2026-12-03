@@ -817,10 +817,11 @@ pub fn build_image_with_resources(
     let efi = limine::bootx64_efi()?;
 
     let root = util::repo_root();
-    // Code is a signed package (`stoatcode`), not part of the
-    // product initramfs: its 298 KiB pushed the 128 MiB boot module budget over
-    // the measured Limine allocation. It is installed into persistent `/home`
-    // storage and launched from there by the desktop.
+    // Code and Browser are signed packages (`stoatcode`, `stoat-browser`), not
+    // part of the product initramfs: their executables are installed into
+    // persistent `/home` storage and launched from there by the desktop. Code
+    // is install-on-demand from the persistent repository; Browser is part of
+    // the first-boot desktop set because it is a product application.
     let mut app_bytes: Vec<(String, Vec<u8>)> = apps
         .iter()
         .filter(|(name, _)| *name != "stoat-code")
@@ -1255,12 +1256,12 @@ fn image_profile() -> ImageProfile {
 /// The applications a person needs in a product image. The boot self-test
 /// also launches the second list; it is part of the product's startup contract
 /// and therefore stays even though those ELFs look test-like.
-/// The desktop composition. Help, Calculator and About are deliberately absent:
-/// they ship as signed packages on the data volume (`desktoppkgs`) and are
-/// installed on first boot, so they no longer consume boot-module budget.
+/// The desktop composition. Browser, Help, Calculator and About are deliberately
+/// absent: they ship as signed packages on the data volume (`desktoppkgs`) and
+/// are installed on first boot, so they no longer consume boot-module budget.
 const PRODUCT_APPS: &[&str] = &[
-    "stoat-status", "stoat-terminal", "stoat-files", "stoat-notes", "stoat-code", "stoat-browser", "stoat-image", "stoat-installer",
-    "stoat-settings", "stoat-processes",
+    "stoat-status", "stoat-terminal", "stoat-files", "stoat-notes", "stoat-code", "stoat-image", "stoat-installer", "stoat-settings",
+    "stoat-processes",
 ];
 const BOOT_SELFTEST_APPS: &[&str] = &[
     "worker-a",

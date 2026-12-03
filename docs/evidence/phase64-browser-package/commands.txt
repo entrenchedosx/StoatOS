@@ -1,0 +1,20 @@
+Baseline (before moving Browser)
+  cargo xtask image --tcg
+
+Implement and rebuild
+  cargo xtask image --tcg
+
+Package path, fresh data volume, three boots
+  cargo xtask app-store --tcg --mem 512
+
+Requested gates, run sequentially to keep one QEMU guest at a time
+  cargo xtask bootlimit --tcg
+  cargo xtask pkgflow --tcg --mem 512
+  cargo xtask apps --tcg --mem 512
+  cargo xtask visual --tcg --resolution 1280x800
+  cargo xtask ux --tcg --mem 512
+
+Evidence collection
+  build/gates/run-browser-pkg-gates.sh
+  python (tarfile) to list build/stoatos-debug-initramfs.tar members
+  sha256sum build/stoatos-debug-initramfs.tar build/stoatos-debug.img build/packages/desktop/stoat-browser-1.0.0.sapp

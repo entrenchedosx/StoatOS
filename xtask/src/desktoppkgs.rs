@@ -8,6 +8,11 @@
 //! path. That is what keeps them off the 2,856 KiB boot-module budget without
 //! removing them from the product.
 //!
+//! Browser is first in that set by size: its Ring 3 executable was the largest
+//! member of the product initramfs (about 1.1 MiB packed), and it needs no
+//! kernel-hosted implementation or launch capability. The other optional
+//! applications follow the same signed-package path.
+//!
 //! The packages are signed by the dedicated **StoatOS Desktop Publisher**, which
 //! is deliberately separate from the validation publisher the test fixtures use:
 //! an image that trusts only that validation key (the Security edition, the
@@ -35,6 +40,13 @@ pub struct App {
 }
 
 pub const APPS: &[App] = &[
+    App {
+        binary: "stoat-browser",
+        id: "stoat-browser",
+        name: "Browser",
+        description: "Browse the web",
+        associations: &[],
+    },
     App {
         binary: "stoat-help",
         id: "stoat-help",

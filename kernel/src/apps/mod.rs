@@ -219,8 +219,10 @@ impl AppKind {
     /// to the constrained boot module.
     pub fn package_id(self) -> Option<&'static str> {
         match self {
-            // The 298 KiB editor is published as `stoatcode` and is the first
-            // application shipped this way.
+            // Code is install-on-demand; Browser is provisioned from the disk
+            // on first boot. Both keep their launcher row and desktop icon when
+            // the product image omits their `/bin` executable.
+            Self::Browser => Some("stoat-browser"),
             Self::Code => Some("stoatcode"),
             Self::Help => Some("stoat-help"),
             Self::Calculator => Some("stoat-calculator"),
@@ -234,6 +236,7 @@ impl AppKind {
     /// remedy is an install, not a bug report.
     pub fn not_installed_message(self) -> &'static str {
         match self {
+            Self::Browser => "Browser isn't installed. Install the Browser package from Apps.",
             Self::Code => "Code isn't installed. Install the Code package from Apps.",
             Self::Help => "Help isn't installed. Install the Help package from Apps.",
             Self::Calculator => "Calculator isn't installed. Install the Calculator package from Apps.",

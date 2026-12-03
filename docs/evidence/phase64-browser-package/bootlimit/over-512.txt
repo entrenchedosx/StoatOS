@@ -1,0 +1,46 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: loading Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x1,0x0)
+BdsDxe: starting Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x1,0x0)
+[01;01H[01;01H[01;01Hl[01;02Hi[01;03Hm[01;04Hi[01;05Hn[01;06He[01;07H:[01;08H [01;09HL[01;10Ho[01;11Ha[01;12Hd[01;13Hi[01;14Hn[01;15Hg[01;16H [01;17He[01;18Hx[01;19He[01;20Hc[01;21Hu[01;22Ht[01;23Ha[01;24Hb[01;25Hl[01;26He[01;27H [01;28H`[01;29Hb[01;30Ho[01;31Ho[01;32Ht[01;33H([01;34H)[01;35H:[01;36H/[01;37Hb[01;38Ho[01;39Ho[01;40Ht[01;41H/[01;42Hs[01;43Ht[01;44Ho[01;45Ha[01;46Ht[01;47Ho[01;48Hs[01;49H.[01;50He[01;51Hl[01;52Hf[01;53H`[01;54H.[01;55H.[01;56H.[01;57H[01;01H[02;01Hl[02;02Hi[02;03Hm[02;04Hi[02;05Hn[02;06He[02;07H:[02;08H [02;09HP[02;10Hh[02;11Hy[02;12Hs[02;13Hi[02;14Hc[02;15Ha[02;16Hl[02;17H [02;18Hb[02;19Ha[02;20Hs[02;21He[02;22H:[02;23H [02;24H [02;25H [02;26H0[02;27Hx[02;28H1[02;29H9[02;30H4[02;31Hf[02;32H0[02;33H0[02;34H0[02;35H0[02;36H[02;01H[03;01Hl[03;02Hi[03;03Hm[03;04Hi[03;05Hn[03;06He[03;07H:[03;08H [03;09HV[03;10Hi[03;11Hr[03;12Ht[03;13Hu[03;14Ha[03;15Hl[03;16H [03;17Hb[03;18Ha[03;19Hs[03;20He[03;21H:[03;22H [03;23H [03;24H [03;25H [03;26H0[03;27Hx[03;28Hf[03;29Hf[03;30Hf[03;31Hf[03;32Hf[03;33Hf[03;34Hf[03;35Hf[03;36Hf[03;37H8[03;38Hc[03;39H1[03;40H4[03;41H0[03;42H0[03;43H0[03;44H[03;01H[04;01Hl[04;02Hi[04;03Hm[04;04Hi[04;05Hn[04;06He[04;07H:[04;08H [04;09HS[04;10Hl[04;11Hi[04;12Hd[04;13He[04;14H:[04;15H [04;16H [04;17H [04;18H [04;19H [04;20H [04;21H [04;22H [04;23H [04;24H [04;25H [04;26H0[04;27Hx[04;28H7[04;29H8[04;30Hc[04;31H1[04;32H4[04;33H0[04;34H0[04;35H0[04;36H[04;01H[05;01Hl[05;02Hi[05;03Hm[05;04Hi[05;05Hn[05;06He[05;07H:[05;08H [05;09HE[05;10HL[05;11HF[05;12H [05;13He[05;14Hn[05;15Ht[05;16Hr[05;17Hy[05;18H [05;19Hp[05;20Ho[05;21Hi[05;22Hn[05;23Ht[05;24H:[05;25H [05;26H0[05;27Hx[05;28Hf[05;29Hf[05;30Hf[05;31Hf[05;32Hf[05;33Hf[05;34Hf[05;35Hf[05;36Hf[05;37H8[05;38Hc[05;39H1[05;40H4[05;41H0[05;42H0[05;43H0[05;44H[05;01H[06;01Hl[06;02Hi[06;03Hm[06;04Hi[06;05Hn[06;06He[06;07H:[06;08H [06;09HB[06;10Ha[06;11Hs[06;12He[06;13H [06;14Hr[06;15He[06;16Hv[06;17Hi[06;18Hs[06;19Hi[06;20Ho[06;21Hn[06;22H:[06;23H [06;24H [06;25H [06;26H6[06;27H[06;01H[07;01Hl[07;02Hi[07;03Hm[07;04Hi[07;05Hn[07;06He[07;07H:[07;08H [07;09HR[07;10He[07;11Hq[07;12Hu[07;13He[07;14Hs[07;15Ht[07;16Hs[07;17H [07;18Hc[07;19Ho[07;20Hu[07;21Hn[07;22Ht[07;23H:[07;24H [07;25H [07;26H1[07;27H2[07;28H[07;01H[08;01Hl[08;02Hi[08;03Hm[08;04Hi[08;05Hn[08;06He[08;07H:[08;08H [08;09HT[08;10Ho[08;11Hp[08;12H [08;13Ho[08;14Hf[08;15H [08;16HH[08;17HH[08;18HD[08;19HM[08;20H:[08;21H [08;22H [08;23H [08;24H [08;25H [08;26H0[08;27Hx[08;28H4[08;29H0[08;30H0[08;31H0[08;32H0[08;33H0[08;34H0[08;35H0[08;36H[08;01H[09;01Ha[09;02Hc[09;03Hp[09;04Hi[09;05H:[09;06H [09;07HF[09;08Ho[09;09Hu[09;10Hn[09;11Hd[09;12H [09;13HR[09;14HS[09;15HD[09;16HP[09;17H [09;18Ha[09;19Ht[09;20H [09;21H0[09;22Hx[09;23H1[09;24Hf[09;25H7[09;26H7[09;27He[09;28H0[09;29H0[09;30H0[09;31H[09;01H[10;01Ha[10;02Hc[10;03Hp[10;04Hi[10;05H:[10;06H [10;07HF[10;08Ho[10;09Hu[10;10Hn[10;11Hd[10;12H [10;13HX[10;14HS[10;15HD[10;16HP[10;17H [10;18Ha[10;19Ht[10;20H [10;21H0[10;22Hx[10;23H1[10;24Hf[10;25H7[10;26H7[10;27He[10;28H0[10;29H1[10;30H4[10;31H[10;01H[11;01Hl[11;02Hi[11;03Hm[11;04Hi[11;05Hn[11;06He[11;07H:[11;08H [11;09HL[11;10Ho[11;11Ha[11;12Hd[11;13Hi[11;14Hn[11;15Hg[11;16H [11;17Hm[11;18Ho[11;19Hd[11;20Hu[11;21Hl[11;22He[11;23H [11;24H`[11;25Hb[11;26Ho[11;27Ho[11;28Ht[11;29H([11;30H)[11;31H:[11;32H/[11;33Hb[11;34Ho[11;35Ho[11;36Ht[11;37H/[11;38Hi[11;39Hn[11;40Hi[11;41Ht[11;42Hr[11;43Ha[11;44Hm[11;45Hf[11;46Hs[11;47H.[11;48Ht[11;49Ha[11;50Hr[11;51H`[11;52H.[11;53H.[11;54H.[11;55H[11;01H[12;01H[    0.000000] INFO  kernel: StoatOS 3.1.0 starting (git cb1c16e89b clean)
+[    0.000000] INFO  boot: Limine 12.9.6 via UEFI, Limine base revision 6, HHDM 0xffff800000000000
+[    0.000000] INFO  boot: KASLR: kernel base 0xfffffffff8c14000 physical 0x194f0000 slide 0x78c14000
+[    0.000000] INFO  cpu: QEMU Virtual CPU version 2.5+ (AuthenticAMD), family 15 model 107 stepping 1
+[    0.000000] DEBUG interrupt: breakpoint at 0xfffffffff8c2e53e
+[    0.000000] INFO  selftest: exceptions: ok (GDT, TSS, IDT loaded; breakpoint handled and resumed)
+[    0.000000] DEBUG memory: map 0x000000000-0x0000a0000      640 KiB usable
+[    0.000000] DEBUG memory: map 0x000100000-0x000800000     7168 KiB usable
+[    0.000000] DEBUG memory: map 0x000800000-0x000808000       32 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x000808000-0x00080b000       12 KiB usable
+[    0.000000] DEBUG memory: map 0x00080b000-0x00080c000        4 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x00080c000-0x000811000       20 KiB usable
+[    0.000000] DEBUG memory: map 0x000811000-0x000900000      956 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x000900000-0x001780000    14848 KiB bootloader
+[    0.000000] DEBUG memory: map 0x001780000-0x018d4c000   382768 KiB usable
+[    0.000000] DEBUG memory: map 0x018d4c000-0x018d84000      224 KiB bootloader
+[    0.000000] DEBUG memory: map 0x018d84000-0x019a4c000    13088 KiB kernel+modules
+[    0.000000] DEBUG memory: map 0x019a4c000-0x019d6c000     3200 KiB bootloader
+[    0.000000] DEBUG memory: map 0x019d6c000-0x01bb6c000    30720 KiB usable
+[    0.000000] DEBUG memory: map 0x01bb6c000-0x01bb8c000      128 KiB bootloader
+[    0.000000] DEBUG memory: map 0x01bb8c000-0x01bb8e000        8 KiB usable
+[    0.000000] DEBUG memory: map 0x01bb8e000-0x01bbb6000      160 KiB bootloader
+[    0.000000] DEBUG memory: map 0x01bbb6000-0x01dc7b000    33556 KiB usable
+[    0.000000] DEBUG memory: map 0x01dc7b000-0x01ea41000    14104 KiB bootloader
+[    0.000000] DEBUG memory: map 0x01ea41000-0x01eb02000      772 KiB reserved-mapped
+[    0.000000] DEBUG memory: map 0x01eb02000-0x01f4ed000    10156 KiB bootloader
+[    0.000000] DEBUG memory: map 0x01f4ed000-0x01f6ed000     2048 KiB reserved-mapped
+[    0.000000] DEBUG memory: map 0x01f6ed000-0x01f76d000      512 KiB reserved
+[    0.000000] DEBUG memory: map 0x01f76d000-0x01f77f000       72 KiB acpi-reclaimable
+[    0.000000] DEBUG memory: map 0x01f77f000-0x01f7ff000      512 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x01f7ff000-0x01fe45000     6424 KiB bootloader
+[    0.000000] DEBUG memory: map 0x01fe45000-0x01fe46000        4 KiB usable
+[    0.000000] DEBUG memory: map 0x01fe46000-0x01feb0000      424 KiB bootloader
+[    0.000000] DEBUG memory: map 0x01feb0000-0x01feb4000       16 KiB reserved
+[    0.000000] DEBUG memory: map 0x01feb4000-0x01feb6000        8 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x01feb6000-0x01fef4000      248 KiB bootloader
+[    0.000000] DEBUG memory: map 0x01fef4000-0x01ff78000      528 KiB reserved-mapped
+[    0.000000] DEBUG memory: map 0x01ff78000-0x020000000      544 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x080000000-0x0803e8000     4000 KiB framebuffer
+[    0.000000] DEBUG memory: map 0x0e0000000-0x0f0000000   262144 KiB reserved
+[    0.000000] DEBUG memory: map 0x0ffc00000-0x100000000     4096 KiB reserved
+[    0.000000] DEBUG memory: map 0xfd00000000-0x10000000000 12582912 KiB reserved
+[    0.000000] INFO  frames: 444 MiB usable RAM, 130630 frames tracked, 113560 free (443 MiB); bitmap 16 KiB at 0x100000
+[    0.000000] INFO  paging: kernel page tables active: direct map 511 MiB, image 5300 KiB, framebuffer 4000 KiB (PML4 0x104000)

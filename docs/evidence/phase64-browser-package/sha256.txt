@@ -1,0 +1,3 @@
+582c4cbea5b02e5b2f0e84dc924f28e9ceccdc54cc399d84b23194e3a544105b *build/stoatos-debug-initramfs.tar
+f989308df729f2aff74c7ea5e25e6f711071cba65f574703d9a6afc562805d54 *build/stoatos-debug.img
+b8019a37ae6968c9fc1ce4ea10ddd7d1a568f663e4e0c375ed6db9c395731317 *build/packages/desktop/stoat-browser-1.0.0.sapp

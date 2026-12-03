@@ -1,0 +1,47 @@
+product initramfs: build/stoatos-debug-initramfs.tar
+browser_member: []
+members: 43
+sum member bytes: 1479187
+   268302 bin/stoat-terminal.elf.z
+   217644 bin/stoat-files.elf.z
+   213667 bin/stoat-notes.elf.z
+   210000 bin/stoat-image.elf.z
+   172201 bin/stoat-installer.elf.z
+   114322 bin/stoat-settings.elf.z
+   103922 bin/stoat-processes.elf.z
+    13443 bin/c-httpget.elf.z
+    13197 bin/platform-demo.elf.z
+    13155 bin/c-nettest.elf.z
+    11851 bin/c-execrun.elf.z
+    11777 bin/c-ping.elf.z
+    10562 bin/c-wc.elf.z
+    10328 bin/c-cat.elf.z
+    10165 bin/c-nslookup.elf.z
+     9561 bin/c-greet.elf.z
+     9263 bin/c-args.elf.z
+     9099 bin/c-ip.elf.z
+     8997 bin/c-printenv.elf.z
+     8966 bin/c-count.elf.z
+     8788 bin/c-hello.elf.z
+     6347 bin/syscall-test.elf.z
+     3513 bin/fault-nx.elf.z
+     3440 bin/stoat-status.elf.z
+     2863 bin/c-sleeper.elf.z
+     2320 bin/c-crash.elf.z
+     2208 bin/c-gen.elf.z
+     1951 bin/c-exitcode.elf.z
+     1832 bin/c-upper.elf.z
+      690 bin/worker-a.elf.z
+      689 bin/worker-b.elf.z
+      562 home/stoat/Documents/shortcuts.txt.z
+      530 usr/share/doc/stoatos/THIRD-PARTY.txt.z
+      429 home/stoat/Welcome.txt.z
+      424 bin/fault-write.elf.z
+      419 bin/fault-null.elf.z
+      416 bin/fault-syscall.elf.z
+      415 bin/fault-privileged.elf.z
+      404 etc/trusted-publishers
+      398 bin/fault-test.elf.z
+       70 home/stoat/scratch.txt
+       49 etc/motd
+        8 etc/hostname

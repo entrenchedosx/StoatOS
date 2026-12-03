@@ -2,14 +2,14 @@
 //! packages on the data volume, not in the boot image.
 //!
 //! The gate is the acceptance test for that composition. It builds the shipped
-//! product image, checks that the initramfs really does not contain Help,
-//! Calculator or About, and then boots a brand-new data volume created by the
-//! same provisioning step `cargo xtask run` uses. The guest has to:
+//! product image, checks that the initramfs really does not contain Browser,
+//! Help, Calculator or About, and then boots a brand-new data volume created by
+//! the same provisioning step `cargo xtask run` uses. The guest has to:
 //!
 //! 1. install the data volume's packages through the ordinary StoatPKG pass
 //!    before the desktop appears,
-//! 2. open two of them through the ordinary launcher path, with no `/bin` copy,
-//! 3. open both again after a full restart, without reinstalling,
+//! 2. open them through the ordinary launcher path, with no `/bin` copy,
+//! 3. open them again after a full restart, without reinstalling,
 //! 4. upgrade one from a newer package with `install --update`,
 //! 5. uninstall it, and fail to open it with the package name,
 //! 6. stay uninstalled after another restart while the other app still works.
@@ -27,7 +27,10 @@ use crate::scenario02::focus;
 use crate::smoke::{Guest, Report};
 use crate::util::{self, Result};
 
-/// The two applications the guest must install, open and manage.
+/// The applications the guest must install, open and manage. Browser is the
+/// largest executable formerly in the boot image; Help and Calculator prove
+/// that the same package path covers the smaller optional set.
+const BROWSER: &str = "stoat-browser";
 const HELP: &str = "stoat-help";
 const CALCULATOR: &str = "stoat-calculator";
 /// The newer version the update step installs.
@@ -153,14 +156,24 @@ fn first_boot(image: &Path, data: &Path, evidence: &Path, memory_mib: u32, tcg: 
             &format!("provision: installed {} {} ", app(CALCULATOR).id, crate::desktoppkgs::VERSION),
         );
         d.expect(
+            "the fresh volume installs Browser through StoatPKG",
+            mark,
+            &format!("provision: installed {} {} ", app(BROWSER).id, crate::desktoppkgs::VERSION),
+        );
+        d.expect(
             "every staged package is accounted for",
             mark,
-            "provision: desktop applications provisioning finished: 3 installed, 0 refused",
+            &format!(
+                "provision: desktop applications provisioning finished: {} installed, 0 refused",
+                crate::desktoppkgs::APPS.len()
+            ),
         );
         terminal(&mut d)?;
-        open_and_check(&mut d, HELP, "01-help")?;
+        open_and_check(&mut d, BROWSER, "01-browser")?;
         terminal(&mut d)?;
-        open_and_check(&mut d, CALCULATOR, "02-calculator")?;
+        open_and_check(&mut d, HELP, "02-help")?;
+        terminal(&mut d)?;
+        open_and_check(&mut d, CALCULATOR, "03-calculator")?;
         Ok(())
     })();
     let log = guest.log();
@@ -177,16 +190,18 @@ fn second_boot(image: &Path, data: &Path, evidence: &Path, memory_mib: u32, tcg:
         let mark = 0;
         d.expect("the volume is not provisioned twice", mark, "provision: desktop applications already provisioned; nothing to do");
         terminal(&mut d)?;
-        open_and_check(&mut d, HELP, "03-help-after-restart")?;
+        open_and_check(&mut d, BROWSER, "04-browser-after-restart")?;
         terminal(&mut d)?;
-        open_and_check(&mut d, CALCULATOR, "04-calculator-after-restart")?;
+        open_and_check(&mut d, HELP, "05-help-after-restart")?;
+        terminal(&mut d)?;
+        open_and_check(&mut d, CALCULATOR, "06-calculator-after-restart")?;
 
         // Upgrade through the ordinary command from a downloaded package.
         terminal(&mut d)?;
         let mark = d.mark();
         d.type_line(&format!("install /home/.stoatos/updates/{HELP}-{UPDATE_VERSION}.sapp --update"))?;
         d.expect("Help upgrades to the newer package", mark, "installer: installed stoat-help 1.0.1");
-        d.shot("05-help-updated")?;
+        d.shot("07-help-updated")?;
 
         // Removal must take the launcher's ability to start it with it.
         terminal(&mut d)?;
@@ -200,7 +215,7 @@ fn second_boot(image: &Path, data: &Path, evidence: &Path, memory_mib: u32, tcg:
             mark,
             "cannot launch Help: Help isn't installed. Install the Help package from Apps.",
         );
-        d.shot("06-help-removed")?;
+        d.shot("08-help-removed")?;
         Ok(())
     })();
     let log = guest.log();
@@ -225,7 +240,9 @@ fn third_boot(image: &Path, data: &Path, evidence: &Path, memory_mib: u32, tcg: 
             "cannot launch Help: Help isn't installed. Install the Help package from Apps.",
         );
         terminal(&mut d)?;
-        open_and_check(&mut d, CALCULATOR, "07-calculator-still-installed")?;
+        open_and_check(&mut d, BROWSER, "09-browser-still-installed")?;
+        terminal(&mut d)?;
+        open_and_check(&mut d, CALCULATOR, "10-calculator-still-installed")?;
         Ok(())
     })();
     let log = guest.log();

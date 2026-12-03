@@ -7,7 +7,8 @@
 //!    bootloader with "High memory allocator: Out of memory" (Limine's own verbose output);
 //! 2. the *same image* must boot at 512 MiB, which shows the cause is the memory layout of
 //!    the small machine and not a damaged archive or kernel;
-//! 3. an initramfs at the build budget (`MODULE_BUDGET_KIB`) must boot at 128 MiB.
+//! 3. the shipped product image must reach the desktop at 128 MiB;
+//! 4. an initramfs at the build budget (`MODULE_BUDGET_KIB`) must boot at 128 MiB.
 //!
 //! If Limine, OVMF or QEMU change so that (1) no longer fails, the scenario says so, because
 //! the budget constants may then be too strict and should be re-measured.
@@ -104,6 +105,15 @@ pub fn run(release: bool, tcg: bool) -> Result<()> {
     // Baseline size of the initramfs without padding, so the padded sizes are exact.
     let base_image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("stoatos-bootlimit-base.img"), &[])?;
     let base_kib = std::fs::metadata(util::build_dir().join("initramfs.tar"))?.len() as usize / 1024;
+    // The shipped image, not only the padded boundary image, must bring up the
+    // desktop on the 128 MiB configuration. Its data volume is the normal
+    // provisioning path and carries the Browser package.
+    let product_log = boot_to_desktop(&base_image, 128, &evidence, "product-128", tcg)?;
+    report.check(
+        &format!("the shipped {base_kib} KiB product image reaches the desktop at 128 MiB"),
+        product_log.contains("desktop ready") && !product_log.contains("KERNEL PANIC") && !product_log.contains("KERNEL EXCEPTION"),
+        "",
+    );
     drop(base_image);
     let padded = |target_kib: usize| -> Result<(std::path::PathBuf, usize)> {
         // One tar member adds a 512-byte header and pads its body to 512.

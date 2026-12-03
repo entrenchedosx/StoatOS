@@ -1,0 +1,11 @@
+START bootlimit 01:29:58
+EXIT bootlimit 0 01:31:50
+START pkgflow 01:31:50
+EXIT pkgflow 0 01:34:18
+START apps 01:34:18
+EXIT apps 0 01:37:29
+START visual 01:37:29
+EXIT visual 0 01:38:24
+START ux 01:38:24
+EXIT ux 0 01:46:40
+ALL DONE 01:46:40

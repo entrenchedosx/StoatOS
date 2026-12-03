@@ -1,0 +1,16 @@
+Pre-change product initramfs (before Browser was packaged)
+Reported by: kernel 9509 KiB ..., initramfs 2565 KiB, boot payload 5764 KiB
+Archive: 2,627,584 bytes
+Largest packed members observed with tarfile:
+
+  1111871 bin/stoat-browser.elf.z
+   268302 bin/stoat-terminal.elf.z
+   217644 bin/stoat-files.elf.z
+   213667 bin/stoat-notes.elf.z
+   210000 bin/stoat-image.elf.z
+   172201 bin/stoat-installer.elf.z
+   114322 bin/stoat-settings.elf.z
+   103922 bin/stoat-processes.elf.z
+    13443 bin/c-httpget.elf.z
+    13197 bin/platform-demo.elf.z
+    13155 bin/c-nettest.elf.z

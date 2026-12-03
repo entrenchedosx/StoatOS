@@ -577,3 +577,40 @@ open with no `/bin` copy and through the ordinary registry, both open again
 after a full restart, Help updates 1.0.0 → 1.0.1 from a downloaded package,
 uninstalls, and stays uninstalled after a third boot while Calculator still
 opens.
+
+## Phase 64: Browser leaves the boot image (3 December 2026)
+
+The largest remaining optional executable was Browser. Its packed initramfs
+member was **1,111,871 bytes** (`bin/stoat-browser.elf.z`), keeping the product
+initramfs at **2,565 KiB** even after Code and the Help/Calculator/About set were
+already disk-backed.
+
+Browser is now a signed Desktop Publisher package in `desktoppkgs::APPS`, just
+like the other optional applications. `PRODUCT_APPS` no longer lists it;
+`AppKind::Browser::package_id()` makes the existing launcher/icon path resolve
+the installed package, and Browser's capability table was already empty. A
+fresh writable volume seeds `stoat-browser-1.0.0.sapp`, and the existing
+first-boot StoatPKG pass installs it before the desktop starts. The same
+provisioning marker prevents later reinstalls, so an uninstall remains removed.
+
+Measured with `cargo xtask image --tcg` on the same tree:
+
+| | Before | After |
+| --- | --- | --- |
+| product initramfs | 2,565 KiB | **1,478 KiB** |
+| initramfs bytes | 2,627,584 | 1,513,984 |
+| boot payload | 5,764 KiB | **4,677 KiB** |
+| Browser package on disk | — | 2,536 KiB |
+
+`MODULE_BUDGET_KIB` remains **2856 KiB** and the 128 MiB boot-limit gate is
+**8/8**, now including a boot of the shipped 1,478 KiB image to the desktop at
+128 MiB. The gate's deliberate budget image is padded to exactly 2,856 KiB to
+probe the Limine boundary; it is a test fixture, not the shipped image. The
+shipped product image is 1,478 KiB.
+
+`cargo xtask app-store --tcg --mem 512` now reports **46 checks, 0 failed** on
+three boots of one unchanged 128 MiB data volume: the initramfs contains no
+optional executable, first boot installs Browser (and the three existing
+packages), and Browser opens with no `/bin` copy on boots 1, 2 and 3. Help still
+updates and uninstalls while Browser remains installed. Raw sizes, serials and
+screenshots are in `docs/evidence/phase64-browser-package/`.

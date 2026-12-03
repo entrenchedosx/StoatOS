@@ -3332,3 +3332,90 @@ install or file open, launcher-installed rows refresh only when the launcher ope
 
 The evidence supports **no reproducible performance regression** from the package integration; it does not support a
 speedup claim. No benchmark was removed or weakened, and no source change was made to chase TCG host noise.
+
+## Phase 64 Browser moves to the persistent signed-package set (3 December 2026)
+
+The product initramfs was not actually at the 2,856 KiB limit on this tree: `cargo xtask image --tcg` reported
+**2,565 KiB**. The 2,855-2,856 KiB figure seen in `bootlimit` is a deliberately padded **budget image** that exercises
+the exact Limine boundary. The real boot image still paid for the largest application, `stoat-browser.elf.z`
+(**1,111,871 bytes** packed), even though the StoatPKG path already existed for Code and the optional desktop set.
+
+### What changed
+
+* `stoat-browser` is now a signed Desktop Publisher package in `desktoppkgs::APPS`, with package id
+  `stoat-browser` and the same launcher row, desktop icon and failure message as the built-in application.
+* `PRODUCT_APPS` no longer lists `stoat-browser`; the product/UX image builds omit `/bin/stoat-browser.elf`.
+* `AppKind::Browser::package_id()` resolves the installed package through the existing `spawn_app` fallback, so an
+  installed Browser still launches with no `/bin` copy and no added launch capability (Browser's capability table is
+  already empty).
+* A fresh writable volume seeds the Browser `.sapp` beside Help, Calculator and About. The existing first-boot
+  StoatPKG provisioning pass installs it before the desktop starts and writes the same
+  `/home/.stoatos/desktop-provisioned` marker, so a later boot does not reinstall it and an uninstall stays removed.
+* `cargo xtask app-store` now checks the Browser package as well as Help/Calculator: the initramfs absence, the
+  provisioning install, and a real window on three boots of one unchanged data image (46 checks).
+* The Security edition's desktop control now expects the complete optional package count rather than a hard-coded
+  three-application set.
+
+### Measured build sizes
+
+| | Before | After |
+| --- | ---: | ---: |
+| Product initramfs (`cargo xtask image --tcg`) | **2,565 KiB** | **1,478 KiB** |
+| Product initramfs tar bytes | 2,627,584 | 1,513,984 |
+| `bin/stoat-browser.elf.z` in initramfs | 1,111,871 bytes | **absent** |
+| Boot payload (kernel boot ELF + initramfs) | 5,764 KiB | **4,677 KiB** |
+| `MODULE_BUDGET_KIB` | 2,856 KiB | **2,856 KiB, unchanged** |
+| Browser `.sapp` on persistent storage | — | **2,536 KiB** |
+| All four optional `.sapp` files | — | 3,179 KiB |
+
+The shipped image is **1,087 KiB (42.4%) smaller** in initramfs than before this phase. The kernel boot ELF remains
+3,199 KiB and the low-memory configuration is unchanged; `cargo xtask bootlimit --tcg` still boots the 128 MiB
+configuration **8/8**, including a new check that the shipped 1,478 KiB product image reaches the desktop at 128 MiB.
+The gate's separate budget image is deliberately padded to exactly **2,856 KiB** to test the boundary, so it is not
+evidence that the shipped image is still at the limit. The product tar is
+`build/stoatos-debug-initramfs.tar`: 1,513,984 bytes, SHA-256
+`582c4cbea5b02e5b2f0e84dc924f28e9ceccdc54cc399d84b23194e3a544105b`; the image SHA-256 is
+`f989308df729f2aff74c7ea5e25e6f711071cba65f574703d9a6afc562805d54`.
+
+### Fresh persistent-disk proof
+
+`cargo xtask app-store --tcg --mem 512` built the shipped product image, created one 128 MiB data volume and booted
+that same volume three times without rebuilding either input:
+
+* the initramfs contains none of `/bin/stoat-browser.elf`, `/bin/stoat-help.elf`, `/bin/stoat-calculator.elf` or
+  `/bin/stoat-about.elf` (all four checks pass at 1,478 KiB);
+* the volume seeded four packages; first boot logged
+  `provision: installed stoat-browser 1.0.0 signed by StoatOS Desktop Publisher` and
+  `provision: desktop applications provisioning finished: 4 installed, 0 refused`;
+* Browser opened with no `/bin` copy on boot 1, boot 2 and boot 3; the kernel logged
+  `launched installed app stoat-browser 1.0.0` and the window compositor logged `Browser`; Help and Calculator still
+  opened on the later boots, and Help still updated to 1.0.1 and uninstalled while Browser remained;
+* the gate reported **46 checks, 0 failed**. Screenshots are `01-browser.png`, `04-browser-after-restart.png` and
+  `09-browser-still-installed.png` in `docs/evidence/phase64-browser-package/app-store/`.
+
+User data survived independently: `cargo xtask pkgflow --tcg --mem 512` reported **84 checks, 0 failed**, including
+Code reading its saved project setting after the update and after the reboot, and the kernel/initramfs hashes staying
+byte-identical. `cargo xtask ux --tcg --mem 512` reported **389 checks, 0 failed**, including the Notes and archive
+documents surviving a power cycle byte for byte. The settings persistence checks use the real Settings surface; no
+settings were replaced or reset by the package move.
+
+### Gates on this tree
+
+| Gate | Result | Evidence |
+| --- | --- | --- |
+| Boot limit at 128 MiB | **8 checks, 0 failed**; shipped product 1,478 KiB reaches the desktop at 128 MiB; budget boundary 2,856 KiB unchanged | `cargo xtask bootlimit --tcg`; `docs/evidence/phase64-browser-package/bootlimit/` |
+| Package flow | **84 checks, 0 failed**; Code install/update/remove/reinstall, settings after reboot, byte-identical boot inputs | `cargo xtask pkgflow --tcg --mem 512`; `docs/evidence/phase64-browser-package/pkgflow/` |
+| Apps | **68 checks, 0 failed** over two boots | `cargo xtask apps --tcg --mem 512`; `docs/evidence/phase64-browser-package/apps/` |
+| Visual | **5 checks, 0 failed**, real 1280x800 composition | `cargo xtask visual --tcg --resolution 1280x800`; `docs/evidence/phase64-browser-package/visual/` |
+| UX | **389 checks, 0 failed** over two boots | `cargo xtask ux --tcg --mem 512`; `docs/evidence/phase64-browser-package/ux/` |
+| Desktop applications | **46 checks, 0 failed** over three boots; Browser absent from initramfs and launched from disk | `cargo xtask app-store --tcg --mem 512`; `docs/evidence/phase64-browser-package/app-store/` |
+| Browser | **BLOCKED, external environment** | Missing SpiderMonkey shell `build/ext/gecko-build/dist/bin/js`; unchanged. This remains an external prerequisite, not a package-move failure |
+
+The host-side suite also passed: `cargo xtask test` reported **804 passed, 0 failed across 29 suites**; its log is
+`docs/evidence/phase64-browser-package/host-tests.log`.
+
+All commands, raw gate logs, serials, screenshots and the per-member initramfs listing are in
+`docs/evidence/phase64-browser-package/`. The build was done through the normal one-gate-at-a-time validation lock
+with QEMU TCG; no concurrency or memory settings were raised. The source change is limited to the package composition,
+the Browser package identity, the app-store gate, and the Security-edition count update; no kernel size limit was
+raised and no application was deleted.
