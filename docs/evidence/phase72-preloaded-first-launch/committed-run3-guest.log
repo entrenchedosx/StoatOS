@@ -1,0 +1,759 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: loading Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x1,0x0)
+BdsDxe: starting Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x1,0x0)
+[01;01H[01;01H[    0.000000] INFO  kernel: StoatOS 3.1.0 starting (git 9da2d04f6d clean)
+[    0.000000] INFO  boot: Limine 12.9.6 via UEFI, Limine base revision 6, HHDM 0xffff800000000000
+[    0.000000] INFO  boot: KASLR: kernel base 0xffffffffd09a9000 physical 0x2ae000 slide 0x509a9000
+[    0.000000] INFO  cpu: QEMU Virtual CPU version 2.5+ (AuthenticAMD), family 15 model 107 stepping 1
+[    0.000000] DEBUG interrupt: breakpoint at 0xffffffffd0a7233e
+[    0.000000] INFO  selftest: exceptions: ok (GDT, TSS, IDT loaded; breakpoint handled and resumed)
+[    0.000000] DEBUG memory: map 0x000000000-0x0000a0000      640 KiB usable
+[    0.000000] DEBUG memory: map 0x000100000-0x0002ae000     1720 KiB usable
+[    0.000000] DEBUG memory: map 0x0002ae000-0x000800000     5448 KiB kernel+modules
+[    0.000000] DEBUG memory: map 0x000800000-0x000808000       32 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x000808000-0x00080b000       12 KiB usable
+[    0.000000] DEBUG memory: map 0x00080b000-0x00080c000        4 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x00080c000-0x000811000       20 KiB usable
+[    0.000000] DEBUG memory: map 0x000811000-0x000900000      956 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x000900000-0x001780000    14848 KiB bootloader
+[    0.000000] DEBUG memory: map 0x001780000-0x0018ad000     1204 KiB usable
+[    0.000000] DEBUG memory: map 0x0018ad000-0x0018af000        8 KiB bootloader
+[    0.000000] DEBUG memory: map 0x0018af000-0x001a21000     1480 KiB kernel+modules
+[    0.000000] DEBUG memory: map 0x001a21000-0x001d6c000     3372 KiB bootloader
+[    0.000000] DEBUG memory: map 0x001d6c000-0x003b6c000    30720 KiB usable
+[    0.000000] DEBUG memory: map 0x003b6c000-0x003bb6000      296 KiB bootloader
+[    0.000000] DEBUG memory: map 0x003bb6000-0x005c7b000    33556 KiB usable
+[    0.000000] DEBUG memory: map 0x005c7b000-0x006a41000    14104 KiB bootloader
+[    0.000000] DEBUG memory: map 0x006a41000-0x006b02000      772 KiB reserved-mapped
+[    0.000000] DEBUG memory: map 0x006b02000-0x0074ed000    10156 KiB bootloader
+[    0.000000] DEBUG memory: map 0x0074ed000-0x0076ed000     2048 KiB reserved-mapped
+[    0.000000] DEBUG memory: map 0x0076ed000-0x00776d000      512 KiB reserved
+[    0.000000] DEBUG memory: map 0x00776d000-0x00777f000       72 KiB acpi-reclaimable
+[    0.000000] DEBUG memory: map 0x00777f000-0x0077ff000      512 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x0077ff000-0x007e45000     6424 KiB bootloader
+[    0.000000] DEBUG memory: map 0x007e45000-0x007e46000        4 KiB usable
+[    0.000000] DEBUG memory: map 0x007e46000-0x007eb0000      424 KiB bootloader
+[    0.000000] DEBUG memory: map 0x007eb0000-0x007eb4000       16 KiB reserved
+[    0.000000] DEBUG memory: map 0x007eb4000-0x007eb6000        8 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x007eb6000-0x007ef4000      248 KiB bootloader
+[    0.000000] DEBUG memory: map 0x007ef4000-0x007f78000      528 KiB reserved-mapped
+[    0.000000] DEBUG memory: map 0x007f78000-0x008000000      544 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x080000000-0x0803e8000     4000 KiB framebuffer
+[    0.000000] DEBUG memory: map 0x0e0000000-0x0f0000000   262144 KiB reserved
+[    0.000000] DEBUG memory: map 0x0ffc00000-0x100000000     4096 KiB reserved
+[    0.000000] DEBUG memory: map 0xfd00000000-0x10000000000 12582912 KiB reserved
+[    0.000000] INFO  frames: 66 MiB usable RAM, 32326 frames tracked, 16808 free (65 MiB); bitmap 4 KiB at 0x100000
+[    0.000000] INFO  paging: kernel page tables active: direct map 127 MiB, image 5256 KiB, framebuffer 4000 KiB (PML4 0x101000)
+[    0.000000] INFO  heap: kernel heap online: 16 MiB at 0xffffa00000000000
+[    0.000000] INFO  acpi: ACPI rev 2 XSDT: 6 table(s), 1 enabled CPU(s), 1 IOAPIC(s), 1 ECAM range(s), HPET true
+[    0.000000] INFO  selftest: acpi ok: RSDP and firmware tables validated
+[    0.000000] INFO  pci: ECAM segment 0 buses 0-255 at 0xe0000000; probing bus 0 and bridge secondary buses
+[    0.000000] INFO  pci: 0000:00:00.0 vendor=8086 device=29c0 class=0600 name=host-bridge irq=255/0 bars=-,-,-,-,-,-
+[    0.000000] INFO  pci: 0000:00:01.0 vendor=1af4 device=1001 class=0100 name=storage irq=10/1 bars=io:0x6080,mem:0x81044000,-,-,mem:0xc000000000:pref:64,-
+[    0.000000] INFO  pci: 0000:00:02.0 vendor=1af4 device=1001 class=0100 name=storage irq=11/1 bars=io:0x6000,mem:0x81043000,-,-,-,-
+[    0.000000] INFO  pci: 0000:00:03.0 vendor=1af4 device=1000 class=0200 name=network irq=11/1 bars=io:0x6160,mem:0x81042000,-,-,-,-
+[    0.000000] INFO  pci: 0000:00:04.0 vendor=1234 device=1111 class=0300 name=display irq=255/0 bars=mem:0x80000000:pref,-,mem:0x81041000,-,-,-
+[    0.000000] INFO  pci: 0000:00:1f.0 vendor=8086 device=2918 class=0601 name=isa-bridge irq=255/0 bars=-,-,-,-,-,-
+[    0.000000] INFO  pci: 0000:00:1f.2 vendor=8086 device=2922 class=0106 name=sata irq=10/1 bars=-,-,-,-,io:0x6140,mem:0x81040000
+[    0.000000] INFO  pci: 0000:00:1f.3 vendor=8086 device=2930 class=0c05 name=other irq=10/1 bars=-,-,-,-,io:0x6100,-
+[    0.000000] INFO  pci: discovered 8 device(s) on 1 bus(es); ECAM segment 0 0-255 at 0xe0000000
+[    0.000000] INFO  storage: ahci controller 0000:00:1f.2: cap=0xc0141f05 version=0x80000000 ports=0x3f; capability probe only
+[    0.000000] INFO  selftest: pci ok: 8 device(s) enumerated
+[    0.000000] INFO  ioapic: 1 IOAPIC(s) identified; routing available, no GSI programmed yet
+[    0.000000] INFO  selftest: frames: ok (2048 allocations, contiguous 2 MiB, zeroing)
+[    0.000000] INFO  selftest: paging: ok (map, translate, unmap, double-map rejected)
+[    0.000000] INFO  selftest: cow: ok (last fork reference returns its frames)
+[    0.000000] INFO  selftest: cow: ok (file mapping quota and rollback)
+[    0.000000] INFO  selftest: user layout: ok (stack/mmap/TLS/thread slides randomized, 80 distinct stacks)
+[    0.000000] INFO  selftest: user layout: 80 distinct stack layouts in 128 draws
+[    0.000000] INFO  selftest: protections: ok (W^X sections, NX, stack guards, SMEP=unsupported SMAP=unsupported CR4=0x20)
+[    0.000000] INFO  selftest: heap: ok (peak 20482 KiB, grew 16384 -> 36868 KiB, no leaks)
+[    0.000000] INFO  selftest: memory: all self-tests passed
+[    0.000000] INFO  selftest: driver MMIO bounds: PASS (hostile NVMe stride and xHCI capability windows rejected)
+[    0.000000] INFO  selftest: unix sockets: ok (slot reuse, stale ids, EOF, poll, listener teardown)
+[    0.000000] INFO  time: TSC calibrated against PIT channel 2: 3714 MHz
+[    0.000000] INFO  ahci: controller 0000:00:1f.2 BAR5=0x81040000 version=0x10000 cap=0xc0141f05 ports=0x3f; initialized (polling)
+[    0.000000] INFO  ahci: port 0: SSTS=0x0 SIG=0xffffffff CMD=0x6 TFD=0x7f
+[    0.000000] INFO  ahci: port 1: SSTS=0x0 SIG=0xffffffff CMD=0x6 TFD=0x7f
+[    0.000000] INFO  ahci: port 2: SSTS=0x113 SIG=0xffffffff CMD=0x6 TFD=0x7f
+[    0.000000] INFO  ahci: port 3: SSTS=0x0 SIG=0xffffffff CMD=0x6 TFD=0x7f
+[    0.000000] INFO  ahci: port 4: SSTS=0x0 SIG=0xffffffff CMD=0x6 TFD=0x7f
+[    0.000000] INFO  ahci: port 5: SSTS=0x0 SIG=0xffffffff CMD=0x6 TFD=0x7f
+[    0.000000] WARN  ahci: port 2: unsupported device signature 0xeb140101 (before start 0xffffffff); only SATA disks are accepted
+[    0.000000] DEBUG pci: released 0000:00:1f.2
+[    0.000000] DEBUG pci: released 0000:00:1f.2 BAR 5
+[    0.000000] INFO  ac97: no AC'97 audio function on bus 0
+[    0.000000] INFO  vfs: initramfs unpacked: 43 files, 0 directories, 3486323 bytes
+[    0.000000] INFO  virtio-blk: PCI command 0x0007, interrupt line 10 pin 1
+[    0.000000] INFO  virtio-blk: claimed PCI 0000:00:01.0 and BAR 0 (Some(Io { base: 24704 })) exclusively
+[    0.000000] DEBUG pci: released 0000:00:01.0
+[    0.000000] DEBUG pci: released 0000:00:01.0 BAR 0
+[    0.000000] INFO  virtio-blk: PCI command 0x0007, interrupt line 11 pin 1
+[    0.000000] INFO  virtio-blk: claimed PCI 0000:00:02.0 and BAR 0 (Some(Io { base: 24576 })) exclusively
+[    0.000000] INFO  virtio-blk: STOATDATA at 00:02.0, 262144 sectors; flush negotiated, 8 requests in flight
+[    0.000000] INFO  block: STOATDATA sector 0 read through common interface: head=[53, 54, 4f, 41, 43, 4f, 57, 32]
+[    0.000000] INFO  installer: partition_table=none destructive=disabled read_only=true
+[    0.000000] INFO  storage: persistent /home mounted (stoat-cow-v2, 134217728 bytes); synchronous flush on mutation
+[    0.000000] INFO  vfs: mounted ramfs at /
+[    0.000000] INFO  vfs: mounted stoat-cow-v2 at /home
+[    0.000000] INFO  vfs: mounted sysfs at /sys
+[    0.000000] INFO  sysfs: /sys/acpi: 851 bytes readable
+[    0.000000] INFO  sysfs: /sys/pci: 1548 bytes readable
+[    0.000000] INFO  sysfs: /sys/net: 19 bytes readable
+[    0.000000] INFO  sysfs: /sys/install: 381 bytes readable
+[    0.000000] INFO  sysfs: /sys/block: 198 bytes readable
+[    0.000000] INFO  sysfs: /sys/usb: 57 bytes readable
+[    0.000000] INFO  sysfs: /sys/audio: 136 bytes readable
+[    0.000000] INFO  sysfs: /sys/interrupts: 338 bytes readable
+[    0.000000] INFO  sysfs: /sys/cpu: 141 bytes readable
+[    0.000000] INFO  block: block-devices:
+[    0.000000] INFO  block: name=STOATDATA controller=virtio-blk driver=stoat-virtio-blk address=0000:00:02.0 sectors=262144 logical_sector=512 physical_sector=512 read_only=false flush=true state=mounted-cowfs
+[    0.000000] INFO  vfs: root filesystem ready (43 files from the initramfs)
+[    0.000000] INFO  interrupt: legacy IRQ 0 claimed by legacy
+[    0.000000] INFO  time: system tick at 1000 Hz; RTC reads 2026-12-03 22:36:36 UTC
+[    0.000000] INFO  random: seeded: 0 RDRAND words, 4096/4096 useful jitter samples (256 bits, timing jitter only - not strong)
+[    0.000000] INFO  apic: local APIC XApic, id 0, version 0x50014
+[    0.000000] INFO  smp: BSP apic_id=0; 1 processor(s) detected, 1 online
+[    0.000000] INFO  smp: 0 secondary processor(s) online
+[    0.000000] INFO  virtio-blk: completion interrupt: MSI-X vector 0x50 to local APIC 0
+[    0.000000] INFO  display: 1280x800 32 bpp framebuffer, write-combined
+[    0.000000] INFO  interrupt: legacy IRQ 1 claimed by legacy
+[    0.000000] INFO  interrupt: legacy IRQ 12 claimed by legacy
+[    0.000000] INFO  ps2: keyboard: true, mouse: true (wheel: true), scancode set 1 via controller translation
+[    0.000000] INFO  ps2: pointer: relative PS/2; the emulator must grab the host mouse
+[    0.050992] INFO  selftest: timer: ok (50 ticks in ~65 ms)
+[    0.051992] INFO  virtio-blk: completion interrupt verified (1 so far, polled_during_verify=0)
+[    0.051992] INFO  memory: reclaimed 49208 KiB of bootloader memory
+[    0.052991] INFO  desktop: glass quality Auto -> Balanced Glass
+[    0.313952] INFO  desktop: wallpaper "Forest" rendered in 261 ms
+[    0.313952] INFO  desktop: settings in force: accent Sage, wallpaper Forest, pointer speed 16/16, clock 24-hour, mode dark
+[    0.318951] INFO  desktop: desktop folder has 0 item(s): ; restored 0 icon position(s)
+[    0.320951] INFO  desktop: dock pins: Files, Terminal
+[    0.320951] INFO  desktop: layout: screen=1280x800 panel_h=30 taskbar_y=734 launcher_button=60,15 launcher_panel=8,34,352,690 launcher_row0=184,127 launcher_row_pitch=46 launcher_restart=99,691 launcher_shutdown=269,691 shortcut0=66,88 shortcut_pitch=94 title_h=36 button_w=30 button_h=24 button_margin=8 button_gap=4
+[    0.322950] INFO  virtio-net: legacy device at 00:03.0, MAC 52:54:00:12:34:56, queue size 256, link up
+[    0.322950] INFO  net: DHCP started on 52:54:00:12:34:56
+[    0.323950] INFO  virtio-net: tx slot=0 len=304 head=0
+[    0.324950] WARN  net: DHCP lease lost
+[    0.324950] INFO  virtio-net: receive interrupt: MSI-X vector 0x51 to local APIC 0
+[    0.324950] INFO  net: interface ready (state configuring)
+[    0.328949] INFO  loader: load 4427 us (parse 61 space 2094 map 136 copy 192 stack 1674 tls 268) 36 frames
+[    0.328949] INFO  process: spawn pid=1 parent=0 worker-a entry=0x400000 cr3=0x932000 tp=0x7e000a430040 traced=false
+[    0.329949] INFO  process: spawn pid=2 parent=0 worker-b entry=0x400000 cr3=0x956000 tp=0x7e0024350040 traced=false
+[    0.329949] INFO  process: spawn pid=3 parent=0 syscall-test entry=0x400000 cr3=0x97a000 tp=0x7e002b5d0040 traced=false
+[    0.330949] INFO  process: spawn pid=4 parent=0 fault-test entry=0x400000 cr3=0x9a1000 tp=0x7e00047e0040 traced=false
+[    0.330949] INFO  process: spawn pid=5 parent=0 stoat-status entry=0x400000 cr3=0x9c5000 tp=0x7e0012e60040 traced=false
+[    0.330949] INFO  process: spawn pid=6 parent=0 platform-demo entry=0x400000 cr3=0x9ea000 tp=0x7e000bd51000 traced=false
+[    0.331949] INFO  process: scheduler active: 4-tick quantum, 128 process slots, 64 threads per process, 1 CPU(s) online
+[    0.333949] INFO  process: ring3: entered pid=1 tid=1 worker-a cs=0x23 fsbase=0x7e000a430040
+[    0.333949] INFO  user: pid=1 tid=1 worker-a: worker-a started cpu-bound
+[    0.474091] INFO  process: ring3: entered pid=2 tid=2 worker-b cs=0x23 fsbase=0x7e0024350040
+[    0.474443] INFO  user: pid=2 tid=2 worker-b: worker-b started cpu-bound
+[    0.478965] INFO  process: ring3: entered pid=3 tid=3 syscall-test cs=0x23 fsbase=0x7e002b5d0040
+[    0.484917] INFO  process: ring3: entered pid=4 tid=4 fault-test cs=0x23 fsbase=0x7e00047e0040
+[    0.485113] INFO  user: pid=4 tid=4 fault-test: fault-test provoking supervisor page fault
+[    0.485381] WARN  process: fault contained: pid=4 fault-test vector=14 rip=0x400031 error=0x4 cr2=0xffffffff80000000 rax=0xffffffff80000000 rsp=0x7fffff6fef60 fsbase=0x7e00047e0040
+[    0.485771] INFO  process: exit pid=4 fault-test status=142 preemptions=0 threads=1
+[    0.487074] INFO  process: ring3: entered pid=5 tid=5 stoat-status cs=0x23 fsbase=0x7e0012e60040
+[    0.487555] INFO  process: ring3: entered pid=6 tid=6 platform-demo cs=0x23 fsbase=0x7e000bd51000
+[    0.489487] INFO  user: pid=6 tid=6 platform-demo: platform-demo clock PASS samples=1024 elapsed_us=915 minimum_delta_us=1
+[    0.559541] INFO  selftest: kernel threads: ok (spawn, sleep/wake, exit, join and slot reuse on 6 guarded stacks)
+[    0.610582] INFO  pkg: trusted publishers: 2
+[    0.657053] INFO  user: pid=6 tid=6 platform-demo: platform-demo memory PASS arenas before=1183744 peak=5378048 after=2232320 large=4194304 reclaimed
+[    0.658463] INFO  process: thread pid=6 tid=7 entry=0x400c20 stack=0x7feff87d0000 tp=0x7e000bd61000
+[    0.658798] INFO  process: thread pid=6 tid=8 entry=0x400c20 stack=0x7feff87b0000 tp=0x7e000bd71000
+[    0.659036] INFO  process: thread pid=6 tid=9 entry=0x400c20 stack=0x7feff8790000 tp=0x7e000bd81000
+[    0.659268] INFO  process: thread pid=6 tid=10 entry=0x400c20 stack=0x7feff8770000 tp=0x7e000bd91000
+[    0.659658] INFO  process: ring3: entered pid=6 tid=7 platform-demo-thread-1 cs=0x23 fsbase=0x7e000bd61000
+[    0.660049] INFO  process: ring3: entered pid=6 tid=8 platform-demo-thread-2 cs=0x23 fsbase=0x7e000bd71000
+[    0.660259] INFO  process: ring3: entered pid=6 tid=9 platform-demo-thread-3 cs=0x23 fsbase=0x7e000bd81000
+[    0.660465] INFO  process: ring3: entered pid=6 tid=10 platform-demo-thread-4 cs=0x23 fsbase=0x7e000bd91000
+[    0.694046] INFO  user: pid=1 tid=1 worker-a: worker FPU isolation PASS x87 XMM15
+[    0.694228] INFO  user: pid=1 tid=1 worker-a: worker-a cpu-bound complete
+[    0.704940] INFO  process: thread exit tid=7 pid=6 platform-demo-thread-1 status=0 live=4
+[    0.710075] INFO  process: thread exit tid=8 pid=6 platform-demo-thread-2 status=0 live=3
+[    0.715335] INFO  process: thread exit tid=9 pid=6 platform-demo-thread-3 status=0 live=2
+[    0.720660] INFO  process: thread exit tid=10 pid=6 platform-demo-thread-4 status=0 live=1
+[    0.725154] INFO  user: pid=1 tid=1 worker-a: worker-a woke and exiting
+[    0.725343] INFO  process: exit pid=1 worker-a status=0 preemptions=14 threads=1
+[    0.732326] INFO  user: pid=6 tid=6 platform-demo: platform-demo mutex-wake-chain PASS waiters=4
+[    0.742392] INFO  process: thread pid=6 tid=11 entry=0x401690 stack=0x7feff87d0000 tp=0x7e000bd61000
+[    0.742748] INFO  process: thread pid=6 tid=12 entry=0x401690 stack=0x7feff87b0000 tp=0x7e000bd71000
+[    0.743045] INFO  process: thread pid=6 tid=13 entry=0x401690 stack=0x7feff8790000 tp=0x7e000bd81000
+[    0.743342] INFO  process: thread pid=6 tid=14 entry=0x401690 stack=0x7feff8770000 tp=0x7e000bd91000
+[    0.743728] INFO  process: ring3: entered pid=6 tid=11 platform-demo-thread-1 cs=0x23 fsbase=0x7e000bd61000
+[    0.743995] INFO  process: ring3: entered pid=6 tid=12 platform-demo-thread-2 cs=0x23 fsbase=0x7e000bd71000
+[    0.744256] INFO  process: ring3: entered pid=6 tid=13 platform-demo-thread-3 cs=0x23 fsbase=0x7e000bd81000
+[    0.744469] INFO  process: ring3: entered pid=6 tid=14 platform-demo-thread-4 cs=0x23 fsbase=0x7e000bd91000
+[    0.752714] INFO  process: thread exit tid=11 pid=6 platform-demo-thread-1 status=0 live=4
+[    0.753005] INFO  process: thread exit tid=12 pid=6 platform-demo-thread-2 status=0 live=3
+[    0.753207] INFO  process: thread exit tid=13 pid=6 platform-demo-thread-3 status=0 live=2
+[    0.753406] INFO  process: thread exit tid=14 pid=6 platform-demo-thread-4 status=0 live=1
+[    0.763365] INFO  process: thread pid=6 tid=15 entry=0x401690 stack=0x7feff87d0000 tp=0x7e000bd61000
+[    0.763609] INFO  process: thread pid=6 tid=16 entry=0x401690 stack=0x7feff87b0000 tp=0x7e000bd71000
+[    0.763826] INFO  process: thread pid=6 tid=17 entry=0x401690 stack=0x7feff8790000 tp=0x7e000bd81000
+[    0.764042] INFO  process: thread pid=6 tid=18 entry=0x401690 stack=0x7feff8770000 tp=0x7e000bd91000
+[    0.764255] INFO  process: ring3: entered pid=6 tid=15 platform-demo-thread-1 cs=0x23 fsbase=0x7e000bd61000
+[    0.764467] INFO  process: ring3: entered pid=6 tid=16 platform-demo-thread-2 cs=0x23 fsbase=0x7e000bd71000
+[    0.764677] INFO  process: ring3: entered pid=6 tid=17 platform-demo-thread-3 cs=0x23 fsbase=0x7e000bd81000
+[    0.764919] INFO  process: ring3: entered pid=6 tid=18 platform-demo-thread-4 cs=0x23 fsbase=0x7e000bd91000
+[    0.773880] INFO  process: thread exit tid=15 pid=6 platform-demo-thread-1 status=0 live=4
+[    0.774157] INFO  process: thread exit tid=16 pid=6 platform-demo-thread-2 status=0 live=3
+[    0.774357] INFO  process: thread exit tid=17 pid=6 platform-demo-thread-3 status=0 live=2
+[    0.774555] INFO  process: thread exit tid=18 pid=6 platform-demo-thread-4 status=0 live=1
+[    0.824089] INFO  user: pid=2 tid=2 worker-b: worker FPU isolation PASS x87 XMM15
+[    0.824308] INFO  user: pid=2 tid=2 worker-b: worker-b cpu-bound complete
+[    0.857223] INFO  user: pid=2 tid=2 worker-b: worker-b woke and exiting
+[    0.857411] INFO  process: exit pid=2 worker-b status=0 preemptions=24 threads=1
+[    0.861007] INFO  provision: installed stoat-about 1.0.0 signed by StoatOS Desktop Publisher
+[    1.230068] INFO  provision: installed stoat-browser 1.0.0 signed by StoatOS Desktop Publisher
+[    1.276612] INFO  provision: installed stoat-calculator 1.0.0 signed by StoatOS Desktop Publisher
+[    1.330824] INFO  provision: installed stoat-help 1.0.0 signed by StoatOS Desktop Publisher
+[    1.333964] INFO  provision: first-boot marker written to /home/.stoatos/desktop-provisioned
+[    1.334178] INFO  provision: desktop applications provisioning finished: 4 installed, 0 refused
+[    1.360128] INFO  provision: browser package already installed; recorded its provisioning marker
+[    1.368559] INFO  process: spawn pid=7 parent=0 stoat-terminal entry=0x400000 cr3=0xc27000 tp=0x7e002d210040 traced=false
+[    1.369152] INFO  gui: launched stoat-terminal as isolated pid=7 arg=
+[    1.369360] INFO  gui: launch Terminal pid=7; waiting for user window
+[    1.369504] INFO  kernel: boot complete
+[    1.373335] INFO  virtio-net: tx slot=0 len=316 head=0
+[    1.374543] INFO  process: spawn pid=8 parent=3 fault-test entry=0x400000 cr3=0xcdd000 tp=0x7e0012220040 traced=false
+[    1.375435] INFO  process: ring3: entered pid=7 tid=19 stoat-terminal cs=0x23 fsbase=0x7e002d210040
+[    1.378031] INFO  user: pid=7 tid=19 stoat-terminal: terminal: metrics: cell=8 line_h=19 padding=12
+[    1.383065] INFO  gui: create pid=7 handle=1 client=760x440 kind=0
+[    1.384548] INFO  process: reaped pid=1 worker-a freed_frames=36 free_before=18752 free_after=18788
+[    1.384819] INFO  process: reaped pid=2 worker-b freed_frames=36 free_before=18788 free_after=18824
+[    1.385038] INFO  process: reaped pid=4 fault-test freed_frames=36 free_before=18824 free_after=18860
+[    1.387929] INFO  wm: open window 1 "Terminal — ~" at (150, 70) 762x477
+[    1.388833] INFO  wm: focus window 1
+[    1.389521] INFO  gui: attached pid=7 handle=1 window=1 kind=0
+[    1.399516] INFO  desktop: task window=1 rect=695,742,48,44
+[    1.433613] INFO  gui: shared surface pid=7 handle=1 760x440 run=654 pages
+[    1.435000] INFO  user: pid=7 tid=19 stoat-terminal: app: Terminal running in Ring 3 PID 7 handle 1
+[    1.436786] INFO  wm: title window 1 "Terminal — ~"
+[    1.444421] INFO  process: ring3: entered pid=8 tid=20 fault-test cs=0x23 fsbase=0x7e0012220040
+[    1.444629] INFO  user: pid=8 tid=20 fault-test: fault-test provoking supervisor page fault
+[    1.462003] INFO  desktop: first frame presented; desktop ready
+[    1.477706] INFO  net: DHCP lease 10.0.2.15/24 gateway 10.0.2.2 dns 10.0.2.3
+[    1.494025] WARN  process: fault contained: pid=8 fault-test vector=14 rip=0x400031 error=0x4 cr2=0xffffffff80000000 rax=0xffffffff80000000 rsp=0x7ffffe6fef70 fsbase=0x7e0012220040
+[    1.494345] INFO  process: exit pid=8 fault-test status=142 preemptions=1 threads=1
+[    1.497471] INFO  process: spawn pid=9 parent=3 fault-test entry=0x400000 cr3=0x936000 tp=0x7e00052a0040 traced=false
+[    1.497964] INFO  user: pid=6 tid=6 platform-demo: platform-demo PASS threads=8 tls=8 mutex condvar futex-timeout join-reuse fs
+[    1.498269] INFO  process: exit pid=6 platform-demo status=0 preemptions=7 threads=1
+[    1.498551] INFO  process: ring3: entered pid=9 tid=21 fault-test cs=0x23 fsbase=0x7e00052a0040
+[    1.498733] INFO  user: pid=9 tid=21 fault-test: fault-test provoking supervisor page fault
+[    1.498917] WARN  process: fault contained: pid=9 fault-test vector=14 rip=0x400031 error=0x4 cr2=0xffffffff80000000 rax=0xffffffff80000000 rsp=0x7ffffbdfef70 fsbase=0x7e00052a0040
+[    1.499149] INFO  process: exit pid=9 fault-test status=142 preemptions=0 threads=1
+[    1.556814] INFO  process: spawn pid=10 parent=3 fault-null entry=0x400000 cr3=0x95a000 tp=0x7e0020f70040 traced=false
+[    1.557262] INFO  process: ring3: entered pid=10 tid=22 fault-null cs=0x23 fsbase=0x7e0020f70040
+[    1.557539] INFO  user: pid=10 tid=22 fault-null: isolation probe started
+[    1.557741] WARN  process: fault contained: pid=10 fault-null vector=14 rip=0x40002c error=0x4 cr2=0x0 rax=0x0 rsp=0x7ffffc9fef70 fsbase=0x7e0020f70040
+[    1.558030] INFO  process: exit pid=10 fault-null status=142 preemptions=0 threads=1
+[    1.558497] INFO  process: spawn pid=11 parent=3 fault-write entry=0x400000 cr3=0x9a5000 tp=0x7e003d440040 traced=false
+[    1.558807] INFO  process: ring3: entered pid=11 tid=23 fault-write cs=0x23 fsbase=0x7e003d440040
+[    1.558997] INFO  user: pid=11 tid=23 fault-write: isolation probe started
+[    1.559157] WARN  process: fault contained: pid=11 fault-write vector=14 rip=0x40002f error=0x7 cr2=0x400000 rax=0x400000 rsp=0x7ffffc7fef70 fsbase=0x7e003d440040
+[    1.559378] INFO  process: exit pid=11 fault-write status=142 preemptions=0 threads=1
+[    1.559800] INFO  process: spawn pid=12 parent=3 fault-nx entry=0x400000 cr3=0xd09000 tp=0x7e00282a0040 traced=false
+[    1.560093] INFO  process: ring3: entered pid=12 tid=24 fault-nx cs=0x23 fsbase=0x7e00282a0040
+[    1.560284] INFO  user: pid=12 tid=24 fault-nx: isolation probe started
+[    1.560517] WARN  process: fault contained: pid=12 fault-nx vector=14 rip=0x100015c00000 error=0x15 cr2=0x100015c00000 rax=0x100015c00000 rsp=0x7ffffe5fef58 fsbase=0x7e00282a0040
+[    1.560741] INFO  process: exit pid=12 fault-nx status=142 preemptions=0 threads=1
+[    1.561155] INFO  process: spawn pid=13 parent=3 fault-syscall entry=0x400000 cr3=0xd32000 tp=0x7e0034740040 traced=false
+[    1.561459] INFO  process: ring3: entered pid=13 tid=25 fault-syscall cs=0x23 fsbase=0x7e0034740040
+[    1.561678] INFO  user: pid=13 tid=25 fault-syscall: isolation probe started
+[    1.561846] WARN  process: fault contained: pid=13 fault-syscall vector=6 rip=0x40002a error=0x0 cr2=0x100015c00000 rax=0x18 rsp=0x7ffff89fef70 fsbase=0x7e0034740040
+[    1.562076] INFO  process: exit pid=13 fault-syscall status=134 preemptions=0 threads=1
+[    1.562485] INFO  process: spawn pid=14 parent=3 fault-privileged entry=0x400000 cr3=0xd56000 tp=0x7e0024120040 traced=false
+[    1.562782] INFO  process: ring3: entered pid=14 tid=26 fault-privileged cs=0x23 fsbase=0x7e0024120040
+[    1.562991] INFO  user: pid=14 tid=26 fault-privileged: isolation probe started
+[    1.563147] WARN  process: fault contained: pid=14 fault-privileged vector=13 rip=0x40002a error=0x0 cr2=0x100015c00000 rax=0x18 rsp=0x7ffff8ffef60 fsbase=0x7e0024120040
+[    1.563372] INFO  process: exit pid=14 fault-privileged status=141 preemptions=0 threads=1
+[    1.563631] INFO  user: pid=3 tid=3 syscall-test: isolation probes PASS null write NX syscall privileged
+[    1.563859] INFO  user: pid=3 tid=3 syscall-test: panic-safety probes PASS mmap mremap mprotect munmap madvise sigaltstack shm socket gui abi
+[    1.564083] INFO  user: pid=3 tid=3 syscall-test: syscall-test PASS pointers filesystem allocation sleep ABI
+[    1.564316] INFO  process: exit pid=3 syscall-test status=0 preemptions=1 threads=1
+[    1.603962] INFO  process: reaped pid=3 syscall-test freed_frames=42 free_before=17981 free_after=18023
+[    1.604282] INFO  process: reaped pid=6 platform-demo freed_frames=310 free_before=18023 free_after=18333
+[    1.604523] INFO  process: reaped pid=8 fault-test freed_frames=36 free_before=18333 free_after=18369
+[    1.604752] INFO  process: reaped pid=9 fault-test freed_frames=36 free_before=18369 free_after=18405
+[    1.604982] INFO  process: reaped pid=10 fault-null freed_frames=36 free_before=18405 free_after=18441
+[    1.605219] INFO  process: reaped pid=11 fault-write freed_frames=36 free_before=18441 free_after=18477
+[    1.605458] INFO  process: reaped pid=12 fault-nx freed_frames=41 free_before=18477 free_after=18518
+[    1.605691] INFO  process: reaped pid=13 fault-syscall freed_frames=36 free_before=18518 free_after=18554
+[    1.605928] INFO  process: reaped pid=14 fault-privileged freed_frames=36 free_before=18554 free_after=18590
+[    1.606246] INFO  selftest: preemption fairness: worker-a=14 worker-b=24 (both workers were preempted by the timer, fairly)
+[    1.606473] INFO  selftest: userspace: verified (Ring3, syscall validation, timer preemption, fault containment, frame cleanup, graphical IPC, threads/TLS)
+[    2.124747] INFO  wm: window 1 motion settled after 7 frame(s)
+[    2.163820] INFO  glass-body: built frame=150,70,762,477 backdrop=116,36,830,545 read=0,0,830,545 clip=0,0,1280,649
+[    2.392330] INFO  desktop: bench frames=8 sampled=1 preempted=8 total_us=0 mean_us=0 p50_us=0 p95_us=0 p99_us=0 max_us=0 total_all_us=730973 mean_all_us=91371 p95_all_us=111502 p99_all_us=111502 max_all_us=111502 paint_mean_us=0 paint_max_us=0 present_mean_us=0 present_max_us=0 allocs=279 regions=8 busy_us=772312 wall_us=1006000 backdrop_us=7571 windows_us=64632 glass_us=77 chrome_us=18141 damage_rects=1 damage_px=501022
+[    2.549178] INFO  desktop: compose: 9 frame(s), mean 81319 us, max 111502 us, paint max 110790 us, present max 1733 us, 445374 px/frame, glass grid 279 KiB, Balanced Glass
+[    2.549628] INFO  desktop: glass cache: 2 piece(s) reused, 363664 px since boot, 1 rebuilt
+[    2.549923] INFO  desktop: liquid: 16 surface(s), per surface grid 1697 us, lens 7629 us, write 5981 us, all 15318 us
+[    2.550195] INFO  desktop: paint: backdrop 6731 us, windows 57496 us (shadow 488, glass 79, content 890, light 249, occlusion 22, extra 5, scan 19, setup 55687), chrome 16127 us per frame, paths animated 6 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 445374 px in 471974 px
+[    2.551023] INFO  desktop: chrome: panel 14544 us, dock 622+467+182+101 us (shadow/glass/items/light), overlays 12 us, drag 25 us, cursor 32 us per frame
+[    2.551451] INFO  desktop: log: 30 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 354 us max
+[    3.395050] INFO  desktop: bench frames=3 sampled=3 preempted=0 total_us=1773 mean_us=591 p50_us=901 p95_us=901 p99_us=901 max_us=901 total_all_us=1773 mean_all_us=591 p95_all_us=901 p99_all_us=901 max_all_us=901 paint_mean_us=574 paint_max_us=890 present_mean_us=16 present_max_us=27 allocs=0 regions=3 busy_us=12769 wall_us=1003000 backdrop_us=0 windows_us=25 glass_us=8 chrome_us=7 damage_rects=1 damage_px=3515
+[    3.662936] INFO  desktop: compose: 3 frame(s), mean 323 us, max 771 us, paint max 744 us, present max 27 us, 2406 px/frame, glass grid 279 KiB, Balanced Glass
+[    3.663203] INFO  desktop: glass cache: 4 piece(s) reused, 364044 px since boot, 1 rebuilt
+[    3.663436] INFO  desktop: liquid: 1 surface(s), per surface grid 0 us, lens 0 us, write 0 us, all 0 us
+[    3.663630] INFO  desktop: paint: backdrop 0 us, windows 32 us (shadow 0, glass 10, content 10, light 7, occlusion 0, extra 0, scan 0, setup 0), chrome 9 us per frame, paths animated 0 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 2406 px in 2406 px
+[    3.664188] INFO  desktop: chrome: panel 55 us, dock 0+0+0+0 us (shadow/glass/items/light), overlays 0 us, drag 0 us, cursor 0 us per frame
+[    3.664415] INFO  desktop: log: 16 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 354 us max
+[    4.400076] INFO  desktop: bench frames=3 sampled=3 preempted=0 total_us=416 mean_us=138 p50_us=222 p95_us=222 p99_us=222 max_us=222 total_all_us=416 mean_all_us=138 p95_all_us=222 p99_all_us=222 max_all_us=222 paint_mean_us=120 paint_max_us=190 present_mean_us=17 present_max_us=31 allocs=0 regions=3 busy_us=9753 wall_us=1006000 backdrop_us=0 windows_us=23 glass_us=7 chrome_us=6 damage_rects=1 damage_px=3515
+[    4.779482] INFO  desktop: compose: 3 frame(s), mean 154 us, max 222 us, paint max 190 us, present max 31 us, 2406 px/frame, glass grid 279 KiB, Balanced Glass
+[    4.779866] INFO  desktop: glass cache: 6 piece(s) reused, 364424 px since boot, 1 rebuilt
+[    4.780199] INFO  desktop: liquid: 1 surface(s), per surface grid 0 us, lens 0 us, write 0 us, all 0 us
+[    4.780489] INFO  desktop: paint: backdrop 0 us, windows 40 us (shadow 0, glass 12, content 13, light 9, occlusion 0, extra 0, scan 0, setup 0), chrome 11 us per frame, paths animated 0 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 2406 px in 2406 px
+[    4.781252] INFO  desktop: chrome: panel 52 us, dock 0+0+0+0 us (shadow/glass/items/light), overlays 1 us, drag 0 us, cursor 0 us per frame
+[    4.781478] INFO  desktop: log: 16 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 354 us max
+[    5.408267] INFO  desktop: bench frames=3 sampled=3 preempted=0 total_us=557 mean_us=185 p50_us=319 p95_us=319 p99_us=319 max_us=319 total_all_us=557 mean_all_us=185 p95_all_us=319 p99_all_us=319 max_all_us=319 paint_mean_us=165 paint_max_us=287 present_mean_us=19 present_max_us=32 allocs=0 regions=3 busy_us=9039 wall_us=1008000 backdrop_us=0 windows_us=23 glass_us=7 chrome_us=7 damage_rects=1 damage_px=3515
+[    5.900108] INFO  desktop: compose: 3 frame(s), mean 195 us, max 319 us, paint max 287 us, present max 32 us, 2406 px/frame, glass grid 279 KiB, Balanced Glass
+[    5.900676] INFO  desktop: glass cache: 8 piece(s) reused, 364804 px since boot, 1 rebuilt
+[    5.901141] INFO  desktop: liquid: 1 surface(s), per surface grid 0 us, lens 0 us, write 0 us, all 0 us
+[    5.901518] INFO  desktop: paint: backdrop 0 us, windows 48 us (shadow 0, glass 10, content 21, light 12, occlusion 0, extra 0, scan 0, setup 0), chrome 13 us per frame, paths animated 0 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 2406 px in 2406 px
+[    5.902491] INFO  desktop: chrome: panel 54 us, dock 0+0+0+0 us (shadow/glass/items/light), overlays 1 us, drag 1 us, cursor 0 us per frame
+[    5.902837] INFO  desktop: log: 16 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[    6.419300] INFO  desktop: bench frames=2 sampled=2 preempted=0 total_us=341 mean_us=170 p50_us=174 p95_us=174 p99_us=174 max_us=174 total_all_us=341 mean_all_us=170 p95_all_us=174 p99_all_us=174 max_all_us=174 paint_mean_us=146 paint_max_us=151 present_mean_us=24 present_max_us=25 allocs=0 regions=2 busy_us=12532 wall_us=1011000 backdrop_us=0 windows_us=0 glass_us=0 chrome_us=0 damage_rects=1 damage_px=6840
+[    7.000845] INFO  desktop: compose: 3 frame(s), mean 151 us, max 192 us, paint max 165 us, present max 26 us, 4623 px/frame, glass grid 279 KiB, Balanced Glass
+[    7.001420] INFO  desktop: glass cache: 9 piece(s) reused, 364994 px since boot, 1 rebuilt
+[    7.001697] INFO  desktop: liquid: 1 surface(s), per surface grid 0 us, lens 0 us, write 0 us, all 0 us
+[    7.001954] INFO  desktop: paint: backdrop 0 us, windows 15 us (shadow 0, glass 5, content 5, light 3, occlusion 0, extra 0, scan 0, setup 0), chrome 4 us per frame, paths animated 0 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 4623 px in 4623 px
+[    7.002797] INFO  desktop: chrome: panel 82 us, dock 0+0+0+0 us (shadow/glass/items/light), overlays 0 us, drag 0 us, cursor 0 us per frame
+[    7.003037] INFO  desktop: log: 16 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[    7.421986] INFO  desktop: bench frames=3 sampled=3 preempted=0 total_us=380 mean_us=126 p50_us=192 p95_us=192 p99_us=192 max_us=192 total_all_us=380 mean_all_us=126 p95_all_us=192 p99_all_us=192 max_all_us=192 paint_mean_us=110 paint_max_us=165 present_mean_us=15 present_max_us=26 allocs=0 regions=3 busy_us=12143 wall_us=1002000 backdrop_us=0 windows_us=47 glass_us=14 chrome_us=13 damage_rects=1 damage_px=190
+[    8.007897] INFO  desktop: paint warm-up regions=24 allocations=1
+[    8.008108] INFO  desktop: compose: 3 frame(s), mean 225 us, max 469 us, paint max 441 us, present max 27 us, 2406 px/frame, glass grid 279 KiB, Balanced Glass
+[    8.008377] INFO  desktop: glass cache: 11 piece(s) reused, 365374 px since boot, 1 rebuilt
+[    8.008638] INFO  desktop: liquid: 1 surface(s), per surface grid 0 us, lens 0 us, write 0 us, all 0 us
+[    8.008984] INFO  desktop: paint: backdrop 0 us, windows 36 us (shadow 0, glass 10, content 11, light 11, occlusion 0, extra 0, scan 0, setup 0), chrome 9 us per frame, paths animated 0 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 2406 px in 2406 px
+[    8.009818] INFO  desktop: chrome: panel 57 us, dock 0+0+0+0 us (shadow/glass/items/light), overlays 0 us, drag 0 us, cursor 0 us per frame
+[    8.010123] INFO  desktop: log: 16 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[    8.431510] INFO  desktop: bench frames=3 sampled=3 preempted=0 total_us=678 mean_us=226 p50_us=469 p95_us=469 p99_us=469 max_us=469 total_all_us=678 mean_all_us=226 p95_all_us=469 p99_all_us=469 max_all_us=469 paint_mean_us=208 paint_max_us=441 present_mean_us=16 present_max_us=27 allocs=0 regions=3 busy_us=11405 wall_us=1010000 backdrop_us=0 windows_us=47 glass_us=15 chrome_us=14 damage_rects=1 damage_px=190
+[    9.011474] INFO  desktop: compose: 3 frame(s), mean 124 us, max 170 us, paint max 145 us, present max 24 us, 2406 px/frame, glass grid 279 KiB, Balanced Glass
+[    9.011743] INFO  desktop: glass cache: 13 piece(s) reused, 365754 px since boot, 1 rebuilt
+[    9.011961] INFO  desktop: liquid: 1 surface(s), per surface grid 0 us, lens 0 us, write 0 us, all 0 us
+[    9.012161] INFO  desktop: paint: backdrop 0 us, windows 33 us (shadow 0, glass 10, content 10, light 7, occlusion 0, extra 0, scan 0, setup 0), chrome 9 us per frame, paths animated 0 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 2406 px in 2406 px
+[    9.012747] INFO  desktop: chrome: panel 38 us, dock 0+0+0+0 us (shadow/glass/items/light), overlays 0 us, drag 0 us, cursor 0 us per frame
+[    9.012973] INFO  desktop: log: 16 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[    9.434644] INFO  desktop: bench frames=3 sampled=3 preempted=0 total_us=373 mean_us=124 p50_us=170 p95_us=170 p99_us=170 max_us=170 total_all_us=373 mean_all_us=124 p95_all_us=170 p99_all_us=170 max_all_us=170 paint_mean_us=108 paint_max_us=145 present_mean_us=15 present_max_us=24 allocs=0 regions=3 busy_us=12388 wall_us=1003000 backdrop_us=0 windows_us=47 glass_us=14 chrome_us=14 damage_rects=1 damage_px=190
+[    9.841828] INFO  user: pid=7 tid=19 stoat-terminal: terminal: bench paint rows=22 wrapped=0 layout_us=943 draw_us=446 allocs=14 scroll_back=0
+[    9.842342] INFO  user: pid=7 tid=19 stoat-terminal: app: Terminal paint budget frames=16 allocations=187
+[    9.918419] INFO  desktop: paint budget settled regions=12 allocations=0 foreign=0 backdrop=0 windows=0 chrome=0 taskbar=0 overlays=0
+[    9.977501] INFO  desktop: taskbar hover Some(Launcher)
+[    9.994584] INFO  desktop: paint budget settled regions=20 allocations=0 foreign=0 backdrop=0 windows=0 chrome=0 taskbar=0 overlays=0
+[   10.397769] INFO  desktop: compose: 13 frame(s), mean 3504 us, max 14766 us, paint max 14603 us, present max 721 us, 62055 px/frame, glass grid 279 KiB, Balanced Glass
+[   10.398325] INFO  desktop: glass cache: 26 piece(s) reused, 1228704 px since boot, 1 rebuilt
+[   10.398679] INFO  desktop: liquid: 1 surface(s), per surface grid 209 us, lens 3022 us, write 223 us, all 3456 us
+[   10.399064] INFO  desktop: paint: backdrop 341 us, windows 2019 us (shadow 227, glass 114, content 1270, light 389, occlusion 0, extra 0, scan 0, setup 9), chrome 904 us per frame, paths animated 0 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 62055 px in 135987 px
+[   10.400120] INFO  desktop: chrome: panel 74 us, dock 396+266+95+57 us (shadow/glass/items/light), overlays 1 us, drag 1 us, cursor 8 us per frame
+[   10.400447] INFO  desktop: input: 7 pointer event(s), 0 grabbed move(s), 0 frame(s) presented carrying one, pointer->geometry p50 0 us pointer->geometry p95 0 us pointer->geometry max 0 us, geometry->present p50 0 us geometry->present p95 0 us geometry->present max 0 us
+[   10.401454] INFO  desktop: log: 0 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   10.435050] INFO  desktop: bench frames=12 sampled=12 preempted=0 total_us=45467 mean_us=3788 p50_us=1000 p95_us=14766 p99_us=14766 max_us=14766 total_all_us=45467 mean_all_us=3788 p95_all_us=14766 p99_all_us=14766 max_all_us=14766 paint_mean_us=3643 paint_max_us=14603 present_mean_us=144 present_max_us=721 allocs=0 regions=18 busy_us=74395 wall_us=1000000 backdrop_us=0 windows_us=0 glass_us=0 chrome_us=0 damage_rects=0 damage_px=0
+[   10.579930] INFO  desktop: tooltip shown: Apps · Super
+[   10.588116] INFO  desktop: pointer button event ButtonDown(Left) at (60, 15)
+[   10.591685] INFO  desktop: launcher installed entries: About, Browser, Calculator, Help
+[   10.592656] INFO  desktop: launcher opened
+[   10.592847] INFO  desktop: tooltip hidden
+[   10.704515] INFO  desktop: pointer button event ButtonUp(Left) at (60, 15)
+[   10.782917] INFO  desktop: launcher search "h" matches=4
+[   10.783616] INFO  desktop: launcher search "he" matches=3
+[   10.855127] INFO  desktop: launcher search "hel" matches=1
+[   10.927633] INFO  desktop: launcher search "help" matches=1
+[   10.997341] INFO  desktop: launcher closed
+[   10.997525] INFO  desktop: launcher: open installed app stoat-help
+[   10.998373] INFO  process: spawn pid=15 parent=0 stoat-help entry=0x400000 cr3=0xa20000 tp=0x7e001de20040 traced=false
+[   10.998803] INFO  process: launched installed app stoat-help 1.0.0 pid=15 arg= executable=preloaded
+[   10.999327] INFO  desktop: installed app stoat-help isolated pid=15
+[   11.033677] INFO  process: ring3: entered pid=15 tid=27 stoat-help cs=0x23 fsbase=0x7e001de20040
+[   11.035934] INFO  user: pid=15 tid=27 stoat-help: help: search "" -> 11 topic(s)
+[   11.036312] INFO  user: pid=15 tid=27 stoat-help: help: topic "Getting started" (1 of 11)
+[   11.040408] INFO  gui: create pid=15 handle=2 client=860x520 kind=9
+[   11.049131] INFO  wm: open window 2 "Getting started — Help" at (184, 100) 862x557
+[   11.049529] INFO  wm: focus window 2
+[   11.049649] INFO  gui: attached pid=15 handle=2 window=2 kind=9
+[   11.055782] INFO  desktop: task window=1 rect=668,742,48,44
+[   11.055948] INFO  desktop: task window=2 rect=722,742,48,44
+[   11.097244] INFO  gui: shared surface pid=15 handle=2 860x520 run=874 pages
+[   11.097764] INFO  user: pid=15 tid=27 stoat-help: app: Help running in Ring 3 PID 15 handle 2
+[   11.098692] INFO  wm: title window 2 "Getting started — Help"
+[   11.349979] INFO  wm: window 1 motion settled after 2 frame(s)
+[   11.532455] INFO  desktop: compose: 12 frame(s), mean 77326 us, max 194474 us, paint max 193252 us, present max 1758 us, 487066 px/frame, glass grid 459 KiB, Balanced Glass
+[   11.532774] INFO  desktop: glass cache: 38 piece(s) reused, 4965552 px since boot, 4 rebuilt
+[   11.533024] INFO  desktop: liquid: 24 surface(s), per surface grid 1289 us, lens 8020 us, write 5676 us, all 14990 us
+[   11.533306] INFO  desktop: paint: backdrop 7512 us, windows 40335 us (shadow 3691, glass 523, content 6751, light 2290, occlusion 7, extra 1, scan 3, setup 27058), chrome 28609 us per frame, paths animated 2 maximized 0, rects 1 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 487066 px in 487227 px
+[   11.534232] INFO  desktop: chrome: panel 4045 us, dock 3974+3517+1131+650 us (shadow/glass/items/light), overlays 14962 us, drag 38 us, cursor 25 us per frame
+[   11.534629] INFO  desktop: input: 4 pointer event(s), 0 grabbed move(s), 0 frame(s) presented carrying one, pointer->geometry p50 0 us pointer->geometry p95 0 us pointer->geometry max 0 us, geometry->present p50 0 us geometry->present p95 0 us geometry->present max 0 us
+[   11.535468] INFO  desktop: log: 0 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   11.536662] INFO  desktop: bench frames=12 sampled=2 preempted=10 total_us=12765 mean_us=6382 p50_us=5000 p95_us=7873 p99_us=7873 max_us=7873 total_all_us=927917 mean_all_us=77326 p95_all_us=194474 p99_all_us=194474 max_all_us=194474 paint_mean_us=6315 paint_max_us=7760 present_mean_us=66 present_max_us=113 allocs=56 regions=12 busy_us=959637 wall_us=1102000 backdrop_us=0 windows_us=0 glass_us=0 chrome_us=0 damage_rects=0 damage_px=0
+[   11.831034] INFO  desktop: taskbar hover None
+[   11.831281] INFO  wm: window 2 motion settled after 5 frame(s)
+[   11.897654] INFO  glass-body: built frame=184,100,862,557 backdrop=150,66,930,625 read=0,0,930,625 clip=0,0,1280,800
+[   11.962650] INFO  wm: hover window 2 button Some(Maximize)
+[   11.997526] INFO  wm: hover window 2 button Some(Close)
+[   11.997745] INFO  desktop: pointer button event ButtonDown(Left) at (1023, 118)
+[   12.057548] INFO  desktop: pointer button event ButtonUp(Left) at (1023, 118)
+[   12.058190] INFO  gui: close requested pid=15 handle=2
+[   12.069138] INFO  user: pid=15 tid=27 stoat-help: app: Help closed
+[   12.069419] INFO  process: exit pid=15 stoat-help status=0 preemptions=0 threads=1
+[   12.070078] INFO  gui: destroy pid=15 handle=2 bytes_remaining=2678784
+[   12.099964] INFO  process: reaped pid=15 stoat-help freed_frames=92 free_before=17709 free_after=18675
+[   12.100681] INFO  wm: close window 2 "Getting started — Help"
+[   12.101401] INFO  wm: focus window 1
+[   12.102042] INFO  wm: window 2 receding (1 closing)
+[   12.104826] INFO  desktop: task window=1 rect=695,742,48,44
+[   12.413687] INFO  wm: window 1 motion settled after 2 frame(s)
+[   12.492814] INFO  wm: 1 closing window(s) released
+[   12.540193] INFO  desktop: bench frames=14 sampled=5 preempted=9 total_us=78375 mean_us=15675 p50_us=3000 p95_us=45267 p99_us=45267 max_us=45267 total_all_us=884205 mean_all_us=63157 p95_all_us=153914 p99_all_us=153914 max_all_us=153914 paint_mean_us=15241 paint_max_us=44151 present_mean_us=433 present_max_us=1116 allocs=6 regions=15 busy_us=905323 wall_us=1004000 backdrop_us=4933 windows_us=49932 glass_us=504 chrome_us=7522 damage_rects=1 damage_px=433475
+[   12.588745] INFO  desktop: compose: 15 frame(s), mean 58954 us, max 153914 us, paint max 152466 us, present max 1447 us, 404590 px/frame, glass grid 459 KiB, Balanced Glass
+[   12.589016] INFO  desktop: glass cache: 66 piece(s) reused, 9472466 px since boot, 8 rebuilt
+[   12.589253] INFO  desktop: liquid: 19 surface(s), per surface grid 1774 us, lens 8150 us, write 6998 us, all 16926 us
+[   12.589477] INFO  desktop: paint: backdrop 4604 us, windows 46607 us (shadow 3526, glass 472, content 7852, light 2653, occlusion 20, extra 9204, scan 4, setup 22868), chrome 7021 us per frame, paths animated 4 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 9178 us snap 0 us (calls 0/3/0, px 0/1651422/0), damage 1 rect(s) 404590 px in 429008 px
+[   12.590123] INFO  desktop: chrome: panel 2982 us, dock 1880+1222+453+323 us (shadow/glass/items/light), overlays 2 us, drag 3 us, cursor 19 us per frame
+[   12.590340] INFO  desktop: input: 8 pointer event(s), 0 grabbed move(s), 0 frame(s) presented carrying one, pointer->geometry p50 0 us pointer->geometry p95 0 us pointer->geometry max 0 us, geometry->present p50 0 us geometry->present p95 0 us geometry->present max 0 us
+[   12.590847] INFO  desktop: log: 0 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   13.187614] INFO  user: pid=7 tid=19 stoat-terminal: terminal: bench paint rows=22 wrapped=0 layout_us=807 draw_us=349 allocs=17 scroll_back=0
+[   13.540655] INFO  desktop: bench frames=12 sampled=7 preempted=5 total_us=42793 mean_us=6113 p50_us=8841 p95_us=8841 p99_us=8841 max_us=8841 total_all_us=88973 mean_all_us=7414 p95_all_us=10114 p99_all_us=10114 max_all_us=10114 paint_mean_us=5690 paint_max_us=8301 present_mean_us=422 present_max_us=688 allocs=0 regions=12 busy_us=118420 wall_us=1000000 backdrop_us=0 windows_us=7483 glass_us=590 chrome_us=23 damage_rects=1 damage_px=304621
+[   13.614701] INFO  desktop: compose: 13 frame(s), mean 8120 us, max 10114 us, paint max 9490 us, present max 688 us, 309203 px/frame, glass grid 459 KiB, Balanced Glass
+[   13.614998] INFO  desktop: glass cache: 78 piece(s) reused, 13485266 px since boot, 8 rebuilt
+[   13.615322] INFO  desktop: liquid: 1 surface(s), per surface grid 0 us, lens 0 us, write 0 us, all 0 us
+[   13.615536] INFO  desktop: paint: backdrop 0 us, windows 7521 us (shadow 0, glass 592, content 5678, light 1243, occlusion 0, extra 0, scan 0, setup 0), chrome 23 us per frame, paths animated 0 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 309203 px in 309203 px
+[   13.616194] INFO  desktop: chrome: panel 10 us, dock 0+0+0+0 us (shadow/glass/items/light), overlays 2 us, drag 3 us, cursor 0 us per frame
+[   13.616417] INFO  desktop: log: 16 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   13.950326] INFO  user: pid=7 tid=19 stoat-terminal: terminal: exec: open calculator
+[   13.954105] INFO  process: spawn pid=16 parent=0 stoat-calculator entry=0x400000 cr3=0xa75000 tp=0x7e001dd50040 traced=false
+[   13.954898] INFO  process: launched installed app stoat-calculator 1.0.0 pid=16 arg= executable=preloaded
+[   13.955276] INFO  gui: launched stoat-calculator as isolated pid=16 (installed package stoat-calculator)
+[   13.955674] INFO  process: ring3: entered pid=16 tid=28 stoat-calculator cs=0x23 fsbase=0x7e001dd50040
+[   13.960367] INFO  gui: create pid=16 handle=3 client=330x470 kind=8
+[   13.960821] INFO  wm: open window 3 "Calculator" at (218, 130) 332x507
+[   13.961010] INFO  wm: focus window 3
+[   13.961087] INFO  gui: attached pid=16 handle=3 window=3 kind=8
+[   13.965326] INFO  desktop: task window=1 rect=668,742,48,44
+[   13.965555] INFO  desktop: task window=3 rect=722,742,48,44
+[   14.011518] INFO  gui: shared surface pid=16 handle=3 330x470 run=304 pages
+[   14.012781] INFO  user: pid=16 tid=28 stoat-calculator: app: Calculator running in Ring 3 PID 16 handle 3
+[   14.013610] INFO  wm: title window 3 "Calculator"
+[   14.316981] INFO  wm: window 1 motion settled after 3 frame(s)
+[   14.488060] INFO  desktop: taskbar hover Some(Launcher)
+[   14.591204] INFO  desktop: bench frames=12 sampled=6 preempted=6 total_us=50520 mean_us=8420 p50_us=8876 p95_us=8876 p99_us=8876 max_us=8876 total_all_us=642878 mean_all_us=53573 p95_all_us=119667 p99_all_us=119667 max_all_us=119667 paint_mean_us=7796 paint_max_us=8219 present_mean_us=623 present_max_us=717 allocs=4 regions=12 busy_us=666589 wall_us=1051000 backdrop_us=4935 windows_us=47508 glass_us=579 chrome_us=9258 damage_rects=1 damage_px=455603
+[   14.654637] INFO  desktop: compose: 11 frame(s), mean 62612 us, max 119667 us, paint max 118778 us, present max 1489 us, 433020 px/frame, glass grid 459 KiB, Balanced Glass
+[   14.654951] INFO  desktop: glass cache: 89 piece(s) reused, 17233624 px since boot, 11 rebuilt
+[   14.655221] INFO  desktop: liquid: 20 surface(s), per surface grid 1227 us, lens 6508 us, write 3987 us, all 11729 us
+[   14.655503] INFO  desktop: paint: backdrop 4601 us, windows 48620 us (shadow 2223, glass 569, content 8063, light 2023, occlusion 2, extra 1, scan 3, setup 35726), chrome 8500 us per frame, paths animated 6 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 433020 px in 537310 px
+[   14.656531] INFO  desktop: chrome: panel 5303 us, dock 1327+1152+332+255 us (shadow/glass/items/light), overlays 9 us, drag 13 us, cursor 15 us per frame
+[   14.656764] INFO  desktop: input: 3 pointer event(s), 0 grabbed move(s), 0 frame(s) presented carrying one, pointer->geometry p50 0 us pointer->geometry p95 0 us pointer->geometry max 0 us, geometry->present p50 0 us geometry->present p95 0 us geometry->present max 0 us
+[   14.657285] INFO  desktop: log: 0 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   14.661777] INFO  wm: window 3 motion settled after 7 frame(s)
+[   14.691902] INFO  glass-body: built frame=218,130,332,507 backdrop=184,96,400,575 read=0,0,400,575 clip=136,48,496,691
+[   14.968064] INFO  desktop: taskbar hover None
+[   15.066043] INFO  wm: hover window 3 button Some(Close)
+[   15.097320] INFO  glass-body: built frame=218,130,332,507 backdrop=184,96,400,575 read=0,0,400,575 clip=154,66,460,635
+[   15.105952] INFO  desktop: pointer button event ButtonDown(Left) at (527, 148)
+[   15.129510] INFO  desktop: pointer button event ButtonUp(Left) at (527, 148)
+[   15.129749] INFO  gui: close requested pid=16 handle=3
+[   15.138336] INFO  user: pid=16 tid=28 stoat-calculator: app: Calculator closed
+[   15.138589] INFO  process: exit pid=16 stoat-calculator status=0 preemptions=0 threads=1
+[   15.138824] INFO  gui: destroy pid=16 handle=3 bytes_remaining=2678784
+[   15.154568] INFO  process: reaped pid=16 stoat-calculator freed_frames=91 free_before=18365 free_after=18760
+[   15.154962] INFO  wm: close window 3 "Calculator"
+[   15.155246] INFO  wm: focus window 1
+[   15.155374] INFO  wm: window 3 receding (1 closing)
+[   15.158835] INFO  desktop: task window=1 rect=695,742,48,44
+[   15.483685] INFO  wm: window 1 motion settled after 3 frame(s)
+[   15.562574] INFO  wm: 1 closing window(s) released
+[   15.593851] INFO  desktop: bench frames=15 sampled=5 preempted=10 total_us=39630 mean_us=7926 p50_us=5000 p95_us=18948 p99_us=18948 max_us=18948 total_all_us=649591 mean_all_us=43306 p95_all_us=118088 p99_all_us=118088 max_all_us=118088 paint_mean_us=7665 paint_max_us=18387 present_mean_us=260 present_max_us=634 allocs=4 regions=16 busy_us=678498 wall_us=1002000 backdrop_us=3324 windows_us=31346 glass_us=1877 chrome_us=6653 damage_rects=1 damage_px=283279
+[   15.752317] INFO  user: pid=7 tid=19 stoat-terminal: terminal: bench paint rows=22 wrapped=0 layout_us=612 draw_us=665 allocs=17 scroll_back=0
+[   15.776366] INFO  desktop: compose: 15 frame(s), mean 39683 us, max 118088 us, paint max 117003 us, present max 1161 us, 286687 px/frame, glass grid 459 KiB, Balanced Glass
+[   15.776638] INFO  desktop: glass cache: 124 piece(s) reused, 20789552 px since boot, 17 rebuilt
+[   15.776852] INFO  desktop: liquid: 22 surface(s), per surface grid 1297 us, lens 6526 us, write 4148 us, all 11975 us
+[   15.777138] INFO  desktop: paint: backdrop 3103 us, windows 29763 us (shadow 3163, glass 1797, content 6799, light 2115, occlusion 4, extra 5906, scan 4, setup 9965), chrome 6212 us per frame, paths animated 3 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 5904 us snap 0 us (calls 0/4/0, px 0/828736/0), damage 1 rect(s) 286687 px in 347452 px
+[   15.777786] INFO  desktop: chrome: panel 4211 us, dock 969+630+169+154 us (shadow/glass/items/light), overlays 3 us, drag 4 us, cursor 21 us per frame
+[   15.778014] INFO  desktop: input: 6 pointer event(s), 0 grabbed move(s), 0 frame(s) presented carrying one, pointer->geometry p50 0 us pointer->geometry p95 0 us pointer->geometry max 0 us, geometry->present p50 0 us geometry->present p95 0 us geometry->present max 0 us
+[   15.778535] INFO  desktop: log: 0 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   16.506694] INFO  user: pid=7 tid=19 stoat-terminal: terminal: bench paint rows=22 wrapped=0 layout_us=572 draw_us=488 allocs=18 scroll_back=0
+[   16.507091] INFO  user: pid=7 tid=19 stoat-terminal: app: Terminal paint budget frames=64 allocations=1014
+[   16.601513] INFO  desktop: bench frames=18 sampled=17 preempted=1 total_us=141057 mean_us=8297 p50_us=9000 p95_us=10516 p99_us=10516 max_us=10516 total_all_us=150157 mean_all_us=8342 p95_all_us=10516 p99_all_us=10516 max_all_us=10516 paint_mean_us=7696 paint_max_us=9785 present_mean_us=600 present_max_us=783 allocs=0 regions=18 busy_us=191127 wall_us=1008000 backdrop_us=0 windows_us=7649 glass_us=609 chrome_us=53 damage_rects=1 damage_px=315131
+[   16.727169] INFO  user: pid=7 tid=19 stoat-terminal: terminal: exec: open calculator
+[   16.733393] INFO  loader: load 5519 us (parse 1094 space 1225 map 210 copy 153 stack 2574 tls 260) 85 frames
+[   16.733883] INFO  process: spawn pid=17 parent=0 stoat-calculator entry=0x400000 cr3=0x936000 tp=0x7e0005ff0040 traced=false
+[   16.734115] INFO  process: launched installed app stoat-calculator 1.0.0 pid=17 arg= executable=cached
+[   16.734296] INFO  gui: launched stoat-calculator as isolated pid=17 (installed package stoat-calculator)
+[   16.734639] INFO  process: ring3: entered pid=17 tid=29 stoat-calculator cs=0x23 fsbase=0x7e0005ff0040
+[   16.738616] INFO  gui: create pid=17 handle=4 client=330x470 kind=8
+[   16.739003] INFO  wm: open window 4 "Calculator" at (252, 160) 332x507
+[   16.739192] INFO  wm: focus window 4
+[   16.739269] INFO  gui: attached pid=17 handle=4 window=4 kind=8
+[   16.741763] INFO  desktop: task window=1 rect=668,742,48,44
+[   16.741888] INFO  desktop: task window=4 rect=722,742,48,44
+[   16.790141] INFO  gui: shared surface pid=17 handle=4 330x470 run=304 pages
+[   16.791502] INFO  user: pid=17 tid=29 stoat-calculator: app: Calculator running in Ring 3 PID 17 handle 4
+[   16.792587] INFO  wm: title window 4 "Calculator"
+[   16.836376] INFO  desktop: compose: 20 frame(s), mean 12652 us, max 94362 us, paint max 92738 us, present max 1623 us, 352502 px/frame, glass grid 459 KiB, Balanced Glass
+[   16.836656] INFO  desktop: glass cache: 143 piece(s) reused, 27172226 px since boot, 18 rebuilt
+[   16.836998] INFO  desktop: liquid: 3 surface(s), per surface grid 1459 us, lens 6921 us, write 4681 us, all 13066 us
+[   16.837414] INFO  desktop: paint: backdrop 462 us, windows 10022 us (shadow 198, glass 615, content 6427, light 1378, occlusion 0, extra 0, scan 0, setup 1394), chrome 1477 us per frame, paths animated 0 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 352502 px in 352502 px
+[   16.838175] INFO  desktop: chrome: panel 823 us, dock 266+197+73+57 us (shadow/glass/items/light), overlays 2 us, drag 3 us, cursor 28 us per frame
+[   16.838398] INFO  desktop: log: 24 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   17.120431] INFO  wm: window 1 motion settled after 3 frame(s)
+[   17.220210] INFO  desktop: taskbar hover Some(Launcher)
+[   17.413597] INFO  wm: window 4 motion settled after 6 frame(s)
+[   17.442387] INFO  glass-body: built frame=252,160,332,507 backdrop=218,126,400,575 read=0,0,400,575 clip=170,78,496,691
+[   17.602193] INFO  desktop: bench frames=9 sampled=2 preempted=7 total_us=16768 mean_us=8384 p50_us=8669 p95_us=8669 p99_us=8669 max_us=8669 total_all_us=678382 mean_all_us=75375 p95_all_us=128170 p99_all_us=128170 max_all_us=128170 paint_mean_us=7820 paint_max_us=8125 present_mean_us=563 present_max_us=583 allocs=7 regions=9 busy_us=697545 wall_us=1001000 backdrop_us=6654 windows_us=71545 glass_us=767 chrome_us=15331 damage_rects=1 damage_px=392675
+[   17.792187] INFO  desktop: taskbar hover None
+[   17.881978] INFO  desktop: compose: 10 frame(s), mean 64538 us, max 128170 us, paint max 127155 us, present max 1563 us, 284146 px/frame, glass grid 459 KiB, Balanced Glass
+[   17.882284] INFO  desktop: glass cache: 163 piece(s) reused, 29548779 px since boot, 21 rebuilt
+[   17.882775] INFO  desktop: liquid: 19 surface(s), per surface grid 1305 us, lens 6759 us, write 3726 us, all 11795 us
+[   17.883174] INFO  desktop: paint: backdrop 5077 us, windows 47980 us (shadow 3200, glass 2241, content 6431, light 1888, occlusion 6, extra 3, scan 7, setup 34193), chrome 10755 us per frame, paths animated 5 maximized 0, rects 1 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 284146 px in 469059 px
+[   17.884021] INFO  desktop: chrome: panel 4520 us, dock 2534+2083+803+555 us (shadow/glass/items/light), overlays 3 us, drag 5 us, cursor 20 us per frame
+[   17.884251] INFO  desktop: input: 5 pointer event(s), 0 grabbed move(s), 0 frame(s) presented carrying one, pointer->geometry p50 0 us pointer->geometry p95 0 us pointer->geometry max 0 us, geometry->present p50 0 us geometry->present p95 0 us geometry->present max 0 us
+[   17.884770] INFO  desktop: log: 0 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   17.885102] INFO  wm: hover window 4 button Some(Close)
+[   17.913777] INFO  glass-body: built frame=252,160,332,507 backdrop=218,126,400,575 read=0,0,400,575 clip=188,96,460,635
+[   17.922138] INFO  desktop: pointer button event ButtonDown(Left) at (561, 178)
+[   17.953804] INFO  desktop: pointer button event ButtonUp(Left) at (561, 178)
+[   17.954192] INFO  gui: close requested pid=17 handle=4
+[   17.962488] INFO  user: pid=17 tid=29 stoat-calculator: app: Calculator closed
+[   17.962733] INFO  process: exit pid=17 stoat-calculator status=0 preemptions=0 threads=1
+[   17.962977] INFO  gui: destroy pid=17 handle=4 bytes_remaining=2678784
+[   17.978539] INFO  process: reaped pid=17 stoat-calculator freed_frames=91 free_before=18365 free_after=18760
+[   17.978952] INFO  wm: close window 4 "Calculator"
+[   17.979241] INFO  wm: focus window 1
+[   17.979380] INFO  wm: window 4 receding (1 closing)
+[   17.982160] INFO  desktop: task window=1 rect=695,742,48,44
+[   18.324672] INFO  wm: window 1 motion settled after 3 frame(s)
+[   18.370315] INFO  wm: 1 closing window(s) released
+[   18.603088] INFO  desktop: bench frames=13 sampled=4 preempted=9 total_us=43765 mean_us=10941 p50_us=9000 p95_us=21561 p99_us=21561 max_us=21561 total_all_us=534878 mean_all_us=41144 p95_all_us=119469 p99_all_us=119469 max_all_us=119469 paint_mean_us=10504 paint_max_us=21024 present_mean_us=436 present_max_us=599 allocs=3 regions=16 busy_us=564668 wall_us=1000000 backdrop_us=4225 windows_us=34638 glass_us=600 chrome_us=11019 damage_rects=1 damage_px=408837
+[   18.859168] INFO  user: pid=7 tid=19 stoat-terminal: terminal: bench paint rows=22 wrapped=0 layout_us=926 draw_us=1060 allocs=17 scroll_back=0
+[   18.898369] INFO  desktop: compose: 16 frame(s), mean 32847 us, max 119469 us, paint max 118405 us, present max 1253 us, 376271 px/frame, glass grid 459 KiB, Balanced Glass
+[   18.898673] INFO  desktop: glass cache: 188 piece(s) reused, 34747115 px since boot, 25 rebuilt
+[   18.898911] INFO  desktop: liquid: 17 surface(s), per surface grid 1139 us, lens 6448 us, write 4043 us, all 11634 us
+[   18.899132] INFO  desktop: paint: backdrop 2377 us, windows 23465 us (shadow 1755, glass 653, content 7130, light 1786, occlusion 1, extra 5698, scan 2, setup 6428), chrome 6221 us per frame, paths animated 3 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 5697 us snap 0 us (calls 0/4/0, px 0/828736/0), damage 1 rect(s) 376271 px in 393859 px
+[   18.899871] INFO  desktop: chrome: panel 3871 us, dock 1005+759+276+168 us (shadow/glass/items/light), overlays 2 us, drag 4 us, cursor 29 us per frame
+[   18.900269] INFO  desktop: input: 3 pointer event(s), 0 grabbed move(s), 0 frame(s) presented carrying one, pointer->geometry p50 0 us pointer->geometry p95 0 us pointer->geometry max 0 us, geometry->present p50 0 us geometry->present p95 0 us geometry->present max 0 us
+[   18.901173] INFO  desktop: log: 0 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   19.345790] INFO  user: pid=7 tid=19 stoat-terminal: terminal: bench paint rows=22 wrapped=0 layout_us=1108 draw_us=819 allocs=18 scroll_back=0
+[   19.532831] INFO  user: pid=7 tid=19 stoat-terminal: terminal: exec: open calculator
+[   19.540811] INFO  loader: load 7521 us (parse 28 space 57 map 59 copy 7283 stack 77 tls 15) 85 frames
+[   19.541069] INFO  process: spawn pid=18 parent=0 stoat-calculator entry=0x400000 cr3=0x937000 tp=0x7e001bf80040 traced=false
+[   19.541323] INFO  process: launched installed app stoat-calculator 1.0.0 pid=18 arg= executable=cached
+[   19.541532] INFO  gui: launched stoat-calculator as isolated pid=18 (installed package stoat-calculator)
+[   19.541902] INFO  process: ring3: entered pid=18 tid=30 stoat-calculator cs=0x23 fsbase=0x7e001bf80040
+[   19.547005] INFO  gui: create pid=18 handle=5 client=330x470 kind=8
+[   19.547480] INFO  wm: open window 5 "Calculator" at (286, 190) 332x507
+[   19.547764] INFO  wm: focus window 5
+[   19.547879] INFO  gui: attached pid=18 handle=5 window=5 kind=8
+[   19.549081] INFO  gui: shared surface pid=18 handle=5 330x470 run=304 pages
+[   19.550528] INFO  user: pid=18 tid=30 stoat-calculator: app: Calculator running in Ring 3 PID 18 handle 5
+[   19.551593] INFO  wm: title window 5 "Calculator"
+[   19.568135] INFO  desktop: task window=1 rect=668,742,48,44
+[   19.568291] INFO  desktop: task window=5 rect=722,742,48,44
+[   19.646760] INFO  desktop: bench frames=28 sampled=22 preempted=6 total_us=180498 mean_us=8204 p50_us=9000 p95_us=10000 p99_us=10319 max_us=10319 total_all_us=318483 mean_all_us=11374 p95_all_us=14000 p99_all_us=78199 max_all_us=78199 paint_mean_us=7647 paint_max_us=9700 present_mean_us=557 present_max_us=762 allocs=0 regions=28 busy_us=389037 wall_us=1044000 backdrop_us=375 windows_us=9606 glass_us=638 chrome_us=1289 damage_rects=1 damage_px=351640
+[   19.917560] INFO  desktop: compose: 23 frame(s), mean 22365 us, max 133331 us, paint max 132386 us, present max 1228 us, 368456 px/frame, glass grid 459 KiB, Balanced Glass
+[   19.917870] INFO  desktop: glass cache: 210 piece(s) reused, 42191137 px since boot, 28 rebuilt
+[   19.918132] INFO  desktop: liquid: 11 surface(s), per surface grid 1497 us, lens 7558 us, write 4765 us, all 13824 us
+[   19.918405] INFO  desktop: paint: backdrop 1018 us, windows 17008 us (shadow 709, glass 626, content 6220, light 1386, occlusion 0, extra 0, scan 0, setup 8057), chrome 3688 us per frame, paths animated 2 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 368456 px in 368456 px
+[   19.919097] INFO  desktop: chrome: panel 1834 us, dock 801+524+302+143 us (shadow/glass/items/light), overlays 2 us, drag 3 us, cursor 24 us per frame
+[   19.919407] INFO  desktop: log: 27 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   19.919942] INFO  wm: window 1 motion settled after 3 frame(s)
+[   20.022938] INFO  desktop: taskbar hover Some(Launcher)
+[   20.252087] INFO  wm: window 5 motion settled after 7 frame(s)
+[   20.278484] INFO  glass-body: built frame=286,190,332,507 backdrop=252,156,400,575 read=0,0,400,575 clip=204,108,496,691
+[   20.545817] INFO  desktop: taskbar hover None
+[   20.645751] INFO  wm: hover window 5 button Some(Close)
+[   20.673828] INFO  glass-body: built frame=286,190,332,507 backdrop=252,156,400,575 read=0,0,400,575 clip=222,126,460,635
+[   20.686786] INFO  desktop: bench frames=12 sampled=2 preempted=10 total_us=4361 mean_us=2180 p50_us=2000 p95_us=2518 p99_us=2518 max_us=2518 total_all_us=750510 mean_all_us=62542 p95_all_us=133331 p99_all_us=133331 max_all_us=133331 paint_mean_us=2152 paint_max_us=2489 present_mean_us=28 present_max_us=29 allocs=3 regions=15 busy_us=770224 wall_us=1040000 backdrop_us=3057 windows_us=35726 glass_us=2198 chrome_us=9217 damage_rects=1 damage_px=288582
+[   20.687546] INFO  desktop: pointer button event ButtonDown(Left) at (595, 208)
+[   20.714557] INFO  desktop: pointer button event ButtonUp(Left) at (595, 208)
+[   20.714772] INFO  gui: close requested pid=18 handle=5
+[   20.726291] INFO  user: pid=18 tid=30 stoat-calculator: app: Calculator closed
+[   20.726546] INFO  process: exit pid=18 stoat-calculator status=0 preemptions=0 threads=1
+[   20.726736] INFO  gui: destroy pid=18 handle=5 bytes_remaining=2678784
+[   20.741268] INFO  process: reaped pid=18 stoat-calculator freed_frames=91 free_before=18364 free_after=18759
+[   20.741551] INFO  wm: close window 5 "Calculator"
+[   20.741780] INFO  wm: focus window 1
+[   20.741896] INFO  wm: window 5 receding (1 closing)
+[   20.744474] INFO  desktop: task window=1 rect=695,742,48,44
+[   20.977785] INFO  desktop: compose: 14 frame(s), mean 54156 us, max 117347 us, paint max 116063 us, present max 1283 us, 345025 px/frame, glass grid 459 KiB, Balanced Glass
+[   20.978062] INFO  desktop: glass cache: 243 piece(s) reused, 45593254 px since boot, 32 rebuilt
+[   20.978279] INFO  desktop: liquid: 25 surface(s), per surface grid 1104 us, lens 6723 us, write 3231 us, all 11063 us
+[   20.978515] INFO  desktop: paint: backdrop 3468 us, windows 38618 us (shadow 3033, glass 1740, content 6067, light 1962, occlusion 5, extra 5003, scan 5, setup 20792), chrome 11403 us per frame, paths animated 6 maximized 0, rects 1 per frame, overlays dock 0 us ghosts 5000 us snap 0 us (calls 0/2/0, px 0/414368/0), damage 1 rect(s) 345025 px in 410602 px
+[   20.979278] INFO  desktop: chrome: panel 3199 us, dock 3643+2767+961+545 us (shadow/glass/items/light), overlays 3 us, drag 4 us, cursor 20 us per frame
+[   20.979503] INFO  desktop: input: 8 pointer event(s), 0 grabbed move(s), 0 frame(s) presented carrying one, pointer->geometry p50 0 us pointer->geometry p95 0 us pointer->geometry max 0 us, geometry->present p50 0 us geometry->present p95 0 us geometry->present max 0 us
+[   20.980069] INFO  desktop: log: 0 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   21.106273] INFO  wm: window 1 motion settled after 3 frame(s)
+[   21.106435] INFO  wm: 1 closing window(s) released
+[   21.624555] INFO  user: pid=7 tid=19 stoat-terminal: terminal: bench paint rows=22 wrapped=0 layout_us=597 draw_us=840 allocs=17 scroll_back=0
+[   21.703010] INFO  desktop: bench frames=15 sampled=9 preempted=6 total_us=76572 mean_us=8508 p50_us=9000 p95_us=9798 p99_us=9798 max_us=9798 total_all_us=496166 mean_all_us=33077 p95_all_us=117347 p99_all_us=117347 max_all_us=117347 paint_mean_us=7916 paint_max_us=9171 present_mean_us=590 present_max_us=836 allocs=3 regions=15 busy_us=530314 wall_us=1016000 backdrop_us=1623 windows_us=13450 glass_us=616 chrome_us=4578 damage_rects=1 damage_px=373318
+[   22.000680] INFO  desktop: compose: 17 frame(s), mean 15593 us, max 96976 us, paint max 95982 us, present max 994 us, 340314 px/frame, glass grid 459 KiB, Balanced Glass
+[   22.000987] INFO  desktop: glass cache: 259 piece(s) reused, 51001802 px since boot, 33 rebuilt
+[   22.001257] INFO  desktop: liquid: 6 surface(s), per surface grid 1145 us, lens 6180 us, write 3813 us, all 11141 us
+[   22.001525] INFO  desktop: paint: backdrop 1050 us, windows 10915 us (shadow 513, glass 569, content 5714, light 1331, occlusion 0, extra 1178, scan 0, setup 1601), chrome 2975 us per frame, paths animated 1 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 1178 us snap 0 us (calls 0/1/0, px 0/207184/0), damage 1 rect(s) 340314 px in 357485 px
+[   22.002383] INFO  desktop: chrome: panel 1578 us, dock 551+488+180+103 us (shadow/glass/items/light), overlays 2 us, drag 2 us, cursor 22 us per frame
+[   22.002664] INFO  desktop: log: 27 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   22.048032] INFO  user: pid=7 tid=19 stoat-terminal: terminal: exec: open notes
+[   22.060202] INFO  loader: load 8888 us (parse 6 space 84 map 103 copy 8600 stack 80 tls 12) 143 frames
+[   22.060449] INFO  process: spawn pid=19 parent=0 stoat-notes entry=0x400000 cr3=0x937000 tp=0x7e002ae20040 traced=false
+[   22.060676] INFO  gui: launched stoat-notes as isolated pid=19 arg=
+[   22.060819] INFO  gui: launch Notes pid=19; waiting for user window
+[   22.064408] INFO  process: ring3: entered pid=19 tid=31 stoat-notes cs=0x23 fsbase=0x7e002ae20040
+[   22.070012] INFO  gui: create pid=19 handle=6 client=640x440 kind=2
+[   22.080127] INFO  wm: open window 6 "Untitled — Notes" at (320, 220) 642x477
+[   22.080346] INFO  wm: focus window 6
+[   22.080426] INFO  gui: attached pid=19 handle=6 window=6 kind=2
+[   22.084038] INFO  desktop: task window=1 rect=668,742,48,44
+[   22.084266] INFO  desktop: task window=6 rect=722,742,48,44
+[   22.111460] INFO  gui: shared surface pid=19 handle=6 640x440 run=550 pages
+[   22.112110] INFO  user: pid=19 tid=31 stoat-notes: app: Notes running in Ring 3 PID 19 handle 6
+[   22.113020] INFO  wm: title window 6 "Untitled — Notes"
+[   22.503267] INFO  wm: window 1 motion settled after 3 frame(s)
+[   22.729286] INFO  desktop: bench frames=12 sampled=6 preempted=6 total_us=41343 mean_us=6890 p50_us=8000 p95_us=9347 p99_us=9347 max_us=9347 total_all_us=671588 mean_all_us=55965 p95_all_us=153298 p99_all_us=153298 max_all_us=153298 paint_mean_us=6356 paint_max_us=8526 present_mean_us=533 present_max_us=820 allocs=10 regions=13 busy_us=705149 wall_us=1027000 backdrop_us=6064 windows_us=76948 glass_us=498 chrome_us=20926 damage_rects=1 damage_px=576347
+[   22.730100] INFO  desktop: taskbar hover Some(Launcher)
+[   22.730321] INFO  wm: window 6 motion settled after 5 frame(s)
+[   22.781055] INFO  glass-body: built frame=320,220,642,477 backdrop=286,186,710,545 read=0,0,710,545 clip=0,0,1280,800
+[   23.004830] INFO  desktop: compose: 8 frame(s), mean 88095 us, max 153298 us, paint max 152200 us, present max 1750 us, 533915 px/frame, glass grid 459 KiB, Balanced Glass
+[   23.005275] INFO  desktop: glass cache: 269 piece(s) reused, 53588430 px since boot, 37 rebuilt
+[   23.005639] INFO  desktop: liquid: 18 surface(s), per surface grid 1638 us, lens 7878 us, write 5582 us, all 15101 us
+[   23.006052] INFO  desktop: paint: backdrop 5443 us, windows 64168 us (shadow 3309, glass 470, content 7946, light 1917, occlusion 3, extra 2, scan 4, setup 50509), chrome 17512 us per frame, paths animated 4 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 533915 px in 577716 px
+[   23.006779] INFO  desktop: chrome: panel 7546 us, dock 4516+3118+1269+807 us (shadow/glass/items/light), overlays 3 us, drag 4 us, cursor 22 us per frame
+[   23.007027] INFO  desktop: input: 2 pointer event(s), 0 grabbed move(s), 0 frame(s) presented carrying one, pointer->geometry p50 0 us pointer->geometry p95 0 us pointer->geometry max 0 us, geometry->present p50 0 us geometry->present p95 0 us geometry->present max 0 us
+[   23.007725] INFO  desktop: log: 0 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   23.286238] INFO  desktop: taskbar hover None
+[   23.385162] INFO  desktop: pointer button event ButtonDown(Left) at (450, 238)
+[   23.768205] INFO  desktop: bench frames=13 sampled=3 preempted=10 total_us=2893 mean_us=964 p50_us=1000 p95_us=2290 p99_us=2290 max_us=2290 total_all_us=535375 mean_all_us=41182 p95_all_us=74183 p99_all_us=74183 max_all_us=74183 paint_mean_us=926 paint_max_us=2267 present_mean_us=37 present_max_us=55 allocs=3 regions=16 busy_us=561839 wall_us=1039000 backdrop_us=1264 windows_us=30912 glass_us=15548 chrome_us=9076 damage_rects=1 damage_px=293152
+[   24.011445] INFO  desktop: compose: 15 frame(s), mean 46744 us, max 65633 us, paint max 64758 us, present max 1304 us, 312588 px/frame, glass grid 459 KiB, Balanced Glass
+[   24.011706] INFO  desktop: glass cache: 307 piece(s) reused, 55556025 px since boot, 37 rebuilt
+[   24.011924] INFO  desktop: liquid: 22 surface(s), per surface grid 1422 us, lens 7250 us, write 5365 us, all 14041 us
+[   24.012180] INFO  desktop: paint: backdrop 1179 us, windows 34713 us (shadow 3948, glass 17515, content 9920, light 3261, occlusion 5, extra 1, scan 8, setup 44), chrome 10199 us per frame, paths animated 0 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 312588 px in 374064 px
+[   24.012909] INFO  desktop: chrome: panel 10 us, dock 4369+3384+1302+810 us (shadow/glass/items/light), overlays 3 us, drag 4 us, cursor 25 us per frame
+[   24.013459] INFO  desktop: input: 14 pointer event(s), 9 grabbed move(s), 9 frame(s) presented carrying one, pointer->geometry p50 9500 us pointer->geometry p95 30000 us pointer->geometry max 30377 us, geometry->present p50 61000 us geometry->present p95 65500 us geometry->present max 65753 us
+[   24.014181] INFO  desktop: log: 0 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   24.786212] INFO  desktop: bench frames=17 sampled=1 preempted=17 total_us=0 mean_us=0 p50_us=0 p95_us=0 p99_us=0 max_us=0 total_all_us=1008092 mean_all_us=59299 p95_all_us=63405 p99_all_us=63405 max_all_us=63405 paint_mean_us=0 paint_max_us=0 present_mean_us=0 present_max_us=0 allocs=4 regions=18 busy_us=1017862 wall_us=1018000 backdrop_us=1009 windows_us=43330 glass_us=23370 chrome_us=13987 damage_rects=1 damage_px=364506
+[   25.021129] INFO  desktop: compose: 17 frame(s), mean 58810 us, max 63405 us, paint max 62563 us, present max 841 us, 363014 px/frame, glass grid 459 KiB, Balanced Glass
+[   25.021406] INFO  desktop: glass cache: 348 piece(s) reused, 57405356 px since boot, 37 rebuilt
+[   25.021627] INFO  desktop: liquid: 34 surface(s), per surface grid 1403 us, lens 7445 us, write 5175 us, all 14026 us
+[   25.021850] INFO  desktop: paint: backdrop 1018 us, windows 43067 us (shadow 4388, glass 23424, content 11607, light 3586, occlusion 6, extra 2, scan 5, setup 41), chrome 14007 us per frame, paths animated 0 maximized 0, rects 1 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 363014 px in 390152 px
+[   25.022550] INFO  desktop: chrome: panel 9 us, dock 6168+4880+1584+989 us (shadow/glass/items/light), overlays 3 us, drag 3 us, cursor 26 us per frame
+[   25.022799] INFO  desktop: input: 17 pointer event(s), 17 grabbed move(s), 17 frame(s) presented carrying one, pointer->geometry p50 17000 us pointer->geometry p95 32000 us pointer->geometry max 32220 us, geometry->present p50 58500 us geometry->present p95 63500 us geometry->present max 63866 us
+[   25.023684] INFO  desktop: log: 0 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   25.825555] INFO  desktop: bench frames=18 sampled=1 preempted=18 total_us=0 mean_us=0 p50_us=0 p95_us=0 p99_us=0 max_us=0 total_all_us=1029156 mean_all_us=57175 p95_all_us=61871 p99_all_us=61871 max_all_us=61871 paint_mean_us=0 paint_max_us=0 present_mean_us=0 present_max_us=0 allocs=4 regions=19 busy_us=1039329 wall_us=1039000 backdrop_us=1029 windows_us=41368 glass_us=23595 chrome_us=13818 damage_rects=1 damage_px=354899
+[   26.052747] INFO  desktop: compose: 18 frame(s), mean 56750 us, max 61251 us, paint max 60435 us, present max 932 us, 354750 px/frame, glass grid 459 KiB, Balanced Glass
+[   26.053209] INFO  desktop: glass cache: 385 piece(s) reused, 59059236 px since boot, 37 rebuilt
+[   26.053643] INFO  desktop: liquid: 36 surface(s), per surface grid 1454 us, lens 7429 us, write 5154 us, all 14040 us
+[   26.053896] INFO  desktop: paint: backdrop 995 us, windows 41414 us (shadow 4080, glass 23542, content 10323, light 3411, occlusion 4, extra 2, scan 5, setup 38), chrome 13594 us per frame, paths animated 0 maximized 0, rects 1 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 354750 px in 376392 px
+[   26.054989] INFO  desktop: chrome: panel 12 us, dock 5828+4765+1641+977 us (shadow/glass/items/light), overlays 3 us, drag 4 us, cursor 26 us per frame
+[   26.055320] INFO  desktop: input: 18 pointer event(s), 18 grabbed move(s), 18 frame(s) presented carrying one, pointer->geometry p50 15500 us pointer->geometry p95 32000 us pointer->geometry max 32336 us, geometry->present p50 56500 us geometry->present p95 61000 us geometry->present max 61354 us
+[   26.055978] INFO  desktop: log: 0 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   26.850579] INFO  desktop: bench frames=18 sampled=1 preempted=18 total_us=0 mean_us=0 p50_us=0 p95_us=0 p99_us=0 max_us=0 total_all_us=1013645 mean_all_us=56313 p95_all_us=61251 p99_all_us=61251 max_all_us=61251 paint_mean_us=0 paint_max_us=0 present_mean_us=0 present_max_us=0 allocs=4 regions=19 busy_us=1024900 wall_us=1025000 backdrop_us=978 windows_us=41164 glass_us=23605 chrome_us=13510 damage_rects=1 damage_px=358957
+[   27.067422] INFO  desktop: compose: 18 frame(s), mean 55754 us, max 59888 us, paint max 59204 us, present max 850 us, 360526 px/frame, glass grid 459 KiB, Balanced Glass
+[   27.067692] INFO  desktop: glass cache: 423 piece(s) reused, 60502137 px since boot, 37 rebuilt
+[   27.067911] INFO  desktop: liquid: 36 surface(s), per surface grid 1449 us, lens 7122 us, write 5026 us, all 13601 us
+[   27.068131] INFO  desktop: paint: backdrop 990 us, windows 40731 us (shadow 4256, glass 23149, content 9943, light 3325, occlusion 5, extra 2, scan 5, setup 38), chrome 13313 us per frame, paths animated 0 maximized 0, rects 1 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 360526 px in 388516 px
+[   27.068836] INFO  desktop: chrome: panel 16 us, dock 6034+4270+1614+1021 us (shadow/glass/items/light), overlays 3 us, drag 3 us, cursor 26 us per frame
+[   27.069061] INFO  desktop: input: 18 pointer event(s), 18 grabbed move(s), 18 frame(s) presented carrying one, pointer->geometry p50 17000 us pointer->geometry p95 34000 us pointer->geometry max 34345 us, geometry->present p50 55500 us geometry->present p95 59500 us geometry->present max 59979 us
+[   27.069609] INFO  desktop: log: 0 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   27.874026] INFO  desktop: bench frames=21 sampled=1 preempted=21 total_us=0 mean_us=0 p50_us=0 p95_us=0 p99_us=0 max_us=0 total_all_us=1014228 mean_all_us=48296 p95_all_us=55000 p99_all_us=55457 max_all_us=55457 paint_mean_us=0 paint_max_us=0 present_mean_us=0 present_max_us=0 allocs=4 regions=22 busy_us=1023400 wall_us=1023000 backdrop_us=894 windows_us=35553 glass_us=20768 chrome_us=9973 damage_rects=1 damage_px=355090
+[   28.108321] INFO  desktop: compose: 22 frame(s), mean 46928 us, max 51593 us, paint max 50996 us, present max 787 us, 353863 px/frame, glass grid 459 KiB, Balanced Glass
+[   28.108581] INFO  desktop: glass cache: 468 piece(s) reused, 62004974 px since boot, 37 rebuilt
+[   28.108814] INFO  desktop: liquid: 44 surface(s), per surface grid 1324 us, lens 5986 us, write 4557 us, all 11870 us
+[   28.109317] INFO  desktop: paint: backdrop 964 us, windows 35554 us (shadow 3357, glass 20674, content 8737, light 2740, occlusion 4, extra 1, scan 4, setup 30), chrome 9771 us per frame, paths animated 0 maximized 0, rects 1 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 353863 px in 360638 px
+[   28.110635] INFO  desktop: chrome: panel 9 us, dock 4114+3265+1379+738 us (shadow/glass/items/light), overlays 2 us, drag 3 us, cursor 22 us per frame
+[   28.110965] INFO  desktop: input: 22 pointer event(s), 22 grabbed move(s), 22 frame(s) presented carrying one, pointer->geometry p50 16000 us pointer->geometry p95 31000 us pointer->geometry max 32121 us, geometry->present p50 48000 us geometry->present p95 51500 us geometry->present max 51683 us
+[   28.111723] INFO  desktop: log: 0 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   28.876045] INFO  desktop: bench frames=20 sampled=1 preempted=20 total_us=0 mean_us=0 p50_us=0 p95_us=0 p99_us=0 max_us=0 total_all_us=991486 mean_all_us=49574 p95_all_us=54000 p99_all_us=59264 max_all_us=59264 paint_mean_us=0 paint_max_us=0 present_mean_us=0 present_max_us=0 allocs=2 regions=21 busy_us=1001882 wall_us=1002000 backdrop_us=911 windows_us=37766 glass_us=21446 chrome_us=11312 damage_rects=1 damage_px=364085
+[   29.143047] INFO  desktop: compose: 20 frame(s), mean 51213 us, max 59264 us, paint max 58675 us, present max 790 us, 364720 px/frame, glass grid 459 KiB, Balanced Glass
+[   29.143302] INFO  desktop: glass cache: 509 piece(s) reused, 63537326 px since boot, 37 rebuilt
+[   29.143516] INFO  desktop: liquid: 40 surface(s), per surface grid 1373 us, lens 6516 us, write 4668 us, all 12560 us
+[   29.143733] INFO  desktop: paint: backdrop 949 us, windows 37993 us (shadow 3764, glass 21568, content 9479, light 3135, occlusion 4, extra 1, scan 4, setup 31), chrome 11656 us per frame, paths animated 0 maximized 0, rects 1 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 364720 px in 374913 px
+[   29.144337] INFO  desktop: chrome: panel 7 us, dock 5214+3767+1487+862 us (shadow/glass/items/light), overlays 2 us, drag 3 us, cursor 22 us per frame
+[   29.144554] INFO  desktop: input: 20 pointer event(s), 20 grabbed move(s), 20 frame(s) presented carrying one, pointer->geometry p50 17000 us pointer->geometry p95 29000 us pointer->geometry max 34832 us, geometry->present p50 50500 us geometry->present p95 54500 us geometry->present max 59356 us
+[   29.145098] INFO  desktop: log: 0 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   29.917638] INFO  desktop: bench frames=18 sampled=1 preempted=18 total_us=0 mean_us=0 p50_us=0 p95_us=0 p99_us=0 max_us=0 total_all_us=1032952 mean_all_us=57386 p95_all_us=68561 p99_all_us=68561 max_all_us=68561 paint_mean_us=0 paint_max_us=0 present_mean_us=0 present_max_us=0 allocs=4 regions=19 busy_us=1041524 wall_us=1042000 backdrop_us=1051 windows_us=44149 glass_us=25365 chrome_us=13155 damage_rects=1 damage_px=365186
+[   30.194481] INFO  desktop: compose: 18 frame(s), mean 57926 us, max 68561 us, paint max 67782 us, present max 840 us, 365561 px/frame, glass grid 459 KiB, Balanced Glass
+[   30.194742] INFO  desktop: glass cache: 546 piece(s) reused, 65195020 px since boot, 37 rebuilt
+[   30.194960] INFO  desktop: liquid: 36 surface(s), per surface grid 1484 us, lens 7379 us, write 5421 us, all 14287 us
+[   30.195186] INFO  desktop: paint: backdrop 1223 us, windows 43085 us (shadow 3924, glass 24636, content 10843, light 3628, occlusion 5, extra 1, scan 4, setup 35), chrome 12927 us per frame, paths animated 0 maximized 0, rects 1 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 365561 px in 381066 px
+[   30.195811] INFO  desktop: chrome: panel 8 us, dock 6002+4196+1487+904 us (shadow/glass/items/light), overlays 2 us, drag 3 us, cursor 23 us per frame
+[   30.196034] INFO  desktop: input: 18 pointer event(s), 18 grabbed move(s), 18 frame(s) presented carrying one, pointer->geometry p50 16500 us pointer->geometry p95 30500 us pointer->geometry max 30573 us, geometry->present p50 55000 us geometry->present p95 68500 us geometry->present max 68656 us
+[   30.196669] INFO  desktop: log: 0 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   30.295221] INFO  user: pid=19 tid=31 stoat-notes: app: Notes paint budget frames=16 allocations=104
+[   30.958704] INFO  desktop: bench frames=19 sampled=1 preempted=19 total_us=0 mean_us=0 p50_us=0 p95_us=0 p99_us=0 max_us=0 total_all_us=1032185 mean_all_us=54325 p95_all_us=59988 p99_all_us=59988 max_all_us=59988 paint_mean_us=0 paint_max_us=0 present_mean_us=0 present_max_us=0 allocs=5 regions=20 busy_us=1040995 wall_us=1041000 backdrop_us=971 windows_us=39437 glass_us=21624 chrome_us=13003 damage_rects=1 damage_px=365099
+[   31.233603] INFO  desktop: compose: 19 frame(s), mean 54234 us, max 59639 us, paint max 59014 us, present max 1074 us, 365472 px/frame, glass grid 459 KiB, Balanced Glass
+[   31.233860] INFO  desktop: glass cache: 585 piece(s) reused, 67203883 px since boot, 37 rebuilt
+[   31.234071] INFO  desktop: liquid: 38 surface(s), per surface grid 1369 us, lens 6657 us, write 4658 us, all 12688 us
+[   31.234294] INFO  desktop: paint: backdrop 998 us, windows 39758 us (shadow 3764, glass 21624, content 11068, light 3252, occlusion 4, extra 1, scan 4, setup 32), chrome 12812 us per frame, paths animated 0 maximized 0, rects 1 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 365472 px in 384875 px
+[   31.234908] INFO  desktop: chrome: panel 7 us, dock 5987+3996+1510+991 us (shadow/glass/items/light), overlays 2 us, drag 3 us, cursor 24 us per frame
+[   31.235126] INFO  desktop: input: 19 pointer event(s), 19 grabbed move(s), 19 frame(s) presented carrying one, pointer->geometry p50 17000 us pointer->geometry p95 30000 us pointer->geometry max 30341 us, geometry->present p50 53500 us geometry->present p95 59500 us geometry->present max 59728 us
+[   31.235667] INFO  desktop: log: 0 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   32.005655] INFO  desktop: bench frames=19 sampled=1 preempted=19 total_us=0 mean_us=0 p50_us=0 p95_us=0 p99_us=0 max_us=0 total_all_us=1038461 mean_all_us=54655 p95_all_us=59639 p99_all_us=59639 max_all_us=59639 paint_mean_us=0 paint_max_us=0 present_mean_us=0 present_max_us=0 allocs=4 regions=20 busy_us=1046877 wall_us=1047000 backdrop_us=935 windows_us=40492 glass_us=21521 chrome_us=12560 damage_rects=1 damage_px=365636
+[   32.121680] INFO  desktop: pointer button event ButtonUp(Left) at (320, 280)
+[   32.122093] INFO  wm: moved window 6 to (190, 262)
+[   32.122231] INFO  wm: window 6 now at (190, 262) 642x477
+[   32.154844] INFO  glass-body: built frame=190,262,642,477 backdrop=156,228,710,545 read=0,0,710,545 clip=108,180,806,620
+[   32.245616] INFO  desktop: compose: 18 frame(s), mean 54931 us, max 59557 us, paint max 58746 us, present max 811 us, 365627 px/frame, glass grid 459 KiB, Balanced Glass
+[   32.245882] INFO  desktop: glass cache: 642 piece(s) reused, 70085852 px since boot, 39 rebuilt
+[   32.246098] INFO  desktop: liquid: 36 surface(s), per surface grid 1331 us, lens 6598 us, write 4709 us, all 12641 us
+[   32.246321] INFO  desktop: paint: backdrop 1007 us, windows 40586 us (shadow 4424, glass 19190, content 11036, light 3526, occlusion 4, extra 1, scan 4, setup 2394), chrome 12650 us per frame, paths animated 0 maximized 0, rects 1 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 365627 px in 392310 px
+[   32.246949] INFO  desktop: chrome: panel 11 us, dock 5537+4107+1531+933 us (shadow/glass/items/light), overlays 2 us, drag 3 us, cursor 23 us per frame
+[   32.247172] INFO  desktop: input: 17 pointer event(s), 16 grabbed move(s), 16 frame(s) presented carrying one, pointer->geometry p50 14000 us pointer->geometry p95 28500 us pointer->geometry max 28923 us, geometry->present p50 55000 us geometry->present p95 59500 us geometry->present max 59650 us
+[   32.247735] INFO  desktop: log: 0 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   32.857399] INFO  wm: window 6 motion settled after 172 frame(s)
+[   32.892785] INFO  desktop: taskbar hover Some(Launcher)
+[   33.005207] INFO  desktop: bench frames=20 sampled=8 preempted=12 total_us=234516 mean_us=29314 p50_us=33000 p95_us=34930 p99_us=34930 max_us=34930 total_all_us=718657 mean_all_us=35932 p95_all_us=56000 p99_all_us=59557 max_all_us=59557 paint_mean_us=28771 paint_max_us=34267 present_mean_us=542 present_max_us=733 allocs=0 regions=23 busy_us=729620 wall_us=1000000 backdrop_us=1073 windows_us=17769 glass_us=567 chrome_us=11530 damage_rects=1 damage_px=323974
+[   33.492806] INFO  desktop: tooltip shown: Apps · Super
+[   33.499499] INFO  desktop: compose: 19 frame(s), mean 26854 us, max 37323 us, paint max 36729 us, present max 733 us, 288846 px/frame, glass grid 459 KiB, Balanced Glass
+[   33.499746] INFO  desktop: glass cache: 704 piece(s) reused, 76611772 px since boot, 39 rebuilt
+[   33.499972] INFO  desktop: liquid: 16 surface(s), per surface grid 240 us, lens 3214 us, write 281 us, all 3738 us
+[   33.500193] INFO  desktop: paint: backdrop 1000 us, windows 15533 us (shadow 3392, glass 523, content 9090, light 2492, occlusion 3, extra 0, scan 3, setup 24), chrome 9796 us per frame, paths animated 0 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 288846 px in 336241 px
+[   33.500813] INFO  desktop: chrome: panel 38 us, dock 4361+3152+1183+813 us (shadow/glass/items/light), overlays 2 us, drag 16 us, cursor 18 us per frame
+[   33.501032] INFO  desktop: input: 2 pointer event(s), 0 grabbed move(s), 0 frame(s) presented carrying one, pointer->geometry p50 0 us pointer->geometry p95 0 us pointer->geometry max 0 us, geometry->present p50 0 us geometry->present p95 0 us geometry->present max 0 us
+[   33.501536] INFO  desktop: log: 0 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   33.528105] INFO  desktop: taskbar hover None
+[   33.528249] INFO  desktop: tooltip hidden
+[   33.669644] INFO  desktop: taskbar hover Some(Window(1))
+[   33.669907] INFO  desktop: pointer button event ButtonDown(Left) at (692, 764)
+[   33.670224] INFO  wm: focus window 1
+[   33.674677] INFO  desktop: task window=1 rect=668,742,48,44
+[   33.674798] INFO  desktop: task window=6 rect=722,742,48,44
+[   33.775956] INFO  desktop: pointer button event ButtonUp(Left) at (692, 764)
+[   33.991956] INFO  desktop: taskbar hover None
+[   33.992159] INFO  wm: window 6 motion settled after 3 frame(s)
+[   33.992294] INFO  wm: window 1 motion settled after 3 frame(s)
+[   34.105363] INFO  desktop: bench frames=14 sampled=4 preempted=10 total_us=16814 mean_us=4203 p50_us=2000 p95_us=8523 p99_us=8523 max_us=8523 total_all_us=580093 mean_all_us=41435 p95_all_us=112683 p99_all_us=112683 max_all_us=112683 paint_mean_us=4047 paint_max_us=8055 present_mean_us=156 present_max_us=468 allocs=2 regions=17 busy_us=606643 wall_us=1100000 backdrop_us=4114 windows_us=32900 glass_us=8372 chrome_us=13773 damage_rects=1 damage_px=376577
+[   34.106187] INFO  desktop: taskbar hover Some(Launcher)
+[   34.608241] INFO  desktop: taskbar hover None
+[   34.638831] INFO  desktop: compose: 14 frame(s), mean 48866 us, max 112683 us, paint max 111551 us, present max 1481 us, 377862 px/frame, glass grid 459 KiB, Balanced Glass
+[   34.639069] INFO  desktop: glass cache: 726 piece(s) reused, 79134722 px since boot, 44 rebuilt
+[   34.639278] INFO  desktop: liquid: 27 surface(s), per surface grid 1459 us, lens 6268 us, write 3815 us, all 11546 us
+[   34.639494] INFO  desktop: paint: backdrop 3993 us, windows 31273 us (shadow 3210, glass 7898, content 7764, light 2374, occlusion 3, extra 1, scan 4, setup 10011), chrome 13058 us per frame, paths animated 0 maximized 0, rects 1 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 377862 px in 500041 px
+[   34.640115] INFO  desktop: chrome: panel 4413 us, dock 3596+2613+1167+699 us (shadow/glass/items/light), overlays 2 us, drag 359 us, cursor 16 us per frame
+[   34.640353] INFO  desktop: input: 10 pointer event(s), 0 grabbed move(s), 0 frame(s) presented carrying one, pointer->geometry p50 0 us pointer->geometry p95 0 us pointer->geometry max 0 us, geometry->present p50 0 us geometry->present p95 0 us geometry->present max 0 us
+[   34.641354] INFO  desktop: log: 0 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   34.669970] INFO  user: pid=7 tid=19 stoat-terminal: terminal: bench paint rows=22 wrapped=0 layout_us=626 draw_us=1103 allocs=14 scroll_back=0
+[   35.105814] INFO  desktop: bench frames=17 sampled=11 preempted=6 total_us=52961 mean_us=4814 p50_us=8000 p95_us=13650 p99_us=13650 max_us=13650 total_all_us=201597 mean_all_us=11858 p95_all_us=88678 p99_all_us=88678 max_all_us=88678 paint_mean_us=4506 paint_max_us=12805 present_mean_us=307 present_max_us=845 allocs=0 regions=22 busy_us=234692 wall_us=1000000 backdrop_us=145 windows_us=5321 glass_us=566 chrome_us=34 damage_rects=1 damage_px=215824
+[   35.593741] INFO  user: pid=7 tid=19 stoat-terminal: terminal: bench paint rows=22 wrapped=0 layout_us=1022 draw_us=1145 allocs=14 scroll_back=0
+[   35.667213] INFO  desktop: compose: 23 frame(s), mean 6562 us, max 13650 us, paint max 12805 us, present max 845 us, 262223 px/frame, glass grid 459 KiB, Balanced Glass
+[   35.667488] INFO  desktop: glass cache: 752 piece(s) reused, 85161914 px since boot, 44 rebuilt
+[   35.667698] INFO  desktop: liquid: 1 surface(s), per surface grid 0 us, lens 0 us, write 0 us, all 0 us
+[   35.667911] INFO  desktop: paint: backdrop 88 us, windows 6006 us (shadow 8, glass 557, content 4434, light 999, occlusion 0, extra 0, scan 0, setup 0), chrome 33 us per frame, paths animated 0 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 262223 px in 263726 px
+[   35.668476] INFO  desktop: chrome: panel 6 us, dock 0+0+0+0 us (shadow/glass/items/light), overlays 1 us, drag 0 us, cursor 19 us per frame
+[   35.668692] INFO  desktop: input: 22 pointer event(s), 0 grabbed move(s), 0 frame(s) presented carrying one, pointer->geometry p50 0 us pointer->geometry p95 0 us pointer->geometry max 0 us, geometry->present p50 0 us geometry->present p95 0 us geometry->present max 0 us
+[   35.669183] INFO  desktop: log: 0 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   36.114569] INFO  desktop: bench frames=17 sampled=17 preempted=0 total_us=122776 mean_us=7222 p50_us=8000 p95_us=8153 p99_us=8153 max_us=8153 total_all_us=122776 mean_all_us=7222 p95_all_us=8153 p99_all_us=8153 max_all_us=8153 paint_mean_us=6763 paint_max_us=7663 present_mean_us=458 present_max_us=509 allocs=0 regions=17 busy_us=154305 wall_us=1009000 backdrop_us=0 windows_us=6282 glass_us=481 chrome_us=28 damage_rects=1 damage_px=293455
+[   36.469958] INFO  user: pid=7 tid=19 stoat-terminal: terminal: bench paint rows=22 wrapped=0 layout_us=882 draw_us=57904 allocs=14 scroll_back=0
+[   36.735800] INFO  desktop: compose: 17 frame(s), mean 7190 us, max 8153 us, paint max 7663 us, present max 501 us, 315131 px/frame, glass grid 459 KiB, Balanced Glass
+[   36.736059] INFO  desktop: glass cache: 768 piece(s) reused, 90512314 px since boot, 44 rebuilt
+[   36.736268] INFO  desktop: liquid: 1 surface(s), per surface grid 0 us, lens 0 us, write 0 us, all 0 us
+[   36.736476] INFO  desktop: paint: backdrop 0 us, windows 6673 us (shadow 0, glass 519, content 5030, light 1117, occlusion 0, extra 0, scan 0, setup 0), chrome 31 us per frame, paths animated 0 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 315131 px in 315131 px
+[   36.737042] INFO  desktop: chrome: panel 10 us, dock 0+0+0+0 us (shadow/glass/items/light), overlays 1 us, drag 1 us, cursor 18 us per frame
+[   36.737256] INFO  desktop: input: 18 pointer event(s), 0 grabbed move(s), 0 frame(s) presented carrying one, pointer->geometry p50 0 us pointer->geometry p95 0 us pointer->geometry max 0 us, geometry->present p50 0 us geometry->present p95 0 us geometry->present max 0 us
+[   36.737739] INFO  desktop: log: 0 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   37.124399] INFO  desktop: bench frames=15 sampled=14 preempted=1 total_us=98076 mean_us=7005 p50_us=7850 p95_us=7850 p99_us=7850 max_us=7850 total_all_us=107521 mean_all_us=7168 p95_all_us=9445 p99_all_us=9445 max_all_us=9445 paint_mean_us=6564 paint_max_us=7380 present_mean_us=440 present_max_us=501 allocs=0 regions=15 busy_us=140511 wall_us=1010000 backdrop_us=0 windows_us=6141 glass_us=738 chrome_us=24 damage_rects=1 damage_px=279806
+[   37.235777] INFO  user: pid=7 tid=19 stoat-terminal: terminal: bench paint rows=22 wrapped=0 layout_us=551 draw_us=935 allocs=14 scroll_back=0
+[   37.775108] INFO  desktop: compose: 17 frame(s), mean 7639 us, max 10319 us, paint max 9555 us, present max 763 us, 315131 px/frame, glass grid 459 KiB, Balanced Glass
+[   37.775394] INFO  desktop: glass cache: 784 piece(s) reused, 95862714 px since boot, 44 rebuilt
+[   37.775608] INFO  desktop: liquid: 1 surface(s), per surface grid 0 us, lens 0 us, write 0 us, all 0 us
+[   37.775828] INFO  desktop: paint: backdrop 0 us, windows 7109 us (shadow 0, glass 598, content 5302, light 1202, occlusion 0, extra 0, scan 0, setup 0), chrome 30 us per frame, paths animated 0 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 315131 px in 315131 px
+[   37.776392] INFO  desktop: chrome: panel 7 us, dock 0+0+0+0 us (shadow/glass/items/light), overlays 1 us, drag 0 us, cursor 18 us per frame
+[   37.776608] INFO  desktop: input: 18 pointer event(s), 0 grabbed move(s), 0 frame(s) presented carrying one, pointer->geometry p50 0 us pointer->geometry p95 0 us pointer->geometry max 0 us, geometry->present p50 0 us geometry->present p95 0 us geometry->present max 0 us
+[   37.777094] INFO  desktop: log: 0 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 527 us max
+[   38.106277] INFO  user: pid=7 tid=19 stoat-terminal: terminal: bench paint rows=22 wrapped=0 layout_us=691 draw_us=1154 allocs=14 scroll_back=0
+[   38.137637] INFO  desktop: bench frames=17 sampled=16 preempted=1 total_us=130422 mean_us=8151 p50_us=8000 p95_us=10760 p99_us=10760 max_us=10760 total_all_us=139212 mean_all_us=8188 p95_all_us=10760 p99_all_us=10760 max_all_us=10760 paint_mean_us=7638 paint_max_us=10242 present_mean_us=512 present_max_us=763 allocs=0 regions=18 busy_us=177253 wall_us=1013000 backdrop_us=119 windows_us=7460 glass_us=568 chrome_us=56 damage_rects=1 damage_px=335540

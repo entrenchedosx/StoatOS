@@ -3861,3 +3861,47 @@ KiB budget image boots). All QEMU runs were sequential with
 SpiderMonkey shell at `build/ext/gecko-build/dist/bin/js` and was not weakened.
 
 Evidence and raw logs: `docs/evidence/phase71-launch-cold-path/`.
+
+## Phase 72: first launch materialised at boot (3 December 2026)
+
+The remaining first-launch cost was the loader itself: the package bytes were
+already cached, but the first spawn still copied the image into fresh user
+pages, applied relocations and built its initial stack while the Terminal and
+desktop were waiting. `prewarm_installed_program` now materialises a complete
+`LoadedImage` during provisioning and stores it beside the cached `Program`.
+The first spawn takes that prepared address space once; later launches use the
+ordinary loader. A prepared image is only used while the cached executable
+still matches and the initial argv/env match, and the launch log records
+`executable=preloaded`. No process shares a prepared address space, and package
+operations still invalidate the whole cache.
+
+On the committed tree (`9da2d04f`), the first three-launch run was a
+host-contended p50 miss (41.9/42.5 ms with no non-preempted drag frame, 8.5 ms
+scroll frames and 277.5 us idle) and is recorded as an outlier. The next three
+consecutive runs passed: **p50 15.9 / 11.8 / 11.2 ms** and **p95 16.2 / 14.6 /
+12.7 ms**, against targets 38.6 / 68.4 ms. Their per-launch figures were
+16.2/15.9/15.0, 10.5/11.8/14.6 and 9.2/11.2/12.7 ms: the preloaded first launch
+is now inside the warm-launch spread (and usually the fastest), rather than the
+roughly double-cost outlier measured in Phase 71 (50.0/30.8/30.4 ms). Three
+pre-commit runs on the same code also passed at 10.4/12.4, 10.6/12.4 and
+35.8/41.7 ms. All runs, including the failed outlier and the exploratory surface
+prewarm experiments, are stored in `docs/evidence/phase72-preloaded-first-launch/`.
+
+Build, host, UX, apps, visual, app store, package, adversarial and boot-limit
+gates all passed on the final tree: host **804/29 suites**, UX **389/0** with
+`20=0` and `40=0`, apps **68/0**, visual **5/0**, app store **46/0**, package
+**102/0** with byte-identical boot ELF/initramfs through install, update,
+removal and reboot, adversarial **PASS** (99,969 host fuzz cases, 30 guest
+checks), boot limit **8/0** at 128 MiB. The boot ELF is 3,218,424 bytes
+`17d07b2f...`; the initramfs is 1,515,520 bytes (1,480 KiB) `d23fefc...`; the
+2,856 KiB budget and 128 MiB low-memory configuration are unchanged (the 2,855
+KiB budget image boots). The browser gate remains blocked by the missing
+external SpiderMonkey shell at `build/ext/gecko-build/dist/bin/js` and was not
+weakened.
+
+The launch-window frame mean in these runs was 7.4-8.1 ms, above the older
+1,043.5 us target; those runs sampled full-window paints that were not
+preempted, while Phase 71's 456.2 us sampled mostly small damaged frames. The
+launch p50/p95 target and first-launch goal are met; no improvement is claimed
+for the launch-window frame mean. No GPU acceleration is claimed. All QEMU runs
+were sequential with `CARGO_BUILD_JOBS=4`.

@@ -1,0 +1,4 @@
+boot_elf D:\TigerOS_main\build\pkgflow-boot.elf 3218424 bytes 17d07b2f874723876cc843287002a883873aa54b031b5b353defb7f2daa77253
+initramfs D:\TigerOS_main\build\initramfs.tar 1515520 bytes d23fefc0f7d55b331d1efa542079d2943ffa25c4dc773f2e160c7661b1af6397
+image D:\TigerOS_main\build\stoatos-pkgflow.img 69206016 bytes 0758459ac7683e2289d92633d4ace1f5c22f7bc9726459970fbaf163e8332d02
+initramfs_kib 1480
