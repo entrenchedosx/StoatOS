@@ -59,9 +59,11 @@ static RING: SpinLock<RingLog<RING_BYTES>> = SpinLock::new("kernel-log", RingLog
 static WIRE: SpinLock<()> = SpinLock::new("kernel-wire", ());
 
 /// Room for output that has been produced but not yet accepted by the UART.
-/// Boot writes about 26 KiB of log, so the queue is sized to hold a whole boot
-/// burst; a full queue falls back to writing directly.
-const PENDING_BYTES: usize = 32 * 1024;
+/// Boot writes about 26 KiB of log, so this holds a whole boot burst with
+/// headroom; a full queue falls back to writing directly. Keeping the queue a
+/// page smaller than the old 32 KiB leaves the Limine low-memory budget a full
+/// page for kernel code after the package-launch ABI was added.
+const PENDING_BYTES: usize = 28 * 1024;
 /// Most bytes one call hands to the UART. A larger chunk holds the pending
 /// lock (interrupts disabled) for longer without carrying more output, because
 /// the transmitter accepts only what its FIFO can take.

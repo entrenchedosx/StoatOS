@@ -11,7 +11,7 @@
 //! use the Linux x86-64 values, which keeps ported source code unchanged.
 
 pub const ABI_MAJOR: u32 = 1;
-pub const ABI_MINOR: u32 = 21;
+pub const ABI_MINOR: u32 = 22;
 
 /// Syscall numbers added by ABI 1.1.
 pub mod syscall {
@@ -163,8 +163,13 @@ pub mod syscall {
     /// works on genuine instructions. Zero clears it.
     pub const SET_GS_BASE: u64 = 136;
 
+    /// ABI 1.22: launch an installed package by id, with an optional argument.
+    /// Requires the same LAUNCH capability as `LAUNCH_APP`; the launched
+    /// package still runs with no capabilities of its own.
+    pub const LAUNCH_PACKAGE: u64 = 137;
+
     /// Every ABI 1.x call with its C-header name, for the consistency test.
-    pub const ALL: [(&str, u64); 80] = [
+    pub const ALL: [(&str, u64); 81] = [
         ("ABI_INFO", ABI_INFO),
         ("OPEN", OPEN),
         ("CLOSE", CLOSE),
@@ -245,6 +250,7 @@ pub mod syscall {
         ("TRACE_BREAK", TRACE_BREAK),
         ("TRACE_KILL", TRACE_KILL),
         ("SET_GS_BASE", SET_GS_BASE),
+        ("LAUNCH_PACKAGE", LAUNCH_PACKAGE),
     ];
 }
 
@@ -619,6 +625,11 @@ pub mod feature {
     /// address (ABI 1.21), the primitive a Windows TEB needs for `gs:[0x58]`
     /// TLS indexing. It is not an emulation and grants no kernel access.
     pub const GS_BASE: u64 = 1 << 30;
+    /// `LAUNCH_PACKAGE` starts an installed package by id and passes it one
+    /// optional argument, for file associations declared by third-party
+    /// packages (ABI 1.22). It requires `caps::LAUNCH` and grants the launched
+    /// program no capability.
+    pub const PACKAGE_LAUNCH: u64 = 1 << 31;
     pub const ALL: u64 = FILE_DESCRIPTORS
         | SPAWNV
         | PIPES
@@ -649,7 +660,8 @@ pub mod feature {
         | TIMERS
         | SOCKET_OPTIONS
         | TRACING
-        | GS_BASE;
+        | GS_BASE
+        | PACKAGE_LAUNCH;
 }
 
 pub const MAX_FDS: usize = 128;
@@ -959,7 +971,7 @@ mod tests {
         let info = AbiInfo::current();
         assert_eq!(AbiInfo::from_bytes(&info.to_bytes()), info);
         assert_eq!((info.major, info.minor), (u64::from(ABI_MAJOR), u64::from(ABI_MINOR)));
-        assert_eq!(info.features.count_ones(), 31);
+        assert_eq!(info.features.count_ones(), 32);
     }
 
     #[test]

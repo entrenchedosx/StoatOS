@@ -2542,6 +2542,21 @@ fn user_bytes(s: &Scheduler, addr: u64, len: u64) -> Result<Vec<u8>, i64> {
     Ok(bytes)
 }
 
+/// A package id accepted by the public StoatPKG naming rules. Ids are not
+/// paths, so this does not normalize or follow anything; `spawn_installed`
+/// still loads only a complete signed installation from the registry.
+fn user_package_id(s: &Scheduler, ptr: u64, len: u64) -> Result<String, i64> {
+    if len == 0 || len > 64 {
+        return Err(-22);
+    }
+    let bytes = user_bytes(s, ptr, len)?;
+    let text = core::str::from_utf8(&bytes).map_err(|_| -22i64)?;
+    if !stoat_pkg::valid_id(text) {
+        return Err(-22);
+    }
+    Ok(String::from(text))
+}
+
 /// Browser addresses keep their scheme. Files uses `archive:` with a payload
 /// that still needs filesystem path normalization and the usual read policy.
 fn user_launch_arg(s: &Scheduler, kind: crate::apps::AppKind, ptr: u64, len: u64) -> Result<String, i64> {
@@ -3080,6 +3095,16 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                     s.tasks[i].gs_base = a;
                     Ok(0)
                 }
+            }
+            // ABI 1.22: start an installed package by id with at most one
+            // path argument. This is how a file association declared by a
+            // third-party package reaches its executable without adding a
+            // fixed AppKind to the kernel. The package itself gets no caps.
+            137 => {
+                require(&s, caps::LAUNCH)?;
+                let id = user_package_id(&s, a, b)?;
+                let arg = if d == 0 { None } else { Some(user_path(&s, c, d)?) };
+                shell_request(crate::apps::package_request(&id, arg.as_deref()))
             }
             123 => mremap_call(&mut s, leader, a, b, c, d, e),
             // ABI 1.20: debugging is limited to a child this process started

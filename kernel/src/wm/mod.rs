@@ -968,6 +968,11 @@ impl WindowManager {
                 Request::Open { kind, arg } => {
                     self.open(kind, arg.as_deref(), env);
                 }
+                Request::OpenPackage { id, arg } => {
+                    if let Ok(pid) = crate::process::spawn_installed(&id, arg.as_deref()) {
+                        crate::log::info!("wm", "opened installed package {id} isolated pid={pid}");
+                    }
+                }
                 Request::CloseWindow => self.close(from, env),
                 Request::Shutdown => actions.push(SystemAction::Shutdown),
                 Request::Reboot => actions.push(SystemAction::Reboot),

@@ -158,6 +158,11 @@ struct stoat_recvfrom2 {
  * the CPU; it is not a software emulation. The address must be in the user
  * half and 16-byte aligned. Zero clears the base. */
 #define STOAT_SYS_SET_GS_BASE 136
+
+/* ABI 1.22: launch an installed package by id. `id` and `arg` are explicit
+ * byte ranges; an empty argument range means no argument. Requires the LAUNCH
+ * capability. The launched package receives no capability. */
+#define STOAT_SYS_LAUNCH_PACKAGE 137
 static inline long stoat_syscall(long number, long a, long b, long c, long d);
 static inline int stoat_set_gs_base(void *base)
 {

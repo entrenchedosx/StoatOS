@@ -183,6 +183,13 @@ pub enum Request {
         kind: AppKind,
         arg: Option<String>,
     },
+    /// Start a signed installed package by id, for an association declared by
+    /// a package that has no fixed `AppKind`. The kernel checks the caller's
+    /// LAUNCH capability; the launched package receives none.
+    OpenPackage {
+        id: String,
+        arg: Option<String>,
+    },
     CloseWindow,
     Shutdown,
     Reboot,
@@ -235,6 +242,12 @@ impl<'a> AppCtx<'a> {
     }
     pub fn open(&mut self, kind: AppKind, arg: Option<&str>) {
         self.request(Request::Open { kind, arg: arg.map(String::from) });
+    }
+    /// Starts an installed package through the same validated path the
+    /// launcher uses. This is only for associations declared by signed
+    /// packages; the package runs with no capabilities.
+    pub fn open_package(&mut self, id: &str, arg: Option<&str>) {
+        self.request(Request::OpenPackage { id: String::from(id), arg: arg.map(String::from) });
     }
     /// Stores a typed file list on the central clipboard. The kernel copies the
     /// encoded payload, so it outlives this process and every later paste

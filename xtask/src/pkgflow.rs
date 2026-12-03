@@ -36,6 +36,9 @@ const V1: &str = "1.0.0";
 const V2: &str = "1.0.1";
 const SETTINGS: &str = "/home/stoat/AppData/stoatcode/settings.conf";
 const ASSOCIATION: &str = "/home/stoat/code-association.c";
+const FILEPROBE: &str = "stoat-fileprobe";
+const FILEPROBE_PATH: &str = "/home/.stoatos/assoc/stoat-fileprobe-1.0.0.sapp";
+const FILEPROBE_FILE: &str = "/home/stoat/fileprobe.probe";
 const BROKEN: &str = "/home/.stoatos/repository/broken/truncated.sapp";
 const MODULE_BUDGET_KIB: usize = 2856;
 
@@ -110,7 +113,13 @@ fn open_apps(d: &mut Driver<'_>) -> Result<u32> {
     Ok(apps)
 }
 
-fn open_association(d: &mut Driver<'_>) -> Result<()> {
+fn open_file_from_files(
+    d: &mut Driver<'_>,
+    file: &str,
+    expected_file_log: &str,
+    expected_process_log: Option<&str>,
+    window_title: &str,
+) -> Result<u32> {
     terminal(d)?;
     let files_mark = d.mark();
     d.type_line("open files")?;
@@ -121,16 +130,63 @@ fn open_association(d: &mut Driver<'_>) -> Result<()> {
     d.qmp.type_text("/home/stoat")?;
     d.qmp.send_key(&["ret"], 40)?;
     let listing = crate::scenario03::wait_listing(d, "/home/stoat", files_mark)?;
-    let row = listing
-        .iter()
-        .position(|entry| entry == "code-association.c")
-        .ok_or_else(|| format!("code-association.c is missing from the Files listing {listing:?}"))?;
+    let row =
+        listing.iter().position(|entry| entry == file).ok_or_else(|| format!("{file} is missing from the Files listing {listing:?}"))?;
     let mark = d.mark();
     d.double_click_at(crate::scenario03::files_row(d, files, row)?)?;
-    d.expect("the signed .c association opens Code", mark, "files: open /home/stoat/code-association.c with package stoatcode");
+    d.expect(&format!("{file} is routed by its signed association"), mark, expected_file_log);
+    if let Some(expected) = expected_process_log {
+        d.expect("the installed application is started by id", mark, expected);
+    }
     std::thread::sleep(Duration::from_millis(400));
-    let code = latest_window(&d.guest.log(), "Code").ok_or("Code did not open from the .c association")?;
+    latest_window(&d.guest.log(), window_title).ok_or_else(|| format!("{file} did not open {window_title}").into())
+}
+
+fn open_association(d: &mut Driver<'_>) -> Result<()> {
+    let code = open_file_from_files(
+        d,
+        "code-association.c",
+        "files: open /home/stoat/code-association.c with package stoatcode",
+        Some("process: launched installed app stoatcode"),
+        "Code",
+    )?;
     close_window(d, code, "Code closes after the association check")
+}
+
+fn open_fileprobe_association(d: &mut Driver<'_>) -> Result<()> {
+    let code = open_file_from_files(
+        d,
+        "fileprobe.probe",
+        "files: open /home/stoat/fileprobe.probe with installed package stoat-fileprobe",
+        Some("process: launched installed app stoat-fileprobe 1.0.0"),
+        "Code",
+    )?;
+    close_window(d, code, "the association fixture closes after its check")
+}
+
+fn install_fileprobe(d: &mut Driver<'_>) -> Result<()> {
+    terminal(d)?;
+    let mark = d.mark();
+    d.type_line(&format!("install {FILEPROBE_PATH}"))?;
+    d.expect("the association fixture installs from its signed package", mark, &format!("installer: installed {FILEPROBE} 1.0.0"));
+    Ok(())
+}
+
+fn check_fileprobe_installed(d: &mut Driver<'_>) -> Result<()> {
+    terminal(d)?;
+    let mark = d.mark();
+    d.type_line("apps")?;
+    d.expect("the application centre discovers the arbitrary package", mark, &format!("terminal: apps: {FILEPROBE} 1.0.0"));
+    Ok(())
+}
+
+fn remove_fileprobe_and_check_fallback(d: &mut Driver<'_>) -> Result<()> {
+    terminal(d)?;
+    let mark = d.mark();
+    d.type_line(&format!("uninstall {FILEPROBE}"))?;
+    d.expect("the association fixture uninstalls", mark, &format!("installer: uninstalled {FILEPROBE}"));
+    let notes = open_file_from_files(d, "fileprobe.probe", "files: open /home/stoat/fileprobe.probe in Notes", None, "Notes")?;
+    close_window(d, notes, "Notes closes after the association fallback")
 }
 
 fn set_settings(d: &mut Driver<'_>) -> Result<()> {
@@ -234,7 +290,24 @@ pub fn run(opts: &crate::Options) -> Result<()> {
     let valid = store.iter().find(|package| package.version == V2).ok_or("the repository did not build Code 1.0.1")?;
     let mut truncated = valid.bytes.clone();
     truncated.truncate(truncated.len() * 6 / 10);
-    crate::image::create_data_volume(&data, 128, &[(String::from("repository/broken/truncated.sapp"), truncated)])?;
+    // A package with an id the kernel does not know about. It carries a
+    // signed association for `.probe`, so opening that file must reach its
+    // installed executable without a built-in AppKind. The executable is Code
+    // itself, but the association path and package identity are the fixture's.
+    let fileprobe = crate::desktoppkgs::fixture_package(
+        "stoat-code",
+        FILEPROBE,
+        "File Probe",
+        "Association launch fixture",
+        &["probe"],
+        opts.release,
+        V1,
+    )?;
+    crate::image::create_data_volume(
+        &data,
+        128,
+        &[(String::from("repository/broken/truncated.sapp"), truncated), (format!("assoc/{}", fileprobe.file), fileprobe.bytes)],
+    )?;
 
     let hash = |path: &Path| -> Result<String> { Ok(util::sha256_hex(&std::fs::read(path)?)) };
     let before = format!(
@@ -285,6 +358,14 @@ pub fn run(opts: &crate::Options) -> Result<()> {
             d.type_line(&format!("echo hello > {ASSOCIATION}"))?;
             d.expect("a .c file is created for the association", mark, "terminal: exec: echo hello");
             open_association(&mut d)?;
+
+            install_fileprobe(&mut d)?;
+            terminal(&mut d)?;
+            let mark = d.mark();
+            d.type_line(&format!("echo hello > {FILEPROBE_FILE}"))?;
+            d.expect("the association fixture file is created", mark, "terminal: exec: echo hello");
+            open_fileprobe_association(&mut d)?;
+            check_fileprobe_installed(&mut d)?;
 
             set_settings(&mut d)?;
             install(&mut d, V2, true)?;
@@ -346,6 +427,9 @@ pub fn run(opts: &crate::Options) -> Result<()> {
             let code = launch_from_launcher(&mut d)?;
             close_window(&mut d, code, "Code closes after the rebooted launcher check")?;
             open_association(&mut d)?;
+            open_fileprobe_association(&mut d)?;
+            check_fileprobe_installed(&mut d)?;
+            remove_fileprobe_and_check_fallback(&mut d)?;
             Ok(())
         })();
         transcripts.push_str(&guest.log());

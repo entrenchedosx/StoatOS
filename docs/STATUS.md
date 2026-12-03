@@ -6,7 +6,7 @@ README quick start and the vocabulary in the
 while implementation details stay in the linked feature documents.
 
 Current release: **3.1.0**. Current ABI and feature bits: [ABI.md](ABI.md)
-(ABI 1.21). Do not infer the
+(ABI 1.22). Do not infer the
 current ABI from historical prose in this page or the README.
 
 Statuses: **WORKING**, **PARTIAL**, **UNTESTED**, **NOT IMPLEMENTED**; **MISSING**

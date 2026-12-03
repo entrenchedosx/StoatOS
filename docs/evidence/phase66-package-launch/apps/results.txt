@@ -1,0 +1,237 @@
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_protocol-17b0ztab9ehf8\s-hoq917h7wy-075y90n-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_pkg-3rn66kwzrdu2j\s-hopwl06s09-0i1zs5q-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\xtask-2ea4cvrcbvz0a\s-hoqayp86yw-1s2im6u-working`
+
+    Updating crates.io index
+     Locking 18 packages to highest Rust 1.99.1 compatible versions
+   Compiling libm v0.2.16
+   Compiling allocator-api2 v0.2.22
+   Compiling equivalent v1.0.3
+   Compiling foldhash v0.1.5
+   Compiling hashbrown v0.15.5
+   Compiling adler2 v2.0.1
+   Compiling stoat-input v3.1.0 (D:\TigerOS_main\crates\stoat-input)
+   Compiling stoat-protocol v3.1.0 (D:\TigerOS_main\crates\stoat-protocol)
+   Compiling miniz_oxide v0.9.1
+   Compiling linked_list_allocator v0.10.6
+   Compiling core_maths v0.1.1
+   Compiling ttf-parser v0.25.1
+   Compiling stoat-rt v3.1.0 (D:\TigerOS_main\crates\stoat-rt)
+   Compiling stoat-vfs v3.1.0 (D:\TigerOS_main\crates\stoat-vfs)
+   Compiling stoat-util v3.1.0 (D:\TigerOS_main\crates\stoat-util)
+   Compiling fontdue v0.9.5
+   Compiling hello-stoat v0.1.0 (D:\TigerOS_main\build\apps-e2e\hello-stoat)
+   Compiling stoat-gfx v3.1.0 (D:\TigerOS_main\crates\stoat-gfx)
+warning: unused import: `alloc::vec`
+ --> D:\TigerOS_main\crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+   Compiling stoat-ui v3.1.0 (D:\TigerOS_main\crates\stoat-ui)
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 21.28s
+built D:\TigerOS_main\build\apps-e2e\hello-stoat\target\x86_64-unknown-none\debug\hello-stoat (106 KiB)
+packaged Hello Stoat 0.1.0 (hello-stoat): 2 files, 115 KiB, sha256 52efee644d96df25
+package: D:\TigerOS_main\build\apps-e2e\hello-stoat\dist\hello-stoat-0.1.0.sapp
+This package is UNSIGNED: StoatOS refuses to install it. Sign it with --key <publisher.key>.
+warning: unused import: `alloc::vec`
+ --> D:\TigerOS_main\crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+   Compiling hello-stoat v0.1.0 (D:\TigerOS_main\build\apps-e2e\hello-stoat)
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\build\apps-e2e\hello-stoat\target\x86_64-unknown-none\debug\incremental\hello_stoat-3hnrls5xvu1uh\s-hoqbb1is1i-0mhirug-working`
+
+warning: `hello-stoat` (bin "hello-stoat") generated 1 warning
+    Finished `dev` profile [optimized] target(s) in 0.76s
+built D:\TigerOS_main\build\apps-e2e\hello-stoat\target\x86_64-unknown-none\debug\hello-stoat (106 KiB)
+packaged Hello Stoat 0.2.0 (hello-stoat): 2 files, 115 KiB, sha256 aedf1572527dcf77
+package: D:\TigerOS_main\build\apps-e2e\hello-stoat\dist\hello-stoat-0.2.0.sapp
+This package is UNSIGNED: StoatOS refuses to install it. Sign it with --key <publisher.key>.
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 6.74s
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_protocol-0blfcor7getta\s-hoq9592z5o-0228ic0-working`
+
+warning: `stoat-protocol` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\build_script_build-0dertwc9q7jei\s-hopv4o8o3e-0zhus57-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_pkg-3bwgsnnfc5mqv\s-hopwsbmtu6-1yqp58k-working`
+
+warning: `stoat-kernel` (build script) generated 1 warning
+warning: `stoat-pkg` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_fd-1ynfvocgx1ati\s-hoq95bwd7m-0c7se7e-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_gfx-01mxes7ub2y14\s-hoppknvmlj-1rqan1y-working`
+
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-fd` (lib) generated 1 warning
+warning: `stoat-gfx` (lib) generated 2 warnings (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_kernel-1be0mcp1hjnv6\s-hoqazj76tu-0ksg8id-working`
+
+warning: unused variable: `painted_regions`
+   --> kernel\src\main.rs:355:21
+    |
+355 |                 let painted_regions = regions_scratch.len() as u64;
+    |                     ^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_painted_regions`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `REPOSITORY_DIR` is never used
+  --> kernel\src\apps\terminal\pkg.rs:36:11
+   |
+36 | pub const REPOSITORY_DIR: &str = "/home/.stoatos/repository";
+   |           ^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `EDITION` is never used
+  --> kernel\src\provision.rs:26:7
+   |
+26 | const EDITION: &str = "/etc/edition";
+   |       ^^^^^^^
+
+warning: constant `PACKAGES` is never used
+  --> kernel\src\provision.rs:27:7
+   |
+27 | const PACKAGES: &str = "/usr/share/packages";
+   |       ^^^^^^^^
+
+warning: constant `MARKER` is never used
+  --> kernel\src\provision.rs:28:7
+   |
+28 | const MARKER: &str = "/home/stoat/.security-provisioned";
+   |       ^^^^^^
+
+warning: `stoat-kernel` (bin "stoat-kernel") generated 6 warnings (run `cargo fix --bin "stoat-kernel" -p stoat-kernel` to apply 1 suggestion)
+    Finished `dev` profile [optimized + debuginfo] target(s) in 3.89s
+libc: rebuilt 0 object(s) into D:\TigerOS_main\build\c\libc.a
+libcxx: rebuilt 0 object(s) into D:\TigerOS_main\build\c\libcxx.a
+libc++: rebuilt stock archive without cxxrt into D:\TigerOS_main\build\c\libc++.a
+kernel 9549 KiB (boot ELF 3207 KiB, saved 6342 KiB), initramfs 3468 KiB, package module 0 KiB, boot payload 6675 KiB, image 66 MiB
+created 128 MiB writable disk D:\TigerOS_main\build\validation\apps\data.img
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 2.20s
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-browser-1.0.0.sapp (2536 KiB, id stoat-browser, exec bin/stoat-browser.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-help-1.0.0.sapp (204 KiB, id stoat-help, exec bin/stoat-help.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-calculator-1.0.0.sapp (204 KiB, id stoat-calculator, exec bin/stoat-calculator.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-about-1.0.0.sapp (232 KiB, id stoat-about, exec bin/stoat-about.elf)
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 2.18s
+desktop package: D:\TigerOS_main\build\packages\desktop\stoatcode-1.0.0.sapp (253 KiB, id stoatcode, exec bin/stoat-code.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoatcode-1.0.1.sapp (253 KiB, id stoatcode, exec bin/stoat-code.elf)
+persistent repository: 2 package(s), signed by StoatOS Desktop Publisher; 506 KiB
+seeded 4 optional application package(s) and a 3-file persistent repository onto D:\TigerOS_main\build\validation\apps\data.img
+boot 1: install, launch, update, uninstall...
+  [PASS] standalone ELF applications enter Ring 3
+  [PASS] first independently scheduled userspace worker completes
+  [PASS] second independently scheduled userspace worker completes
+  [PASS] userspace syscall and pointer validation tests
+  [PASS] userspace panic-safety probes
+  [PASS] hostile ELF isolation (null, readonly, NX, SYSCALL, CLI)
+  [PASS] userspace page fault contained
+  [PASS] terminated processes release address-space frames
+  [PASS] preemption, sleep, IPC and lifecycle boot checks
+  [PASS] separate writable disk mounted
+  [PASS] x87 and XMM15 state isolated between both workers
+  [PASS] both workers receive fair timer preemption - worker-a=21, worker-b=19 (both workers were preempted by the timer, fairly)
+  [PASS] the Terminal launches a child through fork+exec
+  [PASS] a fresh system has no installed applications
+  [PASS] the corrupt package is refused: the package is damaged
+  [PASS] the truncated package is refused: the package is incomplete
+  [PASS] the notelf package is refused: cannot run on StoatOS
+  [PASS] the privileged package is refused: asks for the
+  [PASS] the badicon package is refused: icon is invalid
+  [PASS] the unsigned package is refused: not signed by any trusted publisher
+  [PASS] the foreign package is refused: no trusted publisher signed this package
+  [PASS] the tampered package is refused: no trusted publisher signed this package
+  [PASS] the dependent package is refused: needs base
+  [PASS] no broken package was installed
+  [PASS] the broken packages left nothing behind
+  [PASS] Files opens the package folder
+  [PASS] double-clicking a .sapp in Files opens it in Apps
+  [PASS] the installer installs the reviewed package
+  [PASS] the application is registered
+  [PASS] the launcher opens
+  [PASS] the launcher search for "hello" finds 1 match(es)
+  [PASS] the launcher row shows the package's orange icon, not the generic one - pixel at (46,127) = 225,140,40
+  [PASS] Ctrl+P in the launcher pins the application to the dock
+  [PASS] the dock shows the new pin after the defaults
+  [PASS] the launcher starts the installed application
+  [PASS] the application opens its window
+  [PASS] the installed application receives mouse input
+  [PASS] installing the same version again is refused
+  [PASS] Browser fetches test.sidx over TLS
+  [PASS] Browser saves stoatpackages.sidx to Downloads
+  [PASS] a signed catalogue is imported
+  [PASS] Browser fetches test.sidx over TLS
+  [PASS] Browser saves stoatpackages-1.sidx to Downloads
+  [PASS] the archive cache can be cleaned
+  [PASS] cleaning the cache does not permit a catalogue replay
+  [PASS] Browser fetches hello-0.2.0.sapp over TLS
+  [PASS] Browser saves hello-0.2.0.sapp to Downloads
+  [PASS] a package matching the signed catalogue upgrades the application
+  [PASS] the application closes on request
+  [PASS] the application manager opens
+  [PASS] the second click confirms the uninstall
+  [PASS] the dock drops the pin of the uninstalled application
+  [PASS] the application is gone from the registry
+  [PASS] the launcher opens
+  [PASS] the launcher search for "hello" finds 0 match(es)
+  [PASS] the application can be installed again, and the Terminal names the verified publisher
+  [PASS] the launcher opens
+  [PASS] the launcher search for "hello" finds 1 match(es)
+  [PASS] the application is pinned again
+  [PASS] the guest powers off cleanly
+  [PASS] no kernel panic or exception during the run
+boot 2: the installation survived the power cycle...
+  [PASS] after a reboot the application is still installed
+  [PASS] catalogue replay is still refused after reboot
+  [PASS] the launcher opens
+  [PASS] the launcher search for "hello" finds 1 match(es)
+  [PASS] after a reboot it still launches from the launcher
+  [PASS] the interrupted-install recovery pass found nothing to clean
+  [PASS] the dock pin survived the reboot - [    0.443175] INFO  desktop: dock pins: Files, Terminal, Hello Stoat
+
+68 checks, 0 failed
+evidence: D:\TigerOS_main\build\validation\apps
+APPS_EXIT:0

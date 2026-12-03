@@ -1327,6 +1327,17 @@ impl Desktop {
         for request in crate::process::take_shell_requests() {
             match request {
                 Request::Open { kind, arg } => self.open_app(kind, arg.as_deref(), now_ms),
+                Request::OpenPackage { id, arg } => match crate::process::spawn_installed(&id, arg.as_deref()) {
+                    Ok(pid) => crate::log::info!(
+                        "desktop",
+                        "opened installed package {id} isolated pid={pid} arg={}",
+                        arg.as_deref().unwrap_or("")
+                    ),
+                    Err(error) => {
+                        self.toasts.push(now_ms, "Couldn't open the app", &alloc::format!("{error}"));
+                        self.damage(self.toasts.extent());
+                    }
+                },
                 Request::Shutdown => self.actions.push(SystemAction::Shutdown),
                 Request::Reboot => self.actions.push(SystemAction::Reboot),
                 Request::CloseWindow => {}

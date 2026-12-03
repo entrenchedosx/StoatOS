@@ -440,6 +440,13 @@ pub enum Request {
         kind: AppKind,
         arg: Option<String>,
     },
+    /// Start a signed installed package by id, for an association declared by
+    /// a package with no fixed `AppKind`. The kernel checks LAUNCH at the
+    /// syscall boundary; the package receives no capabilities.
+    OpenPackage {
+        id: String,
+        arg: Option<String>,
+    },
     CloseWindow,
     Shutdown,
     Reboot,
@@ -448,6 +455,11 @@ pub enum Request {
         title: String,
         message: String,
     },
+}
+
+/// Builds a package-launch request from a validated id and optional path.
+pub(crate) fn package_request(id: &str, arg: Option<&str>) -> Request {
+    Request::OpenPackage { id: String::from(id), arg: arg.map(String::from) }
 }
 
 /// Services available to an application while it handles an event.
@@ -496,6 +508,11 @@ impl<'a> AppCtx<'a> {
     }
     pub fn open(&mut self, kind: AppKind, arg: Option<&str>) {
         self.request(Request::Open { kind, arg: arg.map(String::from) });
+    }
+    /// Starts an installed package through the same validated path the
+    /// launcher uses. The package runs with no capabilities.
+    pub fn open_package(&mut self, id: &str, arg: Option<&str>) {
+        self.request(package_request(id, arg));
     }
 
     pub(crate) fn finish(self) -> (Vec<Request>, bool) {

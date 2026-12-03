@@ -65,6 +65,14 @@ Code has shipped this way since Phase 38 (its 298 KiB was the first thing moved 
 Help, Calculator and About now ship the same way; the table lives in `AppKind::package_id`, and an application not
 listed there is part of the boot image's contract.
 
+A third-party package does not need an `AppKind` entry for its file associations. If its signed
+`share/associations` declaration names an extension and no built-in identity claims that package id, Files calls
+`LAUNCH_PACKAGE` (ABI 1.22, call 137) with the package id and the opened path. The kernel checks the caller's `LAUNCH`
+capability, resolves the installation through StoatPKG and starts it with no capabilities. The package therefore
+integrates with the launcher, the application centre and declared file associations while remaining completely outside
+the kernel and boot image. The `pkgflow` gate exercises this with a signed `.probe` association on a package id the
+kernel does not know.
+
 The shipped image now uses that path for all three. `PRODUCT_APPS` omits Help, Calculator and About; every writable
 volume a build creates carries their signed packages under `/home/.stoatos/packages`; and the kernel's first-boot
 provisioning pass installs them through the same StoatPKG path before the desktop appears. It then records that it

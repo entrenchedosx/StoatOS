@@ -191,7 +191,25 @@ pub fn package(app: &'static App, release: bool, version: &str) -> Result<Built>
     build_one(app, &apps, &key, version)
 }
 
-fn build_one(app: &'static App, apps: &[(&'static str, PathBuf)], key: &SigningKey, version: &str) -> Result<Built> {
+/// Builds a signed package for a gate fixture from an executable the userspace
+/// build already produced. It follows the same manifest, signing and validation
+/// path as a shipped package; it is not added to the product composition.
+pub fn fixture_package(
+    binary: &'static str,
+    id: &'static str,
+    name: &'static str,
+    description: &'static str,
+    associations: &'static [&'static str],
+    release: bool,
+    version: &str,
+) -> Result<Built> {
+    let app = App { binary, id, name, description, associations };
+    let apps = crate::build_userspace(release)?;
+    let (key, _) = signer()?;
+    build_one(&app, &apps, &key, version)
+}
+
+fn build_one(app: &App, apps: &[(&'static str, PathBuf)], key: &SigningKey, version: &str) -> Result<Built> {
     let (_, elf) =
         apps.iter().find(|(name, _)| *name == app.binary).ok_or_else(|| format!("{} was not built by the userspace build", app.binary))?;
     let manifest = stoat_pkg::Manifest {

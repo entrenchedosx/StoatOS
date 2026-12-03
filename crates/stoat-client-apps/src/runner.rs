@@ -39,6 +39,7 @@ fn dispatch(app: &mut dyn App, event: AppEvent, settings: &mut Settings, submitt
     for request in requests {
         let result = match request {
             Request::Open { kind, arg } => stoat_rt::launch_app(kind as usize, arg.as_deref()),
+            Request::OpenPackage { id, arg } => stoat_rt::launch_package(&id, arg.as_deref()),
             Request::CloseWindow => stoat_rt::exit(0),
             Request::Shutdown => stoat_rt::power(false).map(|_| 0),
             Request::Reboot => stoat_rt::power(true).map(|_| 0),

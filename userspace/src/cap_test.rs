@@ -44,6 +44,7 @@ fn main() -> ! {
     check(rt::power(false) == Err(EPERM), "shutdown request");
     check(rt::power(true) == Err(EPERM), "reboot request");
     check(rt::launch_app(2, None) == Err(EPERM), "application launch request");
+    check(rt::launch_package("stoat-help", None) == Err(EPERM), "package launch request");
     check(rt::settings_set("accent=3\n") == Err(EPERM), "desktop settings change");
     check(rt::send_input(target, b"hello\n") == Err(EPERM), "input to a process this one did not start");
 

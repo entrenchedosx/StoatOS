@@ -673,3 +673,43 @@ Browser window, the application-centre listing, unchanged document/settings
 and Code, a second boot with no install, and a byte-identical boot image
 (**25 checks, 0 failed**). Raw serials and results are in
 `docs/evidence/phase65-browser-upgrade/`.
+
+## Phase 66: package-owned associations without boot-image growth (3 December 2026)
+
+ABI 1.22 adds `LAUNCH_PACKAGE` so Files can start a signed third-party package
+by id when that package owns a file association. The package id is not added to
+the kernel's `AppKind` table and the package executable is not added to the
+initramfs; the only new boot-image bytes are the small kernel call and request
+path. The end-to-end proof installs a signed `.probe` package onto a disposable
+persistent volume, opens its file through Files, reboots, opens it again, then
+removes it and checks the Notes fallback. The kernel and initramfs hashes do not
+change across either boot.
+
+| | Phase 65 | Phase 66 |
+| --- | ---: | ---: |
+| Product initramfs | 1,478 KiB | **1,478 KiB reported; 1,479 KiB packed (1,515,008 bytes)** |
+| Product initramfs tar bytes | 1,513,984 | **1,515,008** |
+| Kernel boot ELF | 3,207 KiB | **3,207 KiB** |
+| Browser release module on ESP | 1,086 KiB | **1,086 KiB** |
+| Product boot payload | 5,771 KiB | **5,772 KiB** |
+| 2,856 KiB budget-image payload | 7,149 KiB | **7,149 KiB** |
+| `MODULE_BUDGET_KIB` | 2,856 KiB | **2,856 KiB, unchanged** |
+| Product image | 66 MiB | **66 MiB** |
+| Kernel boot ELF SHA-256 | | **`c939a3b2d4397a27a8dc3fde7072780f9be31e9c7d43ff88b3012094ce696237`** |
+| Product initramfs SHA-256 | | **`582f32cf3b0f4d8d9db03a7e56f8225f3c8b9ee263ebf72e51f478da71cd7a0d`** |
+
+The first build with the new call was **one 4 KiB page too large** for the
+Limine low-memory layout: the 2,856 KiB budget image's 7,153 KiB payload failed
+with `High memory allocator: Out of memory`, while the 1,478 KiB product still
+booted. The limit was not raised. The serial pending queue was reduced from 32
+KiB to 28 KiB; boot writes about 26 KiB, and a full queue already has a bounded
+direct-write fallback rather than dropping output. The recovered page restores
+the budget image to 7,149 KiB and it boots at 128 MiB.
+
+`cargo xtask bootlimit --tcg` reports **8 checks, 0 failed**: the product image,
+the 2,856 KiB budget image and the damaged-member image reach the desktop at
+128 MiB, the 7,600 KiB image still fails in Limine, and the same image boots at
+512 MiB to show the failure is a memory-layout limit. The shipped product
+payload remains 3,444 KiB below the 9,216 KiB payload limit and the module
+budget remains 2,856 KiB. Raw output is in
+`docs/evidence/phase66-package-launch/bootlimit/`.

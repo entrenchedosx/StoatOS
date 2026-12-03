@@ -1,7 +1,11 @@
-# StoatOS userspace ABI 1.21
+# StoatOS userspace ABI 1.22
 
 ABI **major version 1** is unchanged: syscall 0 still returns `1`, and every call
 and number of version 1.0 (0-56) keeps its arguments, results and behaviour.
+**Minor version 22** adds call 137, `LAUNCH_PACKAGE`, with feature bit 31
+(`PACKAGE_LAUNCH`); see [ABI 1.22](#abi-122-installed-package-launch) below.
+It starts a signed installed package by id with an optional path argument and
+requires the existing `LAUNCH` capability.
 **Minor version 21** adds call 136, `SET_GS_BASE`, with feature bit 30
 (`GS_BASE`); see [ABI 1.21](#abi-121-user-gs-base) below. It installs the real
 per-thread `IA32_GS_BASE` for a user address and grants no kernel access.
@@ -1292,6 +1296,34 @@ not implemented. Closing the last descriptor releases the timer.
 
 `mremaptest` and `timerfdtest` are the guest regression tests; both are part of
 the 67-check `cargo xtask ctest` run.
+
+## ABI 1.22: installed package launch
+
+ABI minor version 22 adds one call. It closes the association gap for an
+application installed from a signed `.sapp` package whose id is not one of the
+kernel's fixed `AppKind` launcher identities. Without this call, Files could
+see a package's signed `share/associations` declaration but had no way to pass
+the opened path to a package the kernel did not already know by name.
+
+| Call | Number | Arguments | Result |
+| --- | ---: | --- | --- |
+| `LAUNCH_PACKAGE` | 137 | `id*`, `id_len`, `arg*`, `arg_len` | 0 after the launch is queued, or a negative error |
+
+`id` must satisfy the StoatPKG package-id grammar (3-64 lowercase ASCII
+letters, digits, `.` and `-`, beginning and ending alphanumeric, no `..`). An
+empty `arg_len` means no argument; otherwise `arg` is a normalised path in the
+same namespace rules as `LAUNCH_APP`, including the sandbox read check. The
+call requires `caps::LAUNCH`; installed applications receive no capabilities,
+so they cannot use it to start one another. The launched package is loaded
+through the ordinary installed-application registry and starts with no
+capabilities, exactly as when the launcher opens it. The package's own signed
+association declaration decides which package Files asks to open, and removing
+the package removes that declaration.
+
+The call is asynchronous: success means the request was queued to the desktop,
+not that the process has attached a window. A package that disappeared or
+failed validation after the request is reported by the desktop's normal
+"Couldn't open the app" path. `PACKAGE_LAUNCH` is feature bit 31.
 
 ## ABI 1.21: user GS base
 

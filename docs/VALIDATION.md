@@ -3498,3 +3498,116 @@ behavior, not yet the repaired tree.
 All QEMU runs were sequential on the normal validation lock; no host
 parallelism or memory limits were raised. The browser gate remains blocked by
 the missing external SpiderMonkey shell, exactly as before this phase.
+
+## Phase 66 Third-party package-owned file associations (3 December 2026)
+
+StoatPKG and the launcher already discovered signed packages outside the boot
+image, but Files could start an associated application only when its package id
+was in the kernel's fixed `AppKind` table. A genuinely third-party package
+could install, appear in the launcher and the application centre, and still lose
+its signed file association when Files tried to open the file. This phase adds
+one stable kernel entry point for that operation without adding an application
+identity to the kernel.
+
+### ABI 1.22
+
+Call 137 `LAUNCH_PACKAGE` (feature bit 31, `PACKAGE_LAUNCH`) takes an explicit
+package-id range and an optional path range. The kernel:
+
+* requires the existing `LAUNCH` capability; installed applications receive no
+  capabilities and therefore cannot use the call to start one another;
+* validates the id with the public StoatPKG grammar (3-64 lowercase ASCII
+  letters, digits, `.` and `-`, alphanumeric ends, no `..`);
+* normalises and policy-checks the optional path exactly like `LAUNCH_APP`;
+* queues the launch to the desktop, which resolves only a complete signed
+  installation through the ordinary `spawn_installed` path. The launched
+  package gets no capabilities.
+
+The call is asynchronous: success means queued, not that a window exists. If a
+package disappears or fails validation after the request, the desktop reports
+its normal "Couldn't open the app" error. ABI 1.0-1.21 calls are unchanged; the
+C header exposes `STOAT_SYS_LAUNCH_PACKAGE 137` and the consistency test covers
+81 calls.
+
+Files now uses that path for an association whose package has no fixed
+`AppKind`, after the association lookup has already proved that a signed
+package owns the extension. Removing the package removes the declaration and
+the next open falls back to the ordinary type handler.
+
+### End-to-end package proof
+
+`cargo xtask pkgflow --tcg --mem 512` builds a signed fixture package
+`stoat-fileprobe` 1.0.0 (executable `stoat-code`, association `.probe`) from the
+ordinary package builder and seeds it, plus a deliberately truncated package,
+on a disposable 128 MiB volume. The gate runs two boots of the same volume:
+
+* StoatPKG installs `stoat-fileprobe` from
+  `/home/.stoatos/assoc/stoat-fileprobe-1.0.0.sapp`; the log names its
+  publisher and byte count;
+* Files double-clicks `fileprobe.probe`; the serial transcript records
+  `files: open /home/stoat/fileprobe.probe with installed package
+  stoat-fileprobe`, then `process: launched installed app stoat-fileprobe ...
+  arg=/home/stoat/fileprobe.probe`, and the package attaches a Code window for
+  that path. This is a package id the kernel does not know;
+* `apps` lists `stoat-fileprobe 1.0.0`; the existing Apps gate independently
+  proves the generic launcher search, icon, pin and installed-package launch
+  path;
+* after the power cycle the same association and launch work again, and the
+  installed package's app-data directory survives;
+* `uninstall stoat-fileprobe` removes the package; reopening the same file
+  falls back to Notes, not a missing-app error;
+* the kernel and initramfs hashes are identical before and after both boots, so
+  the proof did not modify the boot image. The fixture and its data live only
+  on the disposable disk.
+
+The gate reports **102 checks, 0 failed**. Raw results and both serials are in
+`docs/evidence/phase66-package-launch/`.
+
+### Boot budget
+
+The feature adds kernel code and one package-launch request; it does not add an
+application, font, asset or library to the initramfs. On the final tree the
+product initramfs is **1,515,008 bytes (1,479 KiB packed; SHA-256
+`582f32cf3b0f4d8d9db03a7e56f8225f3c8b9ee263ebf72e51f478da71cd7a0d`)** and the
+builder's integer report is 1,478 KiB. The kernel boot ELF is **3,207 KiB**
+(SHA-256 `c939a3b2d4397a27a8dc3fde7072780f9be31e9c7d43ff88b3012094ce696237`),
+Browser is
+still a separate **1,086 KiB** compressed ESP module, and the product boot
+payload is **5,772 KiB**. The 2,856 KiB module budget and 9,216 KiB payload limit
+are unchanged.
+
+The added ABI code initially crossed the Limine 128 MiB low-memory threshold by
+one page: the 2,856 KiB budget image reached a 7,153 KiB payload and failed with
+`High memory allocator: Out of memory`. This was not fixed by raising a limit.
+The serial pending queue is now **28 KiB** instead of 32 KiB: boot produces
+about 26 KiB, a full queue already falls back to direct bounded writes (output
+is not dropped), and the four recovered KiB keep the 2,856 KiB budget image at
+7,149 KiB and booting at 128 MiB. The boot-limit gate reports **8 checks, 0
+failed** and still exercises the shipped product, the 2,856 KiB budget image,
+the deliberately over-budget image, and a damaged package member.
+
+### Gates on the final tree
+
+| Gate | Result | Evidence |
+| --- | --- | --- |
+| Build | **exit 0** | `cargo xtask build`; `docs/evidence/phase66-package-launch/build.txt` |
+| Package flow | **102 checks, 0 failed**; fixture install, arbitrary association launch, reboot persistence, uninstall/fallback, byte-identical boot inputs | `cargo xtask pkgflow --tcg --mem 512`; `docs/evidence/phase66-package-launch/` |
+| Boot limit | **8 checks, 0 failed**; product, 2,856 KiB budget and damaged-member images at 128 MiB; over-budget image still fails in Limine | `cargo xtask bootlimit --tcg`; `docs/evidence/phase66-package-launch/bootlimit/` |
+| Apps | **68 checks, 0 failed** over two boots | `cargo xtask apps --tcg --mem 512`; `docs/evidence/phase66-package-launch/apps/` |
+| App store | **46 checks, 0 failed** over three boots of one unchanged volume | `cargo xtask app-store --tcg --mem 512`; `docs/evidence/phase66-package-launch/app-store/` |
+| Visual | **5 checks, 0 failed**, real 1280x800 composition | `cargo xtask visual --tcg --resolution 1280x800`; `docs/evidence/phase66-package-launch/visual/` |
+| UX | **389 checks, 0 failed** over two boots; settled shell audit 0/0 | `cargo xtask ux --tcg --mem 512`; `docs/evidence/phase66-package-launch/ux/` |
+| Host | **804 passed, 0 failed across 29 suites** | `cargo xtask test`; `docs/evidence/phase66-package-launch/host-tests.txt` |
+| Adversarial | **PASS** (host fuzz, guest sandbox and stress suites) | `cargo xtask adversarial --tcg`; `docs/evidence/phase66-package-launch/adversarial.txt` |
+| Browser | **BLOCKED, external environment** | Missing SpiderMonkey shell `build/ext/gecko-build/dist/bin/js`; unchanged and not weakened |
+
+All QEMU runs are sequential on the normal validation lock; host jobs use
+`CARGO_BUILD_JOBS=4` and no limit or budget was raised.
+
+Measurement note: an earlier UX run on the intermediate tree stopped after its
+first boot with 365 checks and one failure in the fully settled shell audit (16
+allocations at 20 repaints and 23 at 40). Both boots were repeated on the final
+tree and completed at **389 checks, 0 failed** with 0 allocations at both audit
+points. The intermediate log is retained at
+`docs/evidence/phase66-package-launch/ux/first-run-transient.txt`; it is not
+counted as a pass. The final run is the one represented above.

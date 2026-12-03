@@ -1,0 +1,1109 @@
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_protocol-17b0ztab9ehf8\s-hoq917h7wy-075y90n-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_pkg-3rn66kwzrdu2j\s-hopwl06s09-0i1zs5q-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\xtask-2ea4cvrcbvz0a\s-hoqayp86yw-1s2im6u-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_protocol-11nfrg3tigcrp\s-hoq8zr1th8-0467rkg-working`
+
+warning: `stoat-protocol` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_gfx-3lv31khp04azt\s-hopq1ai3n5-0oc8wrz-working`
+
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 2 warnings (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_rt-0b920wg2r9h1u\s-hoq8ztpea7-12r9ybn-working`
+
+warning: `stoat-rt` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_ui-3uut45u6x8yoh\s-hoq9m7a37n-0jrs360-working`
+
+warning: `stoat-ui` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_pkg-0091mlnn8sar5\s-hopwm02qu6-13izhgh-working`
+
+warning: `stoat-pkg` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_game-0gvxxhojeh409\s-hoq9mijryp-1okm7hg-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_text-2433ygqj1lj9c\s-hopq1cxn9n-12fxlah-working`
+
+warning: `stoat-game` (lib) generated 1 warning
+warning: `stoat-text` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_fd-1urnif4uno3rb\s-hoq9m818ej-0fjpzrb-working`
+
+warning: `stoat-fd` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_client_apps-335sxfioln4tc\s-hoqbkn9xyu-09bpqav-working`
+
+warning: trait `FloatExt` is never used
+  --> crates\stoat-client-apps\src\apps\pdf.rs:32:7
+   |
+32 | trait FloatExt {
+   |       ^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_client_apps-1phbxc6mpwiax\s-hoqbknat5q-0ntxai7-working`
+
+warning: `stoat-client-apps` (lib) generated 2 warnings
+warning: `stoat-client-apps` (lib test) generated 2 warnings (1 duplicate)
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\tls_handshake-0b0j16ixwc6ad\s-hoqblk203r-0gysmuh-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_pkg-1vc15evf7h1nf\s-hopwm04ag2-0aqkydg-working`
+
+warning: `stoat-client-apps` (test "tls_handshake") generated 1 warning
+warning: `stoat-pkg` (lib test) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_game-23ug6wmhg9piy\s-hoq9mv99hc-09u90ko-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_ui-0ms3yxuskikjl\s-hoq9m83ulz-1bmeu4f-working`
+
+warning: `stoat-game` (lib test) generated 1 warning
+warning: `stoat-ui` (lib test) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_text-3j2ex14yzw4wq\s-hopq1f71nc-013h919-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_gfx-10gtvhkkupswj\s-hopq1akgbp-06iht46-working`
+
+warning: `stoat-text` (lib test) generated 1 warning
+warning: `stoat-gfx` (lib test) generated 2 warnings (1 duplicate)
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_fd-2etlyoikm0wvf\s-hoq9m86771-0lojka2-working`
+
+warning: `stoat-fd` (lib test) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_rt-08wevggz87d57\s-hoq9mbynlw-00paabf-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_protocol-3spzzlz28fgez\s-hoq8zh2hjw-1sisbz9-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_util-3kaeng4lher6d\s-hop729ovyr-17dxae3-working`
+
+warning: `stoat-rt` (lib test) generated 1 warning
+warning: `stoat-protocol` (lib test) generated 1 warning
+warning: `stoat-util` (lib test) generated 1 warning
+    Finished `test` profile [optimized + debuginfo] target(s) in 1.52s
+     Running unittests src\lib.rs (target\debug\deps\stoat_client_apps-715f4963f5cc204e.exe)
+
+running 192 tests
+test apps::about::tests::build_line_is_split_into_revision_and_toolchain ... ok
+test apps::about::tests::display_and_uptime_are_summarised ... ok
+test apps::about::tests::memory_text_becomes_one_sentence ... ok
+test apps::about::tests::release_values_are_unquoted_and_match_whole_keys ... ok
+test apps::browser::canvas::tests::default_and_resized_backing_store ... ok
+test apps::browser::canvas::tests::image_data_round_trip ... ok
+test apps::browser::canvas::tests::global_alpha_and_save_restore ... ok
+test apps::browser::canvas::tests::png_output_is_decodable_and_correct ... ok
+test apps::browser::canvas::tests::a_tainted_source_taints_its_destination_and_propagates ... ok
+test apps::browser::canvas::tests::text_measures_and_paints_coverage ... ok
+test apps::browser::cors::tests::classifies_simple_and_preflighted_requests ... ok
+test apps::browser::cors::tests::credential_modes_decide_cookie_reach ... ok
+test apps::browser::cors::tests::cross_origin_headers_are_filtered ... ok
+test apps::browser::canvas::tests::fill_rect_and_clear_rect_paint_exact_pixels ... ok
+test apps::browser::cors::tests::denies_without_an_allow_header ... ok
+test apps::browser::cors::tests::opaque_origin_needs_a_wildcard_and_never_an_echo ... ok
+test apps::browser::cors::tests::preflight_must_cover_method_and_every_header ... ok
+test apps::browser::cors::tests::the_raw_header_policy_used_by_cors_images_matches_the_parsed_head_policy ... ok
+test apps::browser::cors::tests::wildcard_and_exact_origin_allow ... ok
+test apps::browser::css::tests::colours_and_lengths ... ok
+test apps::browser::css::tests::active_matches_the_pressed_element_and_its_ancestors ... ok
+test apps::browser::css::tests::custom_properties_feed_gradient_radius_shadow_and_opacity ... ok
+test apps::browser::css::tests::a_losing_reveal_animation_does_not_pin_the_element_hidden ... ok
+test apps::browser::canvas::tests::transform_rotates_the_destination ... ok
+test apps::browser::css::tests::custom_property_cascade_obeys_specificity_and_order ... ok
+test apps::browser::css::tests::cascade_specificity_and_inheritance ... ok
+test apps::browser::css::tests::custom_properties_cascade_inherit_and_resolve ... ok
+test apps::browser::css::tests::custom_property_fallbacks_are_recursive_and_typed ... ok
+test apps::browser::css::tests::flex_and_grid_properties ... ok
+test apps::browser::css::tests::keyframes_and_animation_shorthands_parse ... ok
+test apps::browser::css::tests::animations_advance_with_the_clock_and_fill_forwards ... ok
+test apps::browser::css::tests::declaration_and_selector_floods_are_bounded ... ok
+test apps::browser::css::tests::animation_delays_backwards_fill_and_easing_are_honoured ... ok
+test apps::browser::css::tests::hover_and_focus_come_from_the_supplied_state ... ok
+test apps::browser::css::tests::math_functions_resolve_units_nesting_and_clamping_order ... ok
+test apps::browser::css::tests::custom_property_cycles_and_invalid_values_drop_the_declaration ... ok
+test apps::browser::css::tests::keyframes_resolve_custom_properties_and_later_definitions_win ... ok
+test apps::browser::css::tests::keyframe_transforms_interpolate_and_partial_lists_use_the_base_value ... ok
+test apps::browser::css::tests::math_numbers_are_evaluated_not_special_cased ... ok
+test apps::browser::css::tests::multiple_animation_groups_are_all_kept ... ok
+test apps::browser::css::tests::infinite_alternate_animations_reverse_each_iteration ... ok
+test apps::browser::css::tests::nth_child_matches_an_plus_b_and_of_type ... ok
+test apps::browser::css::tests::selector_index_preserves_the_cascade ... ok
+test apps::browser::css::tests::modern_layout_and_paint_declarations_parse ... ok
+test apps::browser::css::tests::media_queries_and_combinators ... ok
+test apps::browser::css::tests::transition_values_interpolate_in_the_middle ... ok
+test apps::browser::hostile_input_tests::animated_width_reaches_layout_geometry ... ok
+test apps::browser::css::tests::transitions_parse_shorthand_and_longhands ... ok
+test apps::browser::hostile_input_tests::animated_opacity_and_translation_reach_the_framebuffer ... ok
+test apps::browser::canvas::tests::paths_fill_and_stroke ... ok
+test apps::browser::hostile_input_tests::background_clip_text_paints_gradient_glyphs_not_a_box ... ok
+test apps::browser::css::tests::user_agent_defaults_and_shorthands ... ok
+test apps::browser::hostile_input_tests::web_pages_cannot_open_local_files ... ok
+test apps::browser::css::tests::malformed_selectors_and_declarations_do_not_panic ... ok
+test apps::browser::hostile_input_tests::browser_paint_rasterizes_gradients_radii_shadows_and_opacity ... ok
+test apps::browser::html::tests::builds_a_tree_and_decodes_entities ... ok
+test apps::browser::html::tests::implied_end_tags ... ok
+test apps::browser::canvas::tests::gradients_interpolate_left_to_right ... ok
+test apps::browser::html::tests::void_raw_and_comment_handling ... ok
+test apps::browser::http::tests::a_credentialed_cors_response_can_store_its_cookie ... ok
+test apps::browser::http::tests::a_script_cannot_forge_framing_or_origin_headers ... ok
+test apps::browser::hostile_input_tests::transform_translation_moves_painted_pixels ... ok
+test apps::browser::http::tests::chunked_response ... ok
+test apps::browser::http::tests::body_until_close_and_errors ... ok
+test apps::browser::http::tests::cache_policy_is_conservative ... ok
+test apps::browser::http::tests::content_length_response ... ok
+test apps::browser::http::tests::control_characters_cannot_reach_request_headers ... ok
+test apps::browser::http::tests::cookies_scope_and_delete ... ok
+test apps::browser::http::tests::http_only_cookies_are_sent_but_hidden_from_scripts ... ok
+test apps::browser::http::tests::oversized_chunk_length_is_rejected_without_overflow ... ok
+test apps::browser::http::tests::request_methods_and_preflights_are_bounded_and_well_formed ... ok
+test apps::browser::http::tests::request_shape ... ok
+test apps::browser::http::tests::script_fetch_request_asks_for_identity_and_sends_a_body ... ok
+test apps::browser::http::tests::streaming_head_is_available_before_the_body_ends ... ok
+test apps::browser::image::tests::a_bitmap_is_only_readable_when_its_response_allows_the_document ... ok
+test apps::browser::hostile_input_tests::var_driven_paint_is_pixel_identical_to_literal_values ... ok
+test apps::browser::http::tests::header_count_and_size_are_bounded ... ok
+test apps::browser::image::tests::every_filter_reconstructs_the_expected_row ... ok
+test apps::browser::image::tests::palette_transparency_is_honoured ... ok
+test apps::browser::image::tests::malformed_pngs_are_rejected_without_panicking ... ok
+test apps::browser::image::tests::rgba_png_decodes_to_exact_pixels ... ok
+test apps::browser::html::tests::malformed_input_does_not_panic ... ok
+test apps::browser::js::tests::driver_contains_page_code_and_protocol ... ok
+test apps::browser::js::tests::driver_does_not_consume_fetch_chunks_as_query_replies ... ok
+test apps::browser::js::tests::driver_recognizes_module_scripts_and_native_module_api ... ok
+test apps::browser::js::tests::driver_exposes_events_timers_and_defers_scripts ... ok
+test apps::browser::js::tests::protocol_parses_hex_text_and_ignores_noise ... ok
+test apps::browser::layout::tests::advanced_paint_items_are_emitted ... ok
+test apps::browser::layout::tests::block_canvas_is_a_replaced_atom_with_its_css_size ... ok
+test apps::browser::layout::tests::centring_and_margins ... ok
+test apps::browser::layout::tests::custom_properties_drive_lengths_into_geometry ... ok
+test apps::browser::layout::tests::flex_basis_and_shrink_apply_per_line ... ok
+test apps::browser::layout::tests::flex_wrap_places_lines_and_alignment ... ok
+test apps::browser::layout::tests::flex_row_distributes_space ... ok
+test apps::browser::layout::tests::grid_columns ... ok
+test apps::browser::layout::tests::headings_are_larger_and_links_are_recorded ... ok
+test apps::browser::layout::tests::media_queries_change_the_layout ... ok
+test apps::browser::layout::tests::positioned_boxes_use_offsets_and_stacking ... ok
+test apps::browser::layout::tests::paragraphs_stack_and_wrap ... ok
+test apps::browser::layout::tests::tables_lists_and_forms ... ok
+test apps::browser::origin::tests::allow_origin_matching_is_strict_but_parses_echoes ... ok
+test apps::browser::origin::tests::default_ports_and_case_normalize ... ok
+test apps::browser::origin::tests::local_documents_are_opaque_and_never_match ... ok
+test apps::browser::origin::tests::same_origin_requires_scheme_host_and_port ... ok
+test apps::browser::layout::tests::transforms_change_visual_geometry ... ok
+test apps::browser::origin::tests::storage_keys_are_origin_scoped ... ok
+test apps::browser::css::tests::deeply_nested_hostile_css_is_bounded ... ok
+test apps::browser::svg::tests::a_filled_square_covers_its_pixels_and_leaves_the_rest_clear ... ok
+test apps::browser::svg::tests::current_color_and_stroke_are_honoured ... ok
+test apps::browser::svg::tests::close_path_followed_by_non_command_terminates ... ok
+test apps::browser::svg::tests::curves_and_arcs_keep_their_endpoint ... ok
+test apps::browser::svg::tests::malformed_paths_and_shapes_do_not_panic_or_paint ... ok
+test apps::browser::svg::tests::path_commands_flatten_to_the_expected_endpoints ... ok
+test apps::browser::url::tests::address_bar_adds_a_scheme ... ok
+test apps::browser::svg::tests::view_box_preserves_aspect_and_centres_the_icon ... ok
+test apps::browser::url::tests::encodes_forms ... ok
+test apps::browser::svg::tests::inline_svg_lays_out_at_its_attribute_size_and_paints ... ok
+test apps::browser::url::tests::parses_and_prints ... ok
+test apps::browser::url::tests::rejects_control_characters_in_request_targets ... ok
+test apps::browser::url::tests::resolves_relative_references ... ok
+test apps::calculator::tests::an_operator_continues_from_the_result_and_a_digit_starts_over ... ok
+test apps::calculator::tests::errors_keep_the_expression_so_it_can_be_fixed ... ok
+test apps::calculator::tests::buttons_and_clear_work ... ok
+test apps::calculator::tests::other_characters_are_ignored_and_the_length_is_bounded ... ok
+test apps::calculator::tests::typed_expressions_evaluate_with_precedence ... ok
+test apps::files::tests::delete_uses_trash_only_for_normal_folders_and_purges_inside_trash ... ok
+test apps::files::tests::restore_metadata_accepts_only_writable_non_trash_paths ... ok
+test apps::files::tests::trash_membership_respects_component_boundaries ... ok
+test apps::help::tests::every_topic_is_reachable_and_nonempty ... ok
+test apps::image_viewer::tests::bmp_pixels_and_bottom_up_rows_decode_exactly ... ok
+test apps::image_viewer::tests::corrupt_bmp_is_rejected_without_panicking ... ok
+test apps::jpeg::tests::malformed_and_truncated_jpegs_are_refused ... ok
+test apps::help::tests::wrapped_lines_keep_all_the_text ... ok
+test apps::jpeg::tests::real_jpeg_decodes_to_the_source_quadrants ... ok
+test apps::notes::tests::a_new_document_forgets_the_old_file_name ... ok
+test apps::notes::tests::find_steps_through_matches_and_wraps_around ... ok
+test apps::help::tests::search_narrows_and_selects_the_best_topic ... ok
+test apps::notes::tests::a_pause_in_typing_starts_a_new_undo_step ... ok
+test apps::notes::tests::redo_follows_a_grouped_undo ... ok
+test apps::notes::tests::replace_one_and_all_are_undoable_single_steps ... ok
+test apps::notes::tests::go_to_line_validates_the_number ... ok
+test apps::notes::tests::moving_the_caret_between_words_ends_a_group ... ok
+test apps::notes::tests::typing_is_undone_a_word_at_a_time ... ok
+test apps::notes::tests::unsaved_changes_are_not_replaced_by_one_press_of_new ... ok
+test apps::notes::tests::word_wrap_changes_the_layout_and_never_the_text ... ok
+test apps::notes::tests::wrapped_view_follows_the_caret_and_moves_by_display_row ... ok
+test apps::pdf::tests::malformed_and_encrypted_documents_report_real_errors ... ok
+test apps::processes::tests::columns_fill_the_row_without_overlap ... ok
+test apps::processes::tests::error_explanations_distinguish_permission_from_absence ... ok
+test apps::processes::tests::layout_keeps_every_region_inside_the_window ... ok
+test apps::processes::tests::malformed_process_lines_are_skipped_not_guessed ... ok
+test apps::processes::tests::meminfo_is_parsed_and_nonsense_is_refused ... ok
+test apps::processes::tests::process_table_parses_every_field_and_spaced_names ... ok
+test apps::processes::tests::sorting_orders_by_column_and_breaks_ties_by_pid ... ok
+test apps::processes::tests::states_are_described_in_words ... ok
+test apps::settings::tests::arrow_keys_move_within_a_group_and_stop_at_its_ends ... ok
+test apps::settings::tests::controls_do_not_overlap_and_fit_the_smallest_window ... ok
+test apps::settings::tests::tab_order_visits_every_control_once_in_reading_order ... ok
+test apps::pdf::tests::real_pdf_pages_render_distinct_content ... ok
+test apps::sheet::tests::aggregate_functions_cover_ranges_and_ignore_text ... ok
+test apps::sheet::tests::malformed_csv_is_rejected_without_guessing ... ok
+test apps::pdf::tests::zoom_re_renders_at_a_new_scale ... ok
+test apps::sheet::tests::arithmetic_parentheses_and_cell_references_are_real ... ok
+test apps::stoat_code::tests::auto_indent_copies_indentation_and_opens_a_block ... ok
+test apps::browser::layout::tests::hostile_input_is_bounded ... ok
+test apps::stoat_code::tests::block_comments_carry_across_lines ... ok
+test apps::sheet::tests::edits_recalculate_dependants_immediately ... ok
+test apps::stoat_code::tests::diagnostics_carry_file_line_and_severity ... ok
+test apps::stoat_code::tests::find_wraps_and_returns_character_positions ... ok
+test apps::stoat_code::tests::output_name_is_a_safe_file_name ... ok
+test apps::stoat_code::tests::syntax_highlighting_marks_keywords_strings_and_comments ... ok
+test apps::stoat_code::tests::undoing_an_auto_indented_newline_restores_the_line ... ok
+test apps::tests::dirty_notes_close_can_cancel_then_discard_without_exiting_desktop ... ok
+test apps::browser::hostile_input_tests::url_and_http_hostile_inputs ... ok
+test desktop::settings::tests::auto_chooses_the_tier_from_the_ram ... ok
+test apps::sheet::tests::csv_round_trip_quotes_commas_and_newlines ... ok
+test desktop::settings::tests::glass_and_motion_survive_a_round_trip ... ok
+test desktop::settings::tests::old_config_files_and_nonsense_fall_back_to_defaults ... ok
+test fs::tests::append_merges_within_bound_and_refuses_oversize ... ok
+test fs::tests::pagination_rejects_malformed_records_and_fetch_errors ... ok
+test fs::tests::staging_names_fit_the_component_limit ... ok
+test fs::tests::storage_errors_remain_distinct ... ok
+test time::tests::timer_report_is_parsed_without_fabricating_frequency ... ok
+test apps::tests::dirty_notes_modal_paints_and_clips_at_small_client_size ... ok
+test apps::sheet::tests::row_and_column_edits_change_the_grid ... ok
+test apps::sheet::tests::visible_errors_replace_failed_formulas ... ok
+test fs::tests::pagination_covers_zero_one_and_boundary_counts ... ok
+test apps::browser::hostile_input_tests::synthetic_document_engine_benchmark ... ok
+test apps::browser::http::tests::gzip_and_deflate_round_trip_and_reject_corruption ... ok
+test apps::browser::js::tests::protocol_parser_survives_hostile_lines ... ok
+test apps::browser::hostile_input_tests::mutated_pages_are_stable ... ok
+test apps::browser::hostile_input_tests::deeply_nested_html_is_bounded ... ok
+
+test result: ok. 192 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s
+
+     Running tests\tls_handshake.rs (target\debug\deps\tls_handshake-2f94b599ea25da3e.exe)
+
+running 6 tests
+test expired_certificate_is_rejected ... ok
+test a_clock_that_is_unset_means_no_trust ... ok
+test certificate_from_an_untrusted_issuer_is_rejected_even_when_the_name_matches ... ok
+test wrong_name_is_rejected ... ok
+test unknown_issuer_is_rejected ... ok
+test trusted_certificate_works_for_a_name_and_an_address ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src\lib.rs (target\debug\deps\stoat_elf-fa04bc036c6b6d9e.exe)
+
+running 19 tests
+test tests::a_pie_is_relative_and_bounded ... ok
+test tests::an_interpreter_path_must_be_the_system_one ... ok
+test tests::a_pie_segment_offset_must_be_congruent_with_its_address ... ok
+test tests::a_static_pie_may_only_carry_relative_relocations ... ok
+test tests::parses_a_bounded_initial_exec_tls_image ... ok
+test tests::rejects_filesz_memsz_bounds ... ok
+test tests::every_truncated_header_is_rejected ... ok
+test tests::gnu_stack_size_selects_the_stack_and_is_bounded ... ok
+test tests::pt_dynamic_is_data_without_an_interpreter ... ok
+test tests::rejects_overlapping_page_ranges ... ok
+test tests::rejects_oversized_or_malformed_tls ... ok
+test tests::rejects_privilege_and_overflow ... ok
+test tests::rejects_unaligned_and_oversized_images ... ok
+test tests::rejects_writable_code_and_unbacked_entry ... ok
+test tests::relocation_tables_use_file_offsets_not_virtual_addresses ... ok
+test tests::relro_is_bounded_to_a_writable_load ... ok
+test tests::mutated_headers_never_panic ... ok
+test tests::valid_load_and_bss ... ok
+test tests::mutated_images_never_panic ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\stoat_fd-b28132f2667365ae.exe)
+
+running 27 tests
+test stack::tests::argc_argv_envp_and_auxv_are_laid_out_as_the_psabi_requires ... ok
+test stack::tests::empty_arguments_and_empty_strings_are_representable ... ok
+test stack::tests::auxv_entries_precede_at_null_and_execfn_auto_points_at_argv0 ... ok
+test stack::tests::oversized_arguments_are_rejected_not_truncated ... ok
+test tests::close_all_releases_everything_and_reports_pipe_wakeups ... ok
+test tests::closing_twice_and_invalid_numbers_report_ebadf ... ok
+test tests::a_shared_write_end_keeps_the_pipe_open_until_every_holder_closes ... ok
+test tests::a_stale_description_id_never_aliases_a_reused_slot ... ok
+test tests::access_modes_are_reported ... ok
+test stack::tests::strings_never_overlap_the_pointer_vectors ... ok
+test tests::closing_the_write_end_gives_eof_after_the_data_drains ... ok
+test tests::descriptors_are_allocated_lowest_first_and_numbers_are_reused ... ok
+test tests::dup_honours_the_minimum_number_and_dup2_replaces_atomically ... ok
+test tests::dup_shares_the_description_and_its_position ... ok
+test stack::tests::the_stack_pointer_is_sixteen_byte_aligned_for_every_shape ... ok
+test tests::lseek_arithmetic_is_checked ... ok
+test tests::nonblocking_flag_is_preserved_on_the_description ... ok
+test tests::many_open_and_close_cycles_do_not_leak_descriptions ... ok
+test tests::open_flag_validation_rejects_unknown_bits_and_bad_access_mode ... ok
+test tests::pipe_creation_failing_on_the_description_table_rolls_back_fully ... ok
+test tests::pipe_moves_bytes_in_order_and_wraps ... ok
+test tests::pipe_table_exhaustion_is_reported_and_recovers ... ok
+test tests::small_pipe_writes_are_atomic_and_large_ones_make_progress ... ok
+test tests::split_block_requires_exact_counts_and_terminators ... ok
+test tests::the_per_process_descriptor_limit_is_enforced_and_recoverable ... ok
+test tests::the_system_wide_description_limit_returns_enfile_without_leaking ... ok
+test tests::writing_to_a_pipe_with_no_reader_is_a_broken_pipe ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\stoat_game-a06b731c02327c86.exe)
+
+running 10 tests
+test fs::tests::failed_or_zero_progress_writes_stop_and_preserve_error ... ok
+test input::tests::reentering_pointer_does_not_add_a_jump ... ok
+test time::tests::pacing_advances_on_schedule_after_a_missed_deadline ... ok
+test input::tests::pointer_exit_releases_buttons_without_releasing_keyboard ... ok
+test time::tests::fixed_ticks_are_independent_of_frame_partitioning ... ok
+test input::tests::overflow_cannot_leave_buttons_or_keys_stuck ... ok
+test time::tests::slow_frames_keep_debt_and_backward_time_adds_nothing ... ok
+test window::tests::incremental_frame_after_full_redraw_restores_only_undamaged_pixels ... ok
+test fs::tests::large_writes_handle_short_transfers_without_losing_bytes ... ok
+test input::tests::edges_ignore_repeat_and_focus_loss_releases_all ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\stoat_gfx-7906c255396efc52.exe)
+
+running 109 tests
+test canvas::tests::blit_composites_and_clips ... ok
+test canvas::tests::fade_rect_scales_alpha ... ok
+test canvas::tests::fill_mask_clips_and_composites_coverage ... ok
+test canvas::tests::line_hits_endpoints_and_stays_connected ... ok
+test canvas::tests::blit_opaque_copies_rows ... ok
+test canvas::tests::fill_rect_clips_to_surface ... ok
+test canvas::tests::fallible_surface_checks_capacity_and_zero_initializes ... ok
+test canvas::tests::nested_sub_canvases_compose ... ok
+test canvas::tests::opacity_blit_respects_clip_origin_and_source_alpha ... ok
+test canvas::tests::randomized_ops_match_a_naive_model ... ok
+test canvas::tests::raw_pixel_blit_forces_opacity_clips_and_rejects_short_buffers ... ok
+test canvas::tests::transformed_blit_moves_and_rotates_pixels ... ok
+test canvas::tests::sub_canvas_translates_and_clips ... ok
+test canvas::tests::stroke_rect_draws_a_frame ... ok
+test canvas::tests::translucent_fill_blends ... ok
+test canvas::tests::vertical_gradient_runs_top_to_bottom ... ok
+test canvas::tests::zero_sized_and_out_of_range_operations_are_safe ... ok
+test color::tests::blend_fast_paths ... ok
+test color::tests::blend_half_alpha_over_opaque ... ok
+test color::tests::blend_onto_transparent_and_translucent_destinations ... ok
+test color::tests::constructors_and_accessors ... ok
+test color::tests::coverage_scales_alpha ... ok
+test color::tests::div255_is_exact_for_byte_products ... ok
+test color::tests::integer_sqrt ... ok
+test color::tests::lerp_endpoints ... ok
+test font::tests::draw_text_in_clips_and_aligns ... ok
+test font::tests::drawing_produces_ink_inside_the_line_box_only ... ok
+test font::tests::fit_and_ellipsize ... ok
+test font::tests::glyph_tables_are_sorted_and_bitmaps_in_bounds ... ok
+test font::tests::grid_drawing_places_cells_exactly ... ok
+test font::tests::measures_text ... ok
+test font::tests::monospace_faces_have_uniform_advances ... ok
+test font::tests::unknown_characters_fall_back_to_question_mark ... ok
+test geom::tests::insets_and_splits ... ok
+test geom::tests::intersection_and_union ... ok
+test geom::tests::rect_basics ... ok
+test geom::tests::region_absorbs_rects_it_covers ... ok
+test geom::tests::region_collapses_when_too_fragmented ... ok
+test geom::tests::region_cover_property_random_walk ... ok
+test geom::tests::region_ignores_covered_rects ... ok
+test geom::tests::region_merges_diagonal_overlaps_even_when_the_bounding_box_wastes_area ... ok
+test geom::tests::region_merges_overlapping_and_keeps_distant_separate ... ok
+test geom::tests::subtract_leaves_exactly_the_uncovered_pixels ... ok
+test geom::tests::subtract_all_is_pointwise_and_independent_of_how_the_rect_is_cut ... ok
+test glass::tests::contrast_follows_luminance_and_keeps_the_tint_transparent ... ok
+test glass::tests::a_flat_backdrop_stays_flat ... ok
+test glass::tests::rounded_corners_blend_into_the_backdrop_and_the_outside_is_untouched ... ok
+test glass::tests::shapes_at_and_beyond_the_buffer_edge_do_not_overrun ... ok
+test glass::tests::detail_is_removed_and_the_mean_is_kept ... ok
+test liquid::tests::a_hotspot_brightens_the_rim_near_it_and_not_far_away ... ok
+test glass::tests::tint_darkens_in_proportion_and_bright_backdrops_get_more ... ok
+test liquid::tests::a_flat_backdrop_stays_flat_inside_and_the_outside_is_untouched ... ok
+test liquid::tests::axis_samples_are_the_general_sampler_at_pixel_centres ... ok
+test liquid::tests::displacement_never_folds_back ... ok
+test glass::tests::the_result_does_not_depend_on_which_rectangle_is_repainted ... ok
+test liquid::tests::a_soft_shadow_fades_outward_and_leaves_the_shape_alone ... ok
+test liquid::tests::fresnel_keeps_a_narrow_bright_edge_on_every_side ... ok
+test liquid::tests::lighting_follows_the_normal_bright_on_the_lit_side_dark_on_the_shaded_side ... ok
+test liquid::tests::lighting_is_dimmer_over_a_bright_backdrop ... ok
+test liquid::tests::scaled_blit_matches_a_plain_copy_at_unit_scale_and_shrinks_cleanly ... ok
+test liquid::tests::a_moving_backdrop_changes_the_refracted_rim ... ok
+test liquid::tests::dispersion_separates_the_colour_channels_at_the_edge ... ok
+test liquid::tests::shapes_at_and_beyond_the_buffer_edge_do_not_overrun ... ok
+test liquid::tests::the_signed_distance_is_exact_on_edges_and_round_on_corners ... ok
+test liquid::tests::a_second_surface_refracts_the_first_surfaces_output ... ok
+test liquid::tests::partial_fade_blends_toward_the_backdrop_and_zero_draws_nothing ... ok
+test pixel::tests::bgr_order_is_packed ... ok
+test liquid::tests::the_shaped_blit_fades_the_border_and_leaves_the_interior_alone ... ok
+test pixel::tests::packed_24_bit ... ok
+test pixel::tests::rejects_invalid_descriptions ... ok
+test pixel::tests::rgb565 ... ok
+test pixel::tests::standard_xrgb_is_direct ... ok
+test shadow::tests::draws_around_but_not_inside_the_excluded_box ... ok
+test liquid::tests::the_rim_shows_sharp_displaced_backdrop_while_the_body_is_blurred ... ok
+test shadow::tests::fallible_shadow_preserves_profile ... ok
+test shadow::tests::half_strength_lies_on_the_box_edge ... ok
+test shadow::tests::profile_is_symmetric_and_monotone_towards_the_middle ... ok
+test liquid::tests::thickness_contour_darkens_inside_the_rim_but_not_the_body ... ok
+test shadow::tests::span_rendering_matches_the_per_pixel_strength ... ok
+test shadow::tests::zero_blur_is_a_hard_box ... ok
+test shape::tests::circle_area_is_close_to_pi_r_squared ... ok
+test shape::tests::box_shadow_feathers_outside_the_shape ... ok
+test shape::tests::circle_ring ... ok
+test shape::tests::corner_mask_sets_alpha_and_is_idempotent ... ok
+test shape::tests::polygon_half_pixel_edges_give_partial_coverage ... ok
+test shape::tests::polygon_axis_aligned_rectangle_has_exact_coverage ... ok
+test shape::tests::polygon_is_clipped_to_the_canvas ... ok
+test liquid::tests::the_result_does_not_depend_on_which_rectangle_is_repainted ... ok
+test shape::tests::gradients_reach_both_endpoints_and_clip_rounded_corners ... ok
+test shape::tests::radius_is_clamped_and_zero_is_a_plain_rect ... ok
+test shape::tests::rounded_rect_interior_edges_and_corners ... ok
+test shape::tests::rounded_rect_is_symmetric ... ok
+test shape::tests::shapes_respect_the_clip ... ok
+test shape::tests::stroke_rounded_rect_leaves_the_inside_untouched ... ok
+test shape::tests::thick_line_covers_expected_area ... ok
+test shape::tests::triangle_area ... ok
+test spring::tests::a_spring_settles_on_its_target_and_reports_rest ... ok
+test spring::tests::a_stalled_frame_is_bounded ... ok
+test spring::tests::alpha_conversion_clamps ... ok
+test spring::tests::critical_damping_does_not_overshoot_and_underdamping_does ... ok
+test spring::tests::easing_curves_hit_their_endpoints_and_are_monotonic ... ok
+test spring::tests::retargeting_keeps_position_and_velocity ... ok
+test spring::tests::the_path_does_not_depend_on_frame_time ... ok
+test trig::tests::cardinal_points ... ok
+test trig::tests::matches_floating_point_everywhere ... ok
+test liquid::tests::offscreen_body_is_pixel_identical ... ok
+test liquid::tests::large_offscreen_body_is_pixel_identical ... ok
+test glass::tests::a_huge_area_falls_back_to_coarser_cells_within_the_memory_cap ... ok
+test font::tests::enormous_text_runs_do_not_overflow ... ok
+
+test result: ok. 109 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+     Running unittests src\lib.rs (target\debug\deps\stoat_input-9f649dd6e214a6fb.exe)
+
+running 38 tests
+test keyboard::tests::caps_lock_toggles_on_press_only ... ok
+test keyboard::tests::ctrl_chord_has_no_character_but_reports_key ... ok
+test keyboard::tests::held_key_reports_repeats_without_retoggling ... ok
+test keymap::tests::control_keys_and_chords_produce_no_text ... ok
+test keyboard::tests::resync_discards_a_partial_extended_sequence ... ok
+test keymap::tests::keypad_depends_on_num_lock ... ok
+test keyboard::tests::left_and_right_modifiers_are_independent ... ok
+test keyboard::tests::navigation_and_backspace_events ... ok
+test keymap::tests::digits_and_symbols ... ok
+test keyboard::tests::typing_with_shift ... ok
+test keymap::tests::letters_follow_shift_and_caps ... ok
+test keymap::tests::every_letter_maps_to_the_right_character ... ok
+test mouse::tests::absolute_reports_generate_button_and_wheel_events_in_order ... ok
+test mouse::tests::absolute_motion_replaces_any_relative_position ... ok
+test mouse::tests::absolute_reports_map_to_the_whole_screen ... ok
+test mouse::tests::decodes_buttons ... ok
+test mouse::tests::decodes_negative_motion_with_sign_bits ... ok
+test mouse::tests::decodes_positive_motion_and_flips_y ... ok
+test mouse::tests::edge_push_does_not_bank_motion ... ok
+test mouse::tests::no_event_when_nothing_changes ... ok
+test mouse::tests::out_of_range_absolute_values_stay_on_screen ... ok
+test mouse::tests::overflow_packets_do_not_move ... ok
+test mouse::tests::pointer_clamps_to_screen ... ok
+test mouse::tests::pointer_emits_ordered_events ... ok
+test mouse::tests::resynchronises_on_garbage ... ok
+test mouse::tests::speed_scaling_keeps_fractions ... ok
+test mouse::tests::wheel_packets ... ok
+test scancode::tests::decoder_recovers_after_prefix_garbage ... ok
+test scancode::tests::every_base_make_code_has_a_unique_key ... ok
+test scancode::tests::extended_keys ... ok
+test scancode::tests::fake_shifts_and_unknown_codes_are_ignored ... ok
+test scancode::tests::make_and_break ... ok
+test scancode::tests::pause_sequence_is_swallowed ... ok
+test vmmouse::tests::coordinates_are_clamped_to_the_documented_range ... ok
+test vmmouse::tests::decodes_position_buttons_and_wheel ... ok
+test vmmouse::tests::queue_status_distinguishes_words_from_a_reset_device ... ok
+test vmmouse::tests::relative_reports_are_ignored ... ok
+test vmmouse::tests::the_wheel_direction_matches_the_rest_of_the_system ... ok
+
+test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\stoat_pkg-dba09ddd306bb4c0.exe)
+
+running 35 tests
+test icon::tests::a_valid_icon_round_trips ... ok
+test icon::tests::every_malformed_header_is_refused ... ok
+test icon::tests::garbage_never_panics ... ok
+test icon::tests::oversized_input_is_refused_before_any_work ... ok
+test icon::tests::the_declared_size_must_match_the_data_exactly ... ok
+test repository::tests::an_unsigned_index_is_refused ... ok
+test repository::tests::a_changed_entry_fails_the_signature ... ok
+test repository::tests::a_signed_index_parses_and_verifies ... ok
+test repository::tests::a_foreign_signature_is_untrusted ... ok
+test repository::tests::an_installed_dependency_is_not_selected_again ... ok
+test repository::tests::search_matches_description_and_category ... ok
+test repository::tests::the_body_round_trips_through_parse ... ok
+test tests::a_package_round_trips ... ok
+test tests::a_corrupt_icon_refuses_the_package_before_anything_is_written ... ok
+test repository::tests::the_newest_version_wins_and_names_are_case_insensitive ... ok
+test repository::tests::dependencies_come_first_and_cycles_are_refused ... ok
+test tests::damage_truncation_and_forgery_are_detected ... ok
+test tests::a_damaged_installed_icon_falls_back_instead_of_failing ... ok
+test repository::tests::unknown_fields_and_unsafe_file_names_are_refused ... ok
+test tests::duplicate_file_entries_are_refused ... ok
+test tests::associations_are_parsed_signed_and_installed ... ok
+test tests::a_tampered_signed_package_never_replaces_a_valid_one ... ok
+test tests::interrupted_leftovers_are_cleaned_and_broken_dirs_reported ... ok
+test tests::an_application_cannot_replace_another_applications_files ... ok
+test tests::a_package_may_carry_a_valid_icon_and_old_packages_still_install ... ok
+test tests::a_signed_package_can_be_reissued_by_another_publisher ... ok
+test tests::unsafe_paths_and_manifests_are_refused ... ok
+test tests::the_trust_file_is_strict ... ok
+test tests::mutated_packages_never_panic ... ok
+test tests::old_signed_package_still_requires_a_trusted_publisher ... ok
+test tests::dependencies_are_resolved_against_the_installed_registry ... ok
+test tests::only_a_trusted_publisher_signature_installs ... ok
+test tests::install_list_upgrade_and_uninstall ... ok
+test tests::a_full_disk_leaves_no_half_installed_application ... ok
+test tests::a_failure_at_any_step_of_an_install_or_upgrade_is_rolled_back ... ok
+
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+     Running unittests src\lib.rs (target\debug\deps\stoat_protocol-1ba402c55a524383.exe)
+
+running 19 tests
+test abi::tests::abi_info_round_trips_and_advertises_every_feature ... ok
+test abi::tests::debug_wire_sizes_and_events_are_stable ... ok
+test abi::tests::open_flag_values_match_linux ... ok
+test tests::application_capabilities_are_least_privilege ... ok
+test abi::tests::c_header_numbers_match_the_rust_list ... ok
+test abi::tests::new_wire_structs_round_trip_and_stay_64_bytes ... ok
+test abi::tests::syscall_numbers_are_dense_and_follow_the_abi_1_0_range ... ok
+test abi::tests::spawn_spec_round_trips_every_field ... ok
+test tests::directory_name_bounds ... ok
+test tests::all_keys_roundtrip_and_invalid_keys_reject ... ok
+test tests::file_transfer_roundtrip_and_rejects_hostile_payloads ... ok
+test tests::drag_events_roundtrip_and_reject_bad_coordinates ... ok
+test tests::malformed_titles_and_dimensions ... ok
+test tests::memory_snapshot_wire_layout ... ok
+test tests::pointer_roundtrip ... ok
+test tests::present_bounds_stride_and_transfer_limit ... ok
+test tests::surface_info_consistency_catches_hostile_replies ... ok
+test tests::surface_present_rejects_every_malformed_request ... ok
+test tests::surface_wire_structures_roundtrip ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\stoat_rt-fa946fdb6c0f4959.exe)
+
+running 2 tests
+test time::tests::intervals_retain_sub_millisecond_precision ... ok
+test time::tests::sleep_rounds_up_to_the_scheduler_resolution ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\stoat_text-0f2035fd91505915.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\stoat_ui-c401c251db52dfc0.exe)
+
+running 67 tests
+test controls::tests::button_clicks_only_when_pressed_and_released_inside ... ok
+test controls::tests::context_menu_pointer_choice_and_dismissal ... ok
+test controls::tests::disabled_button_never_reacts_and_cancel_clears_state ... ok
+test controls::tests::list_keyboard_selection_scrolls_and_clamps ... ok
+test controls::tests::list_shrinking_data_reclamps_selection_and_scroll ... ok
+test controls::tests::context_menu_keyboard_skips_disabled_entries ... ok
+test controls::tests::field_edits_unicode_boundaries ... ok
+test controls::tests::list_double_click_needs_same_row_and_time ... ok
+test controls::tests::list_wheel_scroll_is_bounded ... ok
+test controls::tests::scroll_and_layout_clamp ... ok
+test controls::tests::context_menu_stays_inside_bounds ... ok
+test controls::tests::list_pointer_hit_testing_follows_scroll ... ok
+test dialog::tests::a_click_chooses_only_if_it_starts_and_ends_on_the_same_button ... ok
+test dialog::tests::bad_arguments_are_clamped ... ok
+test dialog::tests::enter_chooses_the_default_and_escape_the_cancel_button ... ok
+test dialog::tests::tab_moves_focus_and_space_chooses_the_focused_button ... ok
+test dialog::tests::the_box_stays_centred_and_inside_the_screen ... ok
+test picker::tests::escape_cancels ... ok
+test picker::tests::folder_mode_picks_a_folder ... ok
+test picker::tests::invalid_paths_are_rejected_safely ... ok
+test picker::tests::keyboard_navigation_descends_and_returns ... ok
+test picker::tests::listing_shows_folders_first_and_hides_dotfiles ... ok
+test picker::tests::open_requires_an_existing_file_and_reports_errors ... ok
+test picker::tests::save_asks_before_replacing_and_checks_the_extension ... ok
+test picker::tests::selecting_a_file_fills_the_name_and_enter_chooses_it ... ok
+test picker::tests::the_type_filter_hides_other_files_but_keeps_folders ... ok
+test progress::tests::fractions_clamp_and_report_exactly ... ok
+test progress::tests::indeterminate_bars_say_so_and_move_inside_the_bar ... ok
+test progress::tests::the_fill_matches_the_fraction ... ok
+test tabs::tests::clicks_select_the_tab_under_the_pointer ... ok
+test tabs::tests::keyboard_cycles_and_wraps ... ok
+test tabs::tests::narrow_strips_keep_a_minimum_width_and_empty_bars_are_safe ... ok
+test tabs::tests::replacing_the_labels_keeps_the_selection_in_range ... ok
+test tests::full_hd_tiles_are_bounded_and_cover_exactly ... ok
+test tests::long_titles_end_on_unicode_boundary ... ok
+test tests::malformed_events_do_not_enter_app ... ok
+test tests::narrow_damage_counts_source_stride ... ok
+test ui::glass::tests::a_tilted_light_stays_a_unit_vector ... ok
+test ui::glass::tests::every_lens_keeps_the_mapping_monotonic ... ok
+test ui::glass::tests::higher_elevation_means_a_stronger_shadow_that_sits_lower ... ok
+test ui::glass::tests::the_four_reusable_profiles_are_present_and_distinct ... ok
+test ui::glass::tests::the_light_comes_from_the_upper_left ... ok
+test ui::glass::tests::the_repaint_margin_covers_the_reach_of_every_tier_and_material ... ok
+test ui::glass::tests::tiers_round_trip_and_reduced_is_the_most_conservative ... ok
+test ui::menu::tests::all_disabled_menu_has_no_highlight ... ok
+test ui::menu::tests::click_chooses_enabled_item_once ... ok
+test ui::menu::tests::hover_skips_disabled_items ... ok
+test ui::menu::tests::keyboard_navigation_skips_disabled_and_activates ... ok
+test ui::menu::tests::outside_press_and_escape_dismiss_exactly_once ... ok
+test ui::motion::tests::an_overlay_open_close_open_cycle_stays_bounded ... ok
+test ui::menu::tests::placement_flips_and_clamps_inside_bounds ... ok
+test ui::motion::tests::every_motion_token_settles_inside_its_frame_budget ... ok
+test ui::motion::tests::reduced_motion_snaps_instead_of_animating_a_frame ... ok
+test ui::occlusion::tests::covering_parts_stay_inside_the_glass_border_and_below_the_title ... ok
+test ui::occlusion::tests::the_choice_depends_only_on_the_geometry ... ok
+test ui::occlusion::tests::the_largest_rectangles_are_chosen_and_split_by_kind ... ok
+test ui::window_motion::tests::a_geometry_change_walks_the_picture_from_the_old_frame_to_the_new_one ... ok
+test ui::window_motion::tests::closing_fades_out_and_reports_done_only_when_invisible ... ok
+test ui::window_motion::tests::closing_while_still_opening_continues_from_the_current_picture ... ok
+test ui::window_motion::tests::every_window_lifecycle_transition_settles_inside_its_budget ... ok
+test ui::window_motion::tests::minimise_travels_to_the_dock_and_restore_reverses_it_without_a_jump ... ok
+test ui::window_motion::tests::opening_starts_small_and_transparent_and_ends_exactly_at_rest ... ok
+test ui::window_motion::tests::opening_takes_the_same_path_whatever_the_frame_rate ... ok
+test ui::window_motion::tests::reduced_motion_opens_instantly ... ok
+test ui::window_motion::tests::reduced_motion_settles_every_lifecycle_transition_without_a_frame ... ok
+test ui::window_motion::tests::settling_snaps_a_live_window_transition ... ok
+test ui::window_motion::tests::the_light_tilt_decays_to_nothing_and_a_stalled_frame_is_bounded ... ok
+
+test result: ok. 67 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\stoat_util-a1dff967dafe6538.exe)
+
+running 156 tests
+test acpi::platform_tests::madt_entries_are_bounded_and_typed ... ok
+test acpi::platform_tests::mcfg_ranges_and_hpet_validate ... ok
+test acpi::tests::fadt_fields ... ok
+test acpi::platform_tests::rsdp_v2_has_two_checksums ... ok
+test acpi::platform_tests::rsdp_and_sdt_validation ... ok
+test align::tests::rounds_to_powers_of_two ... ok
+test acpi::tests::checksum_rule ... ok
+test acpi::tests::s5_with_zero_constants_with_and_without_root_prefix ... ok
+test align::tests::alignment_queries ... ok
+test acpi::tests::s5_rejects_lookalikes ... ok
+test acpi::tests::s5_with_byte_prefixed_values ... ok
+test align::tests::const_evaluable ... ok
+test assoc::tests::a_read_ending_inside_a_character_is_still_text ... ok
+test assoc::tests::content_sniffing_accepts_text_and_rejects_binary ... ok
+test assoc::tests::handler_reads_content_only_when_the_name_is_inconclusive ... ok
+test assoc::tests::names_decide_known_types_case_insensitively ... ok
+test assoc::tests::names_without_a_usable_extension_defer_to_content ... ok
+test bitmap::tests::alloc_returns_each_free_frame_once ... ok
+test bitmap::tests::contiguous_fails_when_fragmented ... ok
+test bitmap::tests::contiguous_respects_alignment_and_holes ... ok
+test bitmap::tests::free_detects_double_free_and_range ... ok
+test bitmap::tests::free_frames_is_atomic ... ok
+test bitmap::tests::padding_bits_are_never_allocated ... ok
+test bitmap::tests::starts_fully_used ... ok
+test calc::tests::arithmetic_and_precedence ... ok
+test calc::tests::decimals_and_display ... ok
+test calc::tests::errors_are_specific ... ok
+test calc::tests::large_and_small_results_use_scientific_form ... ok
+test calc::tests::limits_protect_the_calculator ... ok
+test calc::tests::unary_signs_and_nesting ... ok
+test clock::tests::a_healthy_machine_keeps_the_tick_clock ... ok
+test clock::tests::a_lagging_tick_clock_hands_over_to_the_cycle_counter ... ok
+test clock::tests::extreme_values_saturate_instead_of_overflowing ... ok
+test clock::tests::the_clock_is_smooth_and_monotonic_after_the_switch ... ok
+test clock::tests::the_latch_holds_even_if_ticks_recover ... ok
+test clock::tests::without_a_cycle_counter_the_tick_clock_is_used ... ok
+test cmdline::tests::backslash_escapes_outside_quotes ... ok
+test cmdline::tests::errors ... ok
+test cmdline::tests::pipelines_and_input_redirection ... ok
+test cmdline::tests::quotes_group_words ... ok
+test cmdline::tests::redirection ... ok
+test cmdline::tests::splits_on_whitespace ... ok
+test cmdline::tests::tilde_and_stderr_merge ... ok
+test cmdline::tests::variables_expand_outside_single_quotes ... ok
+test datetime::tests::epoch_is_zero_and_thursday ... ok
+test datetime::tests::known_timestamps ... ok
+test datetime::tests::validity_and_leap_rules ... ok
+test datetime::tests::round_trips_over_many_days ... ok
+test calc::tests::arbitrary_text_never_panics ... ok
+test disk::tests::mbr_slots_are_bounded ... ok
+test dockpins::tests::damaged_files_lose_pins_but_never_misbehave ... ok
+test dockpins::tests::defaults_match_the_original_dock ... ok
+test disk::tests::valid_gpt_and_esp ... ok
+test dockpins::tests::pins_round_trip_in_order ... ok
+test dockpins::tests::pins_saved_under_the_old_names_still_resolve ... ok
+test dockpins::tests::the_dock_holds_a_bounded_number_of_pins ... ok
+test exec::tests::statuses_are_explained ... ok
+test exec::tests::the_result_status_is_the_last_stage ... ok
+test field::tests::edits_respect_utf8_boundaries ... ok
+test field::tests::control_characters_and_overlong_text_are_refused ... ok
+test field::tests::left_right_collapse_a_selection ... ok
+test field::tests::selection_extend_replace_cut ... ok
+test field::tests::stale_positions_are_repaired ... ok
+test disk::tests::malformed_gpt_is_rejected ... ok
+test field::tests::word_movement_skips_runs_of_spaces ... ok
+test fixedstr::tests::clear_resets ... ok
+test fixedstr::tests::formats_within_capacity ... ok
+test fixedstr::tests::truncates_on_char_boundary ... ok
+test human::tests::byte_sizes ... ok
+test human::tests::counts_take_the_right_plural ... ok
+test human::tests::durations ... ok
+test kernel_dns::tests::a_cname_chain_can_answer_the_question ... ok
+test kernel_dns::tests::a_name_pointer_chain_cannot_loop_forever ... ok
+test kernel_dns::tests::a_reply_for_another_query_is_ignored_not_fatal ... ok
+test kernel_dns::tests::a_response_for_another_question_is_ignored ... ok
+test kernel_dns::tests::an_unrelated_answer_owner_is_not_used ... ok
+test kernel_dns::tests::attempts_are_bounded_and_spaced ... ok
+test kernel_dns::tests::non_zero_result_codes_are_reported ... ok
+test kernel_dns::tests::query_encoding_is_canonical ... ok
+test kernel_dns::tests::response_parses_an_a_record_with_compression ... ok
+test kernel_driver_bounds::tests::hostile_nvme_stride_is_rejected ... ok
+test kernel_dns::tests::mutated_responses_never_panic ... ok
+test kernel_driver_bounds::tests::selftest_covers_the_driver_contract ... ok
+test kernel_driver_bounds::tests::xhci_windows_must_not_overlap_or_leave_the_bar ... ok
+test kv::tests::booleans ... ok
+test kv::tests::labelled_values_match_whole_labels ... ok
+test kv::tests::last_duplicate_wins_on_lookup ... ok
+test kv::tests::parses_entries_comments_and_whitespace ... ok
+test kv::tests::set_replaces_and_round_trips ... ok
+test lineedit::tests::control_characters_are_not_inserted_by_insert_str ... ok
+test lineedit::tests::cursor_is_bounded ... ok
+test lineedit::tests::editing_a_recalled_line_detaches_from_history ... ok
+test lineedit::tests::history_browsing_round_trip ... ok
+test lineedit::tests::history_is_capped ... ok
+test lineedit::tests::history_skips_blanks_and_repeats ... ok
+test lineedit::tests::inserts_and_edits_at_the_cursor ... ok
+test lineedit::tests::kill_commands ... ok
+test lineedit::tests::word_movement_and_forward_delete ... ok
+test notices::tests::dismiss_rejects_out_of_range_indices ... ok
+test notices::tests::expiry_arithmetic_saturates ... ok
+test notices::tests::identical_notices_fold_and_extend_lifetime ... ok
+test notices::tests::notices_expire_after_their_lifetime ... ok
+test notices::tests::text_is_truncated_on_character_boundaries ... ok
+test notices::tests::the_oldest_notice_makes_room ... ok
+test random::tests::chacha20_matches_rfc_8439 ... ok
+test random::tests::mixing_more_changes_later_output_and_lengths_work ... ok
+test random::tests::output_depends_on_seed_and_never_repeats ... ok
+test ringlog::tests::oversized_write_keeps_tail ... ok
+test ringlog::tests::overwrites_oldest_when_full ... ok
+test ringlog::tests::stores_in_order ... ok
+test ringlog::tests::wraps_into_two_slices ... ok
+test scroll::tests::dragging_round_trips ... ok
+test scroll::tests::no_thumb_when_everything_fits ... ok
+test scroll::tests::offsets_are_clamped ... ok
+test scroll::tests::thumb_never_shrinks_below_minimum ... ok
+test scroll::tests::thumb_size_and_position ... ok
+test selftest::tests::a_real_imbalance_is_still_caught_when_there_are_enough_samples ... ok
+test selftest::tests::a_worker_that_was_never_preempted_fails ... ok
+test selftest::tests::counts_seen_on_a_host_that_coalesces_timer_ticks_pass ... ok
+test selftest::tests::counts_seen_with_a_fine_timer_pass ... ok
+test selftest::tests::the_verdict_is_symmetric ... ok
+test textbuf::tests::an_unmerged_edit_starts_a_new_step ... ok
+test textbuf::tests::arrow_keys_collapse_selection_to_edges ... ok
+test textbuf::tests::backspace_joins_lines_and_stops_at_start ... ok
+test textbuf::tests::delete_joins_with_next_line ... ok
+test textbuf::tests::from_text_handles_line_endings ... ok
+test textbuf::tests::history_noops_preserve_redo_and_memory_is_bounded ... ok
+test textbuf::tests::history_restores_multiline_selection_as_one_action ... ok
+test textbuf::tests::history_tracks_save_boundary_and_new_edit_branch ... ok
+test textbuf::tests::left_right_wrap_across_lines ... ok
+test textbuf::tests::merged_edits_undo_as_one_step ... ok
+test textbuf::tests::merging_into_an_empty_history_still_records_the_edit ... ok
+test textbuf::tests::modified_flag_tracks_edits ... ok
+test textbuf::tests::select_all_and_replace ... ok
+test textbuf::tests::selection_in_either_direction_is_ordered ... ok
+test textbuf::tests::selection_replace_and_delete_across_lines ... ok
+test textbuf::tests::typing_builds_lines ... ok
+test textbuf::tests::unicode_is_edited_by_character ... ok
+test textbuf::tests::vertical_movement_keeps_the_goal_column ... ok
+test textbuf::tests::word_movement ... ok
+test textsel::tests::breadcrumbs_drop_from_the_left_and_keep_the_current_folder ... ok
+test textsel::tests::breadcrumbs_name_every_ancestor ... ok
+test textsel::tests::columns_clip_to_each_line ... ok
+test textsel::tests::discarded_lines_contribute_nothing ... ok
+test textsel::tests::ellipsize_cuts_on_character_boundaries ... ok
+test textsel::tests::extracts_across_lines_and_utf8 ... ok
+test textsel::tests::finds_matches_with_and_without_case ... ok
+test textsel::tests::locate_finds_row_and_offset ... ok
+test textsel::tests::replace_all_counts_and_keeps_the_rest ... ok
+test textsel::tests::selection_orders_both_directions ... ok
+test textsel::tests::topic_search_ranks_titles_and_needs_every_word ... ok
+test textsel::tests::window_start_keeps_the_selection_visible ... ok
+test textsel::tests::wrap_breaks_after_spaces_and_covers_the_line ... ok
+test textsel::tests::wrap_splits_long_words_and_keeps_empty_lines ... ok
+test waitqueue::tests::capacity_duplicate_and_cancel_preserve_other_waiters ... ok
+test waitqueue::tests::wakes_only_matching_event_and_consumes_registration ... ok
+
+test result: ok. 156 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src\lib.rs (target\debug\deps\stoat_vfs-b158852514bc13ed.exe)
+
+running 71 tests
+test cowfs::tests::sector_batch_fallback_bounds_entire_request_before_io ... ok
+test error::tests::every_error_has_its_own_plain_reason ... ok
+test cowfs::tests::v1_volumes_mount_without_reformatting_or_losing_documents ... ok
+test cowfs::tests::corrupt_metadata_falls_back_and_corrupt_file_blocks_return_io ... ok
+test genfs::tests::is_read_only ... ok
+test genfs::tests::lists_files_sorted_with_sizes ... ok
+test cowfs::tests::home_migration_leaves_conflicting_paths_intact ... ok
+test genfs::tests::reads_generated_content ... ok
+test path::tests::extensions ... ok
+test path::tests::normalises_absolute_paths ... ok
+test path::tests::rejects_bad_input ... ok
+test path::tests::splits_and_joins ... ok
+test path::tests::resolves_relative_paths_against_cwd ... ok
+test path::tests::userspace_may_only_modify_home_and_tmp ... ok
+test ramfs::tests::append_creates_and_extends ... ok
+test ramfs::tests::errors_for_missing_and_wrong_kinds ... ok
+test ramfs::tests::create_write_read_roundtrip ... ok
+test cowfs::tests::unknown_volumes_and_malformed_metadata_are_never_formatted ... ok
+test ramfs::tests::in_place_writes_respect_capacity_and_kind ... ok
+test ramfs::tests::overwrite_adjusts_accounting ... ok
+test ramfs::tests::listing_is_sorted_and_typed ... ok
+test ramfs::tests::in_place_partial_io_matches_a_vector_model ... ok
+test ramfs::tests::remove_rules ... ok
+test snapshot::tests::corrupt_newest_falls_back_to_previous_and_unknown_volume_is_refused ... ok
+test snapshot::tests::files_and_deletion_survive_remount ... ok
+test ramfs::tests::a_large_file_is_filled_without_copying_it_each_time ... ok
+test snapshot::tests::failed_write_rolls_back_memory_and_preserves_previous_bank ... ok
+test ramfs::tests::randomized_operations_preserve_data_and_accounting ... ok
+test snapshot::tests::huge_device_capacity_is_refused_without_overflowing ... ok
+test snapshot::tests::flush_failure_is_not_reported_as_a_successful_save ... ok
+test snapshot::tests::malformed_lengths_are_rejected_before_allocating_or_reading_payload ... ok
+test tar::tests::builder_and_reader_roundtrip ... ok
+test tar::tests::a_limited_builder_refuses_to_grow_instead_of_allocating ... ok
+test snapshot::tests::full_volume_rejects_without_losing_existing_file ... ok
+test cowfs::tests::sparse_growth_truncation_rename_and_deletion_are_persistent ... ok
+test tar::tests::detects_corruption ... ok
+test tar::tests::empty_archive_is_valid ... ok
+test tar::tests::long_paths_use_prefix_field ... ok
+test cowfs::tests::old_home_migration_resumes_after_an_interrupted_commit ... ok
+test cowfs::tests::flush_failures_poison_and_never_report_a_successful_save ... ok
+test tar::tests::compressed_members_are_stored_decoded_and_others_untouched ... ok
+test tar::tests::every_truncation_of_a_stream_is_rejected_never_a_short_success ... ok
+test tar::tests::damaged_members_are_skipped_and_named_and_the_rest_still_unpacks ... ok
+test tar::tests::rejects_unrepresentable_names ... ok
+test tar::tests::octal_parsing ... ok
+test tar::tests::unpack_creates_tree ... ok
+test tar::tests::small_output_limits_are_refused_without_panicking ... ok
+test cowfs::tests::contiguous_blocks_are_batched_and_still_checksummed ... ok
+test vfs::tests::create_dir_all_builds_chain ... ok
+test vfs::tests::mount_point_appears_in_parent_listing ... ok
+test vfs::tests::prefix_match_respects_component_boundaries ... ok
+test vfs::tests::mount_validation ... ok
+test vfs::tests::partial_io_truncate_atomic_replace_and_capacity_route_to_mount ... ok
+test vfs::tests::routes_to_the_owning_filesystem ... ok
+test vfs::tests::writes_to_readonly_mount_fail ... ok
+test zip::tests::builder_rejects_unsafe_duplicate_and_oversized_names_and_data ... ok
+test zip::tests::corrupt_crc_and_truncation_fail_cleanly ... ok
+test zip::tests::directories_round_trip_and_empty_archives_parse ... ok
+test zip::tests::extraction_creates_real_files_and_refuses_overwrite ... ok
+test zip::tests::extraction_limits_reject_large_entries_without_writing ... ok
+test zip::tests::extraction_refuses_system_paths_and_trash ... ok
+test zip::tests::traversal_absolute_deep_and_backslash_names_are_unsafe ... ok
+test zip::tests::zip64_encryption_and_unknown_methods_are_rejected_or_unsafe ... ok
+test cowfs::tests::full_volume_and_bad_ranges_leave_files_intact_and_writable ... ok
+test zip::tests::stored_and_deflated_members_round_trip ... ok
+test tar::tests::mutated_archives_never_panic ... ok
+test tar::tests::round_trips_many_shapes_byte_for_byte ... ok
+test cowfs::tests::every_interrupted_sector_write_retains_the_accepted_generation ... ok
+test snapshot::tests::corrupted_images_never_panic_on_mount ... ok
+test tar::tests::decompression_bombs_are_bounded_per_member_and_in_total ... ok
+test cowfs::tests::more_than_four_mib_is_on_disk_and_survives_remount ... ok
+
+test result: ok. 71 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+
+   Doc-tests stoat_client_apps
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests stoat_elf
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests stoat_fd
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests stoat_game
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests stoat_gfx
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests stoat_input
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests stoat_pkg
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests stoat_protocol
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests stoat_rt
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests stoat_text
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests stoat_ui
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests stoat_util
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests stoat_vfs
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\xtask-tests\debug\incremental\stoat_vfs-0pzdfqddii4cr\s-hooraqjj0k-1o18cdo-working`
+
+warning: `stoat-vfs` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\xtask-tests\debug\incremental\stoat_protocol-11nfrg3tigcrp\s-hoq9oviwaj-0gixb1s-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\xtask-tests\debug\incremental\stoat_pkg-27z3ka0fo0rm7\s-hopwn9akqf-06wd92y-working`
+
+warning: `stoat-protocol` (lib) generated 1 warning
+warning: `stoat-pkg` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\xtask-tests\debug\incremental\stoat_util-0om3r5zgura1j\s-hooraqkp9d-15w3eu5-working`
+
+warning: `stoat-util` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\xtask-tests\debug\incremental\xtask-0nwpyoaeit7wq\s-hoqblub8k5-15sjtsm-working`
+
+warning: `xtask` (bin "xtask" test) generated 1 warning
+    Finished `test` profile [optimized + debuginfo] target(s) in 3.22s
+     Running unittests src\main.rs (target/xtask-tests\debug\deps\xtask-75747be675ccbb89.exe)
+
+running 46 tests
+test gatelog::tests::accepts_a_complete_exact_log ... ok
+test gatelog::tests::rejects_duplicate_done_and_malformed_markers ... ok
+test gatelog::tests::rejects_missing_memory_and_nonzero_exit ... ok
+test gatelog::tests::ignores_prose_that_contains_the_prefix ... ok
+test gatelog::tests::rejects_missing_and_skipped_checks ... ok
+test gatelog::tests::only_a_kernel_process_exit_counts_as_the_app_exit ... ok
+test gatelog::tests::rejects_multiple_app_exit_records ... ok
+test gui_fault::tests::attachment_records_are_parsed_by_field_name ... ok
+test gui_fault::tests::failure_records_parse_fields_followed_by_punctuation ... ok
+test gatelog::tests::rejects_duplicates_and_unknown_lines ... ok
+test gui_fault::tests::stress_eviction_counts_come_from_the_probe_pass_line ... ok
+test gatelog::tests::rejects_post_done_output_and_faults ... ok
+test image::tests::crc32_matches_reference_vector ... ok
+test image::tests::guid_mixed_endian_encoding ... ok
+test option_tests::resolution_override_is_bounded_and_does_not_mutate_source ... ok
+test pkgrepo::tests::a_download_that_does_not_match_its_checksum_is_refused ... ok
+test pkgrepo::tests::the_index_is_read_and_checked ... ok
+test prune::tests::newest_success_and_failure_are_retained_per_configuration ... ok
+test prune::tests::only_exact_harness_data_images_are_disposable ... ok
+test prune::tests::pinned_runs_are_never_compacted_by_the_budget ... ok
+test prune::tests::retention_budget_compacts_the_oldest_retained_groups ... ok
+test prune::tests::run_suffixes_group_by_configuration ... ok
+test prune::tests::success_requires_an_exact_zero_failed_count ... ok
+test qemu::tests::absolute_coordinates_land_on_the_requested_pixel ... ok
+test qemu::tests::key_mapping ... ok
+test qemu::tests::qmp_strings_are_escaped_and_paths_reject_delimiters ... ok
+test scenario02::tests::crash_cleanup_is_the_destroy_after_the_announcement ... ok
+test scenario02::tests::graphical_identity_requires_real_ring3_entry ... ok
+test scenario02::tests::probe_windows_are_closed_only_when_every_opened_window_is_gone ... ok
+test secsuite::tests::pcap_fixture_is_a_well_formed_capture ... ok
+test smoke::tests::an_offset_inside_a_character_moves_to_the_next_boundary ... ok
+test smoke::tests::tail_is_everything_after_the_offset ... ok
+test xpcom_build::tests::integrity_paths_reject_escapes_and_control_characters ... ok
+test xpcom_build::tests::tree_parser_accepts_regular_blobs_and_rejects_redirections ... ok
+test xpcom_build::tests::tree_parser_rejects_duplicates_and_malformed_records ... ok
+test xpcomstring::tests::every_expected_check_is_unique_and_present_once_in_the_guest_source ... ok
+test xpcomcore::tests::every_expected_check_is_unique_and_present_in_the_guest_source ... ok
+test image::tests::data_disk_creation_preserves_existing_user_bytes ... ok
+test native::tests::asset_pack_preserves_bytes_and_sorted_nested_paths ... ok
+test image::tests::gpt_headers_are_valid_and_consistent ... ok
+test image::tests::partition_contains_readable_fat_filesystem ... ok
+test image::tests::images_are_reproducible ... ok
+test image::tests::initramfs_contains_standalone_executable_bytes ... ok
+test image::tests::large_programs_are_packed_and_round_trip_through_the_kernel_unpacker ... ok
+test xpcom_build::tests::regular_files_are_not_redirects ... ok
+test xpcom_build::tests::filesystem_walk_rejects_an_extra_file_in_a_compiled_root ... ok
+
+test result: ok. 46 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.46s
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\xtask-tests\debug\incremental\stoat_vfs-3hx4mw3oebtfx\s-hoorbe3v7u-0usamiv-working`
+
+warning: `stoat-vfs` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\xtask-tests\debug\incremental\stoat_pkg-3rn66kwzrdu2j\s-hopwnkayh9-0tkp3xh-working`
+
+warning: `stoat-pkg` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\xtask-tests\debug\incremental\stoat_protocol-17b0ztab9ehf8\s-hoq9pqjj30-1uawi4u-working`
+
+warning: `stoat-protocol` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\xtask-tests\debug\incremental\stoat_vfs-0pzdfqddii4cr\s-hooraqjj0k-1o18cdo-working`
+
+warning: `stoat-vfs` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\xtask-tests\debug\incremental\stoat_util-0zc6x9yin8rjr\s-hoorbe5srj-1ld8h6p-working`
+
+warning: `stoat-util` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\xtask-tests\debug\incremental\stoat_protocol-11nfrg3tigcrp\s-hoq9oviwaj-0gixb1s-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\xtask-tests\debug\incremental\stoat_pkg-27z3ka0fo0rm7\s-hopwn9akqf-06wd92y-working`
+
+warning: `stoat-protocol` (lib) generated 1 warning
+warning: `stoat-pkg` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\xtask-tests\debug\incremental\stoat_util-0om3r5zgura1j\s-hooraqkp9d-15w3eu5-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\xtask-tests\debug\incremental\xtask-2ea4cvrcbvz0a\s-hoqbm7x0n2-1bfbps2-working`
+
+warning: `stoat-util` (lib) generated 1 warning
+warning: `xtask` (bin "xtask") generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\xtask-tests\debug\incremental\dispatch_guard-1fdb3pw5tqc38\s-hoqbm7yb3u-1qutib7-working`
+
+warning: `xtask` (test "dispatch_guard") generated 1 warning
+    Finished `test` profile [optimized + debuginfo] target(s) in 3.91s
+     Running tests\dispatch_guard.rs (target/xtask-tests\debug\deps\dispatch_guard-50d594b7c7133fb7.exe)
+
+running 7 tests
+test every_socket_arm_requires_a_descriptor_or_network_authority ... ok
+test received_descriptors_are_checked_against_the_receivers_policy ... ok
+test descriptor_and_open_arms_gate_before_filesystem_state ... ok
+test process_info_arm_scopes_the_table_to_the_caller ... ok
+test sysinfo_arm_scopes_the_display_report_to_trusted_callers ... ok
+test filesystem_report_arms_honor_the_path_and_sandbox_policy ... ok
+test path_arms_apply_the_policy_before_touching_filesystem_state ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+TEST_EXIT:0

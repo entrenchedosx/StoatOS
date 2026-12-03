@@ -1,0 +1,2 @@
+c939a3b2d4397a27a8dc3fde7072780f9be31e9c7d43ff88b3012094ce696237 *target/x86_64-unknown-none/debug/stoat-kernel
+582f32cf3b0f4d8d9db03a7e56f8225f3c8b9ee263ebf72e51f478da71cd7a0d *build/initramfs.tar

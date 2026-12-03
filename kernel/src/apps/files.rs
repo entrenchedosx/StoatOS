@@ -906,6 +906,13 @@ impl Files {
                 self.set_status(Tone::Ok, format!("Opened {} with {id}", entry.name));
                 return;
             }
+            // The package has no fixed AppKind. Launch it by id through the
+            // same validated installed-application path the launcher uses; it
+            // receives the file as its one argument and no capabilities.
+            crate::log::info!("files", "open {full} with installed package {id}");
+            ctx.open_package(&id, Some(&full));
+            self.set_status(Tone::Ok, format!("Opening {} with {id}", entry.name));
+            return;
         }
         // The name decides known types; for anything else the first bytes do,
         // so a binary file is never handed to the text editor.

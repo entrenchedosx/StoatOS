@@ -39,6 +39,9 @@ pub mod number {
     pub const KILL: usize = 28;
     pub const SEND_INPUT: usize = 29;
     pub const LAUNCH_APP: usize = 30;
+    /// ABI 1.22: start a signed installed package by id, optionally with one
+    /// argument. The caller needs the LAUNCH capability.
+    pub const LAUNCH_PACKAGE: usize = 137;
     pub const LAUNCH_ARG: usize = 31;
     pub const POWER: usize = 32;
     pub const SYSTEM_INFO: usize = 33;
@@ -338,6 +341,12 @@ pub fn send_input(pid: usize, bytes: &[u8]) -> Result<usize> {
 pub fn launch_app(kind: usize, arg: Option<&str>) -> Result<usize> {
     let arg = arg.unwrap_or("");
     call(number::LAUNCH_APP, kind, arg.as_ptr() as usize, arg.len(), 0)
+}
+/// Starts an installed package by id, optionally passing one argument.
+/// Requires the LAUNCH capability; the package itself still receives none.
+pub fn launch_package(id: &str, arg: Option<&str>) -> Result<usize> {
+    let arg = arg.unwrap_or("");
+    call(number::LAUNCH_PACKAGE, id.as_ptr() as usize, id.len(), arg.as_ptr() as usize, arg.len())
 }
 /// Posts a desktop notification (ABI 1.3, call 89). The kernel limits how many
 /// a system may show, so a refused or dropped notice is not an error worth acting on.
