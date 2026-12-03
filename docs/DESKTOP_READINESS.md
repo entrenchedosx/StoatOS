@@ -413,7 +413,7 @@ These are real gaps, not hidden by the implemented rows above.
 | --- | --- | --- |
 | Files | PARTIAL | Thumbnail view, modification-time column (the VFS `DirEntry` has no timestamp), file-association editor, encrypted/ZIP64 archives, removable-media mount/unmount and hot-plug handling |
 | Document and media apps | PARTIAL | Music/video player, calendar and screenshot utility are missing. StoatSheet covers light CSV spreadsheet work; the Image Viewer covers PNG, baseline JPEG and BMP; PDF Reader covers a bounded document subset; Notes/Code cover text; Files opens and creates ZIP archives. EXIF orientation, progressive/CMYK JPEG, panning and image editing are not implemented |
-| Application Centre | PARTIAL | Discovery is the packages handed to the image; there is no remote catalogue, download progress or signed update feed. Install/remove/update of a supplied package is real |
+| Application Centre | PARTIAL | Discovery includes the signed repository on the writable volume and packages supplied to the image; there is no remote download, progress display or signed update feed. Install/remove/update of a supplied package is real |
 | Settings | PARTIAL | Display mode/resolution, audio device and volume, networking, storage, users, accessibility, power management and a keyboard layout editor. Resolution remains a boot parameter; volume lives in the top bar |
 | Accounts and onboarding | MISSING | No kernel-enforced users, login screen, initial account setup, language/timezone picker or welcome flow. The single `stoat` identity is not an account |
 | Installer and recovery | BLOCKED | Destructive install, ESP/boot entries, rollback and recovery media remain disabled until a separately tested safety design exists |

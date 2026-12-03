@@ -4,15 +4,21 @@
 is kept. **Assumes:** [APPS.md](APPS.md) for what a package is and [PACKAGE_TRUST.md](PACKAGE_TRUST.md) for the
 signing model.
 
-The intended repository is [StoatPackages](https://github.com/entrenchedosx/StoatPackages). Publication is pending.
-A repository checkout carries signed `.sapp` files in `packages/`, a signed `index`, a host `packages.txt` listing,
-public publisher keys, and the source changes the LGPL requires for the bundled TinyCC.
+The public repository is [StoatPackages](https://github.com/entrenchedosx/StoatPackages). Its network publication is
+not needed for the local acceptance path: a writable StoatOS volume carries a signed repository at
+`/home/.stoatos/repository`, with an `index` and real `.sapp` archives in `packages/`. A repository checkout also
+carries a host `packages.txt` listing, public publisher keys, and the source changes the LGPL requires for the
+bundled TinyCC.
 
 ## Install from inside StoatOS
 
-The Terminal has a package catalogue built from two sources: the signed
-repository index, and the `.sapp` files staged in the boot image (the
-`--package` flow, and the Security edition's first-boot packages).
+The Terminal has a package catalogue built from three sources: the signed
+repository index on the writable volume, the `.sapp` files staged in the boot
+image (the `--package` flow and the Security edition's first-boot packages),
+and archives already placed in the package cache. The product image itself
+does not contain the optional Code executable; the first boot seeds the
+repository and the desktop installs Code through the same transaction a user
+uses.
 
 For a trusted publisher's direct HTTPS package link, open it in Browser and
 press Ctrl+S to save it to Downloads. Open it in Files for review or pass its
@@ -82,7 +88,7 @@ also takes a path to a `.sapp` you downloaded by hand.
 | `cargo xtask run --package <name or file>...` | Builds the normal image with the packages in `/usr/share/packages` (512 MiB machine; they are too large for the 128 MiB boot image) and starts QEMU. |
 | `cargo xtask app-sign --path in.sapp --key publisher.key [--out out.sapp]` | Signs, or re-signs, a package. Used by the maintainer. |
 | `cargo xtask pkg-index --path <dir> [--key publisher.key] [--out <file>]` | Builds and signs the repository index from the `.sapp` files in a directory. Files the installer would refuse are reported and left out. |
-| `cargo xtask pkgflow --tcg` | Acceptance test: fetches two packages exactly as `get` does and installs them through the Apps window with real keyboard and mouse input, on an image with no test publisher. |
+| `cargo xtask pkgflow --tcg` | Acceptance test: boots the product image twice on one persistent data volume, installs Code 1.0.0 from the signed on-disk repository, launches it from the launcher, checks Apps and its declared `.c` association, updates to 1.0.1 with settings kept, removes it, reinstalls it, refuses a truncated archive, and verifies the installed copy, integration and settings after reboot. 84 checks, 0 failed. |
 
 `STOAT_PACKAGES_URL` replaces the repository address (a fork, a mirror, or `file:///...` for a local checkout).
 
@@ -132,12 +138,19 @@ has a newer index should refuse an older one.
 
 ## Limits
 
-* **No in-OS download yet.** The catalogue and installation work from packages
-  already on the system (staged in the image, or placed in
-  `/home/stoat/.cache/stoatpkg/packages`). `pkg update` currently verifies the
-  index the system has; it does not fetch a new one.
+* **No network download yet.** The catalogue and installation work from the
+  signed repository on the writable volume, packages staged in the image, or
+  archives placed in `/home/stoat/.cache/stoatpkg/packages`. `pkg update`
+  verifies the index the system has; it does not fetch a new one. Replacing
+  the repository files on the volume is the supported local update path today.
+* A package executable lives outside `/bin`: the launcher resolves it through
+  the installed-application registry, and the package's `share/associations`
+  file (covered by its signature) declares file types it can open. Removing
+  the package removes those declarations with it.
 * Packages in `/usr/share/packages` live in the read-only boot image, so a package handed over with `--package` is
   offered again at every start until it is installed, and is listed only while it is not installed at that version.
 * Maintainers add a package by signing it, generating the index with
   `cargo xtask pkg-index`, and releasing the `.sapp`, `index`, `packages.txt`
-  and `SHA256SUMS` together.
+  and `SHA256SUMS` together. `cargo xtask image` seeds the same signed layout
+  into a fresh data volume, so the runtime gate and a normal product volume use
+  one repository format.

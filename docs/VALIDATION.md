@@ -3019,7 +3019,7 @@ set, and an installed copy can be updated or removed without touching the kernel
 | Chrome/UI/branding | unchanged and passing | all prior UX and visual checks run against the new composition |
 | Rustfmt | PASS on every changed `.rs` file | `rustfmt --check --edition 2024 --config skip_children=true` |
 | Browser gate | **BLOCKED, environment** | `error: cannot read the SpiderMonkey shell build/ext/gecko-build/dist/bin/js: The system cannot find the path specified. (os error 3)`; `build/gate-browser.log` — fails before boot, no product code involved |
-| Package-flow gate | **BLOCKED, remote** | `curl: (22) The requested URL returned error: 404` for `https://raw.githubusercontent.com/entrenchedosx/StoatPackages/main/packages.txt`; `build/gate-pkgflow.log` |
+| Package-flow gate | **PASS** after Phase 62 replaced the missing remote catalogue with the persistent on-disk repository | `cargo xtask pkgflow --tcg --mem 512`; `docs/evidence/pkgflow/results.txt` (84 checks, 0 failed) |
 | Notes package gate | **BLOCKED, environment** | `error: FreeType sources missing at build/ext/firefox-52.9.0esr/modules/freetype2`; `build/gate-notes-package.log` |
 
 ### Delivery architecture
@@ -3053,8 +3053,9 @@ set, and an installed copy can be updated or removed without touching the kernel
 
 Not measured in this phase: hardware acceleration, real hardware, or frame timing on a GPU. The optional
 application set is now disk-delivered for images whose data volume is prepared by the host tooling; an installer
-medium that writes the packages itself, and a package repository over the network, remain future work (the
-`pkgflow` gate is blocked by the missing remote catalogue).
+medium that writes the packages itself, and a package repository over the network, remain future work. Phase 62
+replaced the missing remote catalogue in the acceptance path with the signed persistent repository on the data
+volume.
 
 ## Phase 61 Desktop present path: measured, retained, allocation-free (2 December 2026)
 
@@ -3213,5 +3214,64 @@ image and host tests were rebuilt and rerun on the exact final tree.
 
 Every gate passed on its first run. Host tests and the image passed again after the bench-only edits (803 tests,
 2547 KiB initramfs). The known environment blockers from Phase 60 are
-unchanged: `browser` lacks the SpiderMonkey shell, `pkgflow` gets HTTP 404 from the remote catalogue, and
-`notes-package` lacks the FreeType sources.
+unchanged where noted: `browser` lacks the SpiderMonkey shell and `notes-package` lacks the FreeType sources. The
+package-flow gate no longer depends on the remote catalogue; Phase 62 runs it against the signed on-disk repository.
+
+## Phase 62 Persistent on-disk package repository: Code installs, updates and survives reboot (2 December 2026)
+
+QEMU 11.1/OVMF, TCG, Windows 11, 512 MiB, 1280x800, 128 MiB data volume, debug (optimized) profile. The `pkgflow`
+source no longer uses the 404 GitHub catalogue. A fresh data volume is seeded with a signed repository at guest
+`/home/.stoatos/repository` (volume seed `/.stoatos/repository`): an `index` and the real Code archives **1.0.0**
+and **1.0.1** in `packages/`, plus a deliberately truncated `broken/truncated.sapp`. The product initramfs contains
+no `/bin/stoat-code.elf` and no optional application content was added back. Both boots use the same data image.
+
+### End-to-end result
+
+| Check | Observed |
+| --- | --- |
+| Product build | **2565 KiB** initramfs, boot ELF **3199 KiB**, boot payload **5764 KiB**, image 66 MiB; unchanged **2856 KiB** `MODULE_BUDGET_KIB` |
+| Persistent catalogue | `install help` printed `2 package(s), 0 installed` from the signed on-disk index |
+| Runtime installation | `install stoatcode --version 1.0.0` logged `installer: installed stoatcode 1.0.0`, with no reboot or rebuild |
+| Launcher | `launcher installed entries: About, Calculator, Code, Help`; `launcher: open installed app stoatcode`; process logged `launched installed app stoatcode 1.0.0 pid=15 arg=` and attached a Code window |
+| Application centre | Apps listed `stoatcode 1.0.0`; Terminal `apps` reported `stoatcode 1.0.0` |
+| File association | `files: open /home/stoat/code-association.c with package stoatcode`; kernel launched the installed 1.0.0 with that argument and the window was titled `code-association.c — Code` |
+| In-place update | `install stoatcode --version 1.0.1 --update` installed 1.0.1; launcher launched 1.0.1; `stoatcode: project root=/home/stoat/MyProject` proved the saved setting survived the update |
+| Removal | `installer: uninstalled stoatcode data_kept=true`; `apps` had no stoatcode row; launcher entries fell to `About, Calculator, Help`; Apps had no Code row; the `.c` file fell back to Notes |
+| Reinstall | Code 1.0.1 installed again, launched from the launcher, read the same project setting, and remained in Apps |
+| Corrupt package | `install /home/.stoatos/repository/broken/truncated.sapp` printed `install: the package is incomplete (truncated)`; Code 1.0.1 remained installed and in Apps, so the transaction left the working copy untouched |
+| Reboot persistence | Boot 2 on the same `data.img`: launcher entries `About, Calculator, Code, Help`, installed 1.0.1 launched, Apps listed 1.0.1, `.c` opened with the package, and `project root=/home/stoat/MyProject` was read again |
+| Kernel/initramfs unchanged | SHA-256 before and after both boots: kernel `2b5acce4e41c7f758ebd517b0496a1f116d236ae44d841487cdf1b3a1be96a53`; initramfs `9119e81fd87a642cb518612107f281e4bd56f374efe9a2f306a0ff4fa8206c69` |
+| Gate result | **84 checks, 0 failed** over two boots of one image and one data volume |
+
+### Existing gates on the same tree
+
+| Gate | Result | Evidence |
+| --- | --- | --- |
+| Desktop applications | **32 checks, 0 failed** over three boots; initramfs 2565 KiB contains no Help, Calculator or About ELF | `cargo xtask app-store --tcg --mem 512`; `build/validation/app-store/results.txt` |
+| Boot limit at 128 MiB | **7/7**; the budget composition is 2855 KiB and still boots at 128 MiB, as does the damaged-member recovery image | `cargo xtask bootlimit --tcg`; `build/validation/bootlimit/results.txt` |
+| Host tests | **804 passed, 0 failed across 29 suites** | `cargo xtask test`; `docs/evidence/host-tests/summary.txt` |
+
+### What changed
+
+* `kernel/src/apps/terminal/pkg.rs` discovers the signed `index` and `packages/*.sapp` in
+  `/home/.stoatos/repository`; the repository is ordinary writable storage, not a boot-image staging directory.
+* `crates/stoat-pkg` validates and exposes an optional `share/associations` file. Its lines are covered by the
+  package signature, so a package can declare extensions without changing the signed manifest format, and removing
+  the package removes the declaration.
+* `kernel/src/desktop/launcher.rs` drops a package-backed built-in from the base rows once the installed package
+  supplies it, so the installed row is the live launcher entry. `kernel/src/apps/installer.rs` logs the current
+  installed set for the Apps inspection.
+* `kernel/src/apps/files.rs` routes a declared extension to the stable package-backed `AppKind`; the kernel resolves
+  the installed executable and forwards the path. This shared source also gained the client-side package-id map so
+  Ring 3 Files and the kernel Files agree.
+* `xtask/src/desktoppkgs.rs` builds Code 1.0.0/1.0.1 and signs the repository index; `xtask/src/image.rs` seeds that
+  repository into every fresh data volume; `xtask/src/pkgflow.rs` is the two-boot acceptance gate whose results are
+  copied into `docs/evidence/pkgflow/`.
+
+### Limits
+
+* No network fetch: the repository is local writable storage. Updating it means replacing the signed index and
+  archives on the volume; the runtime install/update/remove transaction is real, but a remote registry is still not
+  implemented.
+* The gate proves one real optional application (Code) and one truncated-archive failure. It does not claim to have
+  loaded hundreds of applications simultaneously, and no hardware graphics acceleration was measured.

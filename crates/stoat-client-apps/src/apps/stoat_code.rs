@@ -272,6 +272,7 @@ impl StoatCode {
             app.set_status(format!("Couldn't create the project folder {}: {error}", app.project_root), true);
         }
         app.refresh_files();
+        crate::log::info!("stoatcode", "project root={}", app.project_root);
         app
     }
 

@@ -152,11 +152,30 @@ impl Launcher {
     /// Replaces the installed-application entries and resizes the panel. Called
     /// when the launcher opens, so a package installed a moment ago is listed.
     pub fn set_installed(&mut self, installed: Vec<(String, String, String, Option<stoat_pkg::icon::Icon>)>) {
-        let mut apps = self.base.clone();
+        // A package-backed built-in and its installed copy are one application.
+        // Showing both would make an installed package look like a duplicate,
+        // and clicking the stale built-in row would produce a misleading
+        // "not installed" error. The installed row is the live one.
+        let ids: Vec<&str> = installed.iter().map(|(id, ..)| id.as_str()).collect();
+        let mut apps: Vec<Entry> = self
+            .base
+            .iter()
+            .filter(|entry| match entry {
+                Entry::Builtin(kind) => kind.package_id().is_none_or(|id| !ids.contains(&id)),
+                _ => true,
+            })
+            .cloned()
+            .collect();
+        let names: Vec<String> = installed.iter().map(|(_, name, ..)| name.clone()).collect();
         for (id, name, description, icon) in installed {
             apps.push(Entry::Installed { id, name, description, icon: icon.map(Rc::new) });
         }
         self.apps = apps;
+        crate::log::info!(
+            "desktop",
+            "launcher installed entries: {}",
+            if names.is_empty() { String::from("none") } else { names.join(", ") }
+        );
         self.resize();
     }
 

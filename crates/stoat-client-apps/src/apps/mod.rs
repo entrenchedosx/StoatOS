@@ -10,9 +10,9 @@ use stoat_gfx::{
 };
 use stoat_input::{KeyEvent, PointerEvent};
 
-pub mod archive;
 #[path = "../../../../kernel/src/apps/about.rs"]
 pub mod about;
+pub mod archive;
 #[path = "../../../../kernel/src/apps/browser/mod.rs"]
 pub mod browser;
 #[path = "../../../../kernel/src/apps/calculator.rs"]
@@ -21,20 +21,20 @@ pub mod calculator;
 pub mod files;
 #[path = "../../../../kernel/src/apps/help.rs"]
 pub mod help;
+pub mod image_viewer;
 #[path = "../../../../kernel/src/apps/installer.rs"]
 pub mod installer;
-pub mod image_viewer;
 pub mod jpeg;
-pub mod pdf;
-pub mod sheet;
 #[path = "../../../../kernel/src/apps/notes.rs"]
 pub mod notes;
+pub mod pdf;
 pub mod processes;
 #[path = "../../../../kernel/src/apps/settings.rs"]
 pub mod settings;
+pub mod sheet;
+pub mod stoat_code;
 #[path = "../../../../kernel/src/apps/terminal/mod.rs"]
 pub mod terminal;
-pub mod stoat_code;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u32)]
@@ -98,6 +98,20 @@ impl AppKind {
             Self::PdfViewer => "PDF Reader",
         }
     }
+    /// The signed package that may supply this application when the boot
+    /// image does not carry its executable. Kept in step with the kernel's
+    /// table so the shared Files source routes a declared association through
+    /// the same stable launcher identity in both environments.
+    pub fn package_id(self) -> Option<&'static str> {
+        match self {
+            Self::Code => Some("stoatcode"),
+            Self::Help => Some("stoat-help"),
+            Self::Calculator => Some("stoat-calculator"),
+            Self::About => Some("stoat-about"),
+            _ => None,
+        }
+    }
+
     pub fn default_size(self) -> Size {
         match self {
             Self::Terminal => Size::new(760, 440),

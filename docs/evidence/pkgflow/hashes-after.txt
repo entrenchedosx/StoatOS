@@ -1,0 +1,3 @@
+kernel D:\TigerOS_main\target\x86_64-unknown-none\debug\stoat-kernel 2b5acce4e41c7f758ebd517b0496a1f116d236ae44d841487cdf1b3a1be96a53
+initramfs D:\TigerOS_main\build\initramfs.tar 9119e81fd87a642cb518612107f281e4bd56f374efe9a2f306a0ff4fa8206c69
+image D:\TigerOS_main\build\stoatos-pkgflow.img 2098351b3149c663ffbe9009b7c7a87fc97dfe23ee5b453cbaa519c836b5d001

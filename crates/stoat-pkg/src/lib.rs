@@ -53,6 +53,10 @@ pub const APP_DATA: &str = "/home/stoat/AppData";
 pub const STAGING: &str = "/home/stoat/Applications/.staging";
 /// The manifest's name inside an installed application's directory.
 pub const MANIFEST_FILE: &str = "manifest";
+/// Optional package file declaring the file extensions this application opens.
+/// One extension per line; it is covered by the package signature like every
+/// other file. Older systems simply ignore it.
+pub const ASSOCIATIONS_FILE: &str = "share/associations";
 
 pub const MAGIC: &[u8; 8] = b"STOATAPP";
 const LEGACY_MAGIC: &[u8; 8] = b"TIGERAPP";
@@ -275,6 +279,39 @@ pub fn valid_id(id: &str) -> bool {
 
 fn printable(text: &str) -> bool {
     !text.chars().any(|c| c.is_control())
+}
+
+/// A declared file extension: lowercase ASCII letters/digits, short, and not a
+/// package or executable extension the system must keep in control.
+pub fn valid_association(extension: &str) -> bool {
+    (1..=16).contains(&extension.len())
+        && extension.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        && !matches!(extension, "sapp" | "tapp" | "elf" | "exe")
+}
+
+/// Parses the optional `share/associations` declaration. Comments and blank
+/// lines are allowed; an unknown or unsafe extension refuses the package, so a
+/// bad declaration can never reach the file manager.
+pub fn parse_associations(bytes: &[u8]) -> Result<Vec<String>, String> {
+    let text = core::str::from_utf8(bytes).map_err(|_| String::from("associations must be UTF-8"))?;
+    let mut extensions: Vec<String> = Vec::new();
+    for (number, line) in text.lines().enumerate() {
+        let extension = line.trim().to_ascii_lowercase();
+        if extension.is_empty() || extension.starts_with('#') {
+            continue;
+        }
+        if !valid_association(&extension) {
+            return Err(format!("line {}: {:?} is not a safe file extension", number + 1, extension));
+        }
+        if extensions.contains(&extension) {
+            return Err(format!("line {}: {extension:?} is listed twice", number + 1));
+        }
+        if extensions.len() == 16 {
+            return Err(String::from("more than 16 file associations"));
+        }
+        extensions.push(extension);
+    }
+    Ok(extensions)
 }
 
 /// Validates a path inside a package: relative, short, plain components.
@@ -854,6 +891,9 @@ pub fn parse(bytes: &[u8], abi: (u32, u32)) -> Result<Package<'_>, PkgError> {
     if let Some(icon) = files.iter().find(|f| f.path == icon::ICON_FILE) {
         icon::Icon::parse(icon.data).map_err(|error| PkgError::BadIcon(icon::describe(&error)))?;
     }
+    if let Some(associations) = files.iter().find(|file| file.path == ASSOCIATIONS_FILE) {
+        parse_associations(associations.data).map_err(PkgError::Manifest)?;
+    }
     let mut digest = [0u8; 32];
     digest.copy_from_slice(&bytes[bytes.len() - 32..]);
     Ok(Package { manifest, files, digest, body_digest, signature, legacy })
@@ -1041,6 +1081,28 @@ fn load_dir(st: &impl Storage, dir: &str, id: &str) -> Option<Installed> {
     }
     let exec = st.metadata(&format!("{dir}/{}", manifest.exec)).ok()?;
     (exec.kind == NodeKind::File).then_some(Installed { manifest, dir })
+}
+
+/// The extensions an installed application declares. A missing, unreadable or
+/// malformed declaration means none: file handling must never fail open.
+pub fn associations(st: &impl Storage, id: &str) -> Vec<String> {
+    let Some(app) = load(st, id) else { return Vec::new() };
+    let Ok(bytes) = st.read_file(&format!("{}/{ASSOCIATIONS_FILE}", app.dir)) else { return Vec::new() };
+    parse_associations(&bytes).unwrap_or_default()
+}
+
+/// The installed application that declared `extension`, if any. Installed
+/// applications are sorted by name, so the choice is deterministic.
+pub fn associated_app(st: &impl Storage, extension: &str) -> Option<String> {
+    let extension = extension.to_ascii_lowercase();
+    if !valid_association(&extension) {
+        return None;
+    }
+    list(st)
+        .0
+        .into_iter()
+        .find(|app| associations(st, &app.manifest.id).iter().any(|declared| *declared == extension))
+        .map(|app| app.manifest.id)
 }
 
 /// Removes leftovers of interrupted installs and removals. Call at start-up.
@@ -1580,6 +1642,25 @@ mod tests {
             assert!(matches!(error, PkgError::BadIcon(_)), "{name}: {error:?}");
             assert!(error.to_string().contains("icon"), "{name}: the message names the icon");
         }
+    }
+
+    #[test]
+    fn associations_are_parsed_signed_and_installed() {
+        let files =
+            alloc::vec![(String::from("bin/hello"), tiny_elf()), (String::from(ASSOCIATIONS_FILE), b"# extensions\nc\nh\n".to_vec()),];
+        let bytes = super::signing::sign_package(&build(&manifest("com.test.assoc", "1.0.0"), &files).unwrap(), &signing_key()).unwrap();
+        let package = parse(&bytes, (1, 12)).expect("a valid association declaration is accepted");
+        let mut fs = vfs(1 << 20);
+        install(&mut fs, &package, Replace::Newer, 1, &trust()).unwrap();
+        assert_eq!(associations(&fs, "com.test.assoc"), alloc::vec![String::from("c"), String::from("h")]);
+        assert_eq!(associated_app(&fs, "H").as_deref(), Some("com.test.assoc"));
+
+        let bad = build(
+            &manifest("com.test.assoc", "1.0.0"),
+            &[(String::from("bin/hello"), tiny_elf()), (String::from(ASSOCIATIONS_FILE), b"c\n../escape\n".to_vec())],
+        )
+        .unwrap();
+        assert!(matches!(parse(&bad, (1, 12)), Err(PkgError::Manifest(_))));
     }
 
     #[test]

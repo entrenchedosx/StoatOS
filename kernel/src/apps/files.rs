@@ -885,6 +885,28 @@ impl Files {
         if entry.kind == NodeKind::Directory {
             return self.navigate(&full, true);
         }
+        // A signed installed package may declare the extensions it opens. Its
+        // declaration is considered before the shell's built-in defaults, so
+        // installing Code can make `.c` files open in Code rather than Notes.
+        let declared = entry
+            .name
+            .rsplit_once('.')
+            .map(|(_, extension)| extension.to_ascii_lowercase())
+            .and_then(|extension| crate::fs::with(|v| stoat_pkg::associated_app(v, &extension)));
+        if let Some(id) = declared {
+            // A package-backed built-in keeps its stable window identity and
+            // launch path; the kernel resolves the installed executable and
+            // passes the file as the launch argument, just as `open code FILE`
+            // does. An association to an app with no desktop identity cannot
+            // carry the path through the kernel launcher, so it is ignored
+            // rather than opening the file without it.
+            if let Some(kind) = AppKind::ALL.into_iter().find(|kind| kind.package_id() == Some(id.as_str())) {
+                crate::log::info!("files", "open {full} with package {id}");
+                ctx.open(kind, Some(&full));
+                self.set_status(Tone::Ok, format!("Opened {} with {id}", entry.name));
+                return;
+            }
+        }
         // The name decides known types; for anything else the first bytes do,
         // so a binary file is never handed to the text editor.
         let handler = assoc::handler_for(&entry.name, || {

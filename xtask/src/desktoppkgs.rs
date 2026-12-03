@@ -30,18 +30,48 @@ pub struct App {
     pub id: &'static str,
     pub name: &'static str,
     pub description: &'static str,
+    /// File extensions the signed package declares it opens.
+    pub associations: &'static [&'static str],
 }
 
 pub const APPS: &[App] = &[
-    App { binary: "stoat-help", id: "stoat-help", name: "Help", description: "Guides, keyboard shortcuts and package documentation" },
+    App {
+        binary: "stoat-help",
+        id: "stoat-help",
+        name: "Help",
+        description: "Guides, keyboard shortcuts and package documentation",
+        associations: &[],
+    },
     App {
         binary: "stoat-calculator",
         id: "stoat-calculator",
         name: "Calculator",
         description: "Arithmetic with keyboard and pointer input",
+        associations: &[],
     },
-    App { binary: "stoat-about", id: "stoat-about", name: "About", description: "System information and StoatOS version details" },
+    App {
+        binary: "stoat-about",
+        id: "stoat-about",
+        name: "About",
+        description: "System information and StoatOS version details",
+        associations: &[],
+    },
 ];
+
+/// Applications published in the persistent repository but deliberately not
+/// provisioned on first boot. Code is the real install-on-demand application:
+/// the boot image omits its executable, and a fresh data volume carries the
+/// signed repository so a running desktop can install it offline.
+pub const STORE_APPS: &[App] = &[App {
+    binary: "stoat-code",
+    id: "stoatcode",
+    name: "Code",
+    description: "Code editor with in-OS build and run",
+    associations: &["c", "h"],
+}];
+
+/// The two versions published for the install/update acceptance story.
+pub const STORE_VERSIONS: &[&str] = &["1.0.0", "1.0.1"];
 
 /// The version a fresh installation receives.
 pub const VERSION: &str = "1.0.0";
@@ -125,7 +155,6 @@ pub fn trust_resource() -> Result<(String, Vec<u8>)> {
 
 /// A built, signed package ready to be written to a data volume.
 pub struct Built {
-    pub app: &'static App,
     pub version: String,
     /// The file name on the data volume, `<id>-<version>.sapp`.
     pub file: String,
@@ -164,7 +193,15 @@ fn build_one(app: &'static App, apps: &[(&'static str, PathBuf)], key: &SigningK
         capabilities: Vec::new(),
         depends: Vec::new(),
     };
-    let files = vec![(format!("bin/{}.elf", app.binary), std::fs::read(elf)?)];
+    let mut files = vec![(format!("bin/{}.elf", app.binary), std::fs::read(elf)?)];
+    if !app.associations.is_empty() {
+        let mut text = String::from("# File extensions this signed package opens.\n");
+        for extension in app.associations {
+            text.push_str(extension);
+            text.push('\n');
+        }
+        files.push((stoat_pkg::ASSOCIATIONS_FILE.to_string(), text.into_bytes()));
+    }
     let unsigned = stoat_pkg::build(&manifest, &files).map_err(|error| format!("cannot build the package: {error}"))?;
     let signed = crate::trust::sign_with(&unsigned, key)?;
     let parsed = stoat_pkg::parse(&signed, abi()).map_err(|error| format!("the package fails validation: {error}"))?;
@@ -174,5 +211,63 @@ fn build_one(app: &'static App, apps: &[(&'static str, PathBuf)], key: &SigningK
     let path = out.join(&file);
     std::fs::write(&path, &signed)?;
     println!("desktop package: {} ({} KiB, id {}, exec {})", path.display(), signed.len() / 1024, parsed.manifest.id, parsed.manifest.exec);
-    Ok(Built { app, version: version.to_string(), file, bytes: signed })
+    Ok(Built { version: version.to_string(), file, bytes: signed })
+}
+
+/// Builds the two Code versions that live in the persistent repository.
+pub fn store_packages(release: bool) -> Result<Vec<Built>> {
+    let apps = crate::build_userspace(release)?;
+    let (key, _) = signer()?;
+    let mut built = Vec::new();
+    for version in STORE_VERSIONS {
+        for app in STORE_APPS {
+            built.push(build_one(app, &apps, &key, version)?);
+        }
+    }
+    Ok(built)
+}
+
+/// The signed files of the persistent repository, relative to
+/// `/.stoatos/repository` on the data volume: `index` plus `packages/*.sapp`.
+/// It is generated with the same publisher key the image trusts, so the guest
+/// verifies the catalogue and every archive exactly as it would a download.
+pub fn repository(release: bool) -> Result<Vec<(String, Vec<u8>)>> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let packages = store_packages(release)?;
+    let (key, publisher) = signer()?;
+    let mut entries = Vec::new();
+    for built in &packages {
+        let parsed = stoat_pkg::parse(&built.bytes, abi()).map_err(|error| format!("{}: {error}", built.file))?;
+        let manifest = &parsed.manifest;
+        entries.push(stoat_pkg::repository::IndexEntry {
+            id: manifest.id.clone(),
+            name: manifest.name.clone(),
+            version: manifest.version,
+            description: manifest.description.clone(),
+            category: String::from("Development"),
+            license: String::from("MIT"),
+            abi: manifest.min_abi,
+            arch: String::from(stoat_pkg::repository::ARCH),
+            download: built.bytes.len() as u64,
+            installed: parsed.total_bytes(),
+            sha256: stoat_pkg::sha256(&built.bytes),
+            file: built.file.clone(),
+            depends: manifest.depends.clone(),
+            notes: String::new(),
+        });
+    }
+    let generated = SystemTime::now().duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_secs()).unwrap_or(0);
+    let body = stoat_pkg::repository::body_text(generated, &entries);
+    let index = stoat_pkg::repository::sign_body(&body, &key);
+    let mut files = vec![(String::from("index"), index.into_bytes())];
+    for built in packages {
+        files.push((format!("packages/{}", built.file), built.bytes));
+    }
+    println!(
+        "persistent repository: {} package(s), signed by {publisher}; {} KiB",
+        STORE_APPS.len() * STORE_VERSIONS.len(),
+        files.iter().map(|(_, bytes)| bytes.len()).sum::<usize>() / 1024
+    );
+    Ok(files)
 }

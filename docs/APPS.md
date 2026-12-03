@@ -75,6 +75,26 @@ Measured on the current tree (`cargo xtask image`, debug): the initramfs falls f
 (293 KiB less) and the boot payload from **5921 KiB to 5730 KiB**, while the three debug packages occupy
 **638 KiB** of persistent storage (Help 204, Calculator 204, About 228). `MODULE_BUDGET_KIB` was not raised.
 
+The Phase 62 tree measures **2565 KiB** for the product initramfs and **5764 KiB** of boot payload; the extra
+21 KiB over Phase 60 is the added association/launcher code, not application content. The unchanged
+`MODULE_BUDGET_KIB` is **2856 KiB**.
+
+### Code: runtime install, update and reboot proof
+
+Code is the real application for the persistent-repository acceptance test. A fresh data volume is seeded with a
+signed repository at `/home/.stoatos/repository` containing Code **1.0.0** and **1.0.1**, and the product image
+contains no `/bin/stoat-code.elf`. `cargo xtask pkgflow --tcg --mem 512` opens the Apps window, but first installs
+Code from the Terminal with `install stoatcode --version 1.0.0`; installation is a runtime StoatPKG transaction, not
+an image build. The gate launches the installed copy from the launcher, sees its row in the application centre, and
+opens `code-association.c` from Files through the package's signed `share/associations` declaration (`c`, `h`).
+It then updates in place to 1.0.1, launches the updated app with the pre-update `project=/home/stoat/MyProject`
+setting intact, removes it (launcher, Apps and association all fall back with no installed-package residue),
+reinstalls it, feeds it a truncated archive (refused as *the package is incomplete (truncated)* with Code still
+installed), and reboots the same data image. On boot 2 Code is still 1.0.1, the launcher starts it, the Apps row
+and `.c` association still work, and the same project setting is read. The kernel and initramfs SHA-256 values are
+identical before and after the two boots. **84 checks, 0 failed**; evidence in
+`docs/evidence/pkgflow/`.
+
 `cargo xtask app-store --tcg` is the acceptance gate (32 checks, three boots of one unchanged image and disk). It
 checks that the shipped initramfs contains none of the three ELFs, that a fresh volume provisions all three, that
 Help and Calculator open through `open help` / `open calculator` with no `/bin` copy, that both open again after a

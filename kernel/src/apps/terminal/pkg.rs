@@ -29,6 +29,13 @@ use crate::fs;
 
 /// The repository index the image carries (read-only, an initramfs file).
 pub const IMAGE_INDEX: &str = "/usr/share/stoatpkg/index";
+/// A signed repository on the persistent volume. Every writable volume a
+/// current build creates carries this next to the desktop packages, so the
+/// catalogue and its archives survive a reboot and do not consume boot-image
+/// space. It is ordinary writable storage, not part of the kernel contract.
+pub const REPOSITORY_DIR: &str = "/home/.stoatos/repository";
+pub const REPOSITORY_INDEX: &str = "/home/.stoatos/repository/index";
+pub const REPOSITORY_PACKAGES: &str = "/home/.stoatos/repository/packages";
 /// The writable cache: the updated index, downloaded packages and history.
 pub const CACHE_DIR: &str = "/home/stoat/.cache/stoatpkg";
 pub const CACHE_INDEX: &str = "/home/stoat/.cache/stoatpkg/index";
@@ -77,7 +84,8 @@ pub fn index() -> Result<Index, String> {
     let trust = fs::trusted_publishers();
     let mut problems = Vec::new();
     let mut best: Option<Index> = None;
-    let mut candidates = alloc::vec![(String::from(CACHE_INDEX), None), (String::from(IMAGE_INDEX), None)];
+    let mut candidates =
+        alloc::vec![(String::from(CACHE_INDEX), None), (String::from(REPOSITORY_INDEX), None), (String::from(IMAGE_INDEX), None),];
     let mut generations: Vec<u64> = fs::with(|v| v.read_dir(CACHE_INDEX_VERSIONS))
         .unwrap_or_default()
         .iter()
@@ -210,6 +218,7 @@ fn scan_dir(dir: &str, cached: bool) -> Vec<Available> {
 /// the same file the index names, so it is preferred when both exist).
 pub fn local_packages() -> Vec<Available> {
     let mut packages = scan_dir(CACHE_PACKAGES, true);
+    packages.extend(scan_dir(REPOSITORY_PACKAGES, false));
     packages.extend(scan_dir(STAGED, false));
     packages.extend(scan_dir(DOWNLOADS, false));
     packages

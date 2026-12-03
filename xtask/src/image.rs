@@ -203,6 +203,19 @@ fn provision_new_volume(path: &Path, extra: &[(String, Vec<u8>)]) -> Result<()> 
         seed.write_file(&format!("/.stoatos/packages/{}", package.file), &package.bytes)
             .map_err(|error| format!("seeding {}: {error}", package.file))?;
     }
+    // The signed persistent repository: the catalogue and the real Code
+    // archives, on writable storage rather than in the boot image. The first
+    // boot does not install these; a running desktop can.
+    let repository = crate::desktoppkgs::repository(crate::desktoppkgs::profile_release())?;
+    seed_dir(&mut seed, "/.stoatos/repository")?;
+    seed_dir(&mut seed, "/.stoatos/repository/packages")?;
+    for (name, bytes) in &repository {
+        let target = format!("/.stoatos/repository/{name}");
+        if let Some(parent) = target.rsplit_once('/').map(|(parent, _)| parent) {
+            seed_dir(&mut seed, parent)?;
+        }
+        seed.write_file(&target, bytes).map_err(|error| format!("seeding {target}: {error}"))?;
+    }
     for (name, bytes) in extra {
         let target = format!("/.stoatos/{name}");
         if let Some(parent) = target.rsplit_once('/').map(|(parent, _)| parent) {
@@ -210,7 +223,12 @@ fn provision_new_volume(path: &Path, extra: &[(String, Vec<u8>)]) -> Result<()> 
         }
         seed.write_file(&target, bytes).map_err(|error| format!("seeding {target}: {error}"))?;
     }
-    println!("seeded {} optional application package(s) onto {}", packages.len(), path.display());
+    println!(
+        "seeded {} optional application package(s) and a {}-file persistent repository onto {}",
+        packages.len(),
+        repository.len(),
+        path.display()
+    );
     let file = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
     let mounted = stoat_vfs::cowfs::mount(FileDisk { file }, seed).map_err(|error| format!("preparing {}: {error}", path.display()))?;
     drop(mounted);

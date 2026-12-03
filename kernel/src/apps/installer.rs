@@ -131,6 +131,12 @@ impl Installer {
         self.confirm = None;
         self.ready = Self::find_ready();
         self.focus = self.focus.min(self.ready.len().saturating_sub(1));
+        let installed_names: Vec<String> = self.apps.iter().map(|app| format!("{} {}", app.manifest.id, app.manifest.version)).collect();
+        crate::log::info!(
+            "installer",
+            "installed applications: {}",
+            if installed_names.is_empty() { String::from("none") } else { installed_names.join(", ") }
+        );
         if !self.ready.is_empty() {
             let names: Vec<&str> = self.ready.iter().map(|r| r.name.as_str()).collect();
             crate::log::info!("installer", "ready to install: {}", names.join(", "));
