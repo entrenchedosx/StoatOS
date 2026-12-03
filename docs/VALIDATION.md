@@ -3778,3 +3778,44 @@ with byte-identical artifacts from install through removal.
 
 Full before/after, long-window lines and limits are in
 `docs/evidence/phase69-repaint-accounting/README.md`.
+
+## Phase 70: launch responsiveness and retained panel (3 December 2026)
+
+The launch-window regression after Phase 69 came from the retained panel body
+being keyed by the global client-presentation counter. A Terminal that
+presented on every tick rebuilt the whole frosted panel on every clock tick,
+and a package launch queued behind the desktop's current paint. The panel body
+is now keyed by window damage intersecting the panel-backdrop strip
+(`panel_epoch`), so a client painting below the bar cannot invalidate it. Cached
+package images spawn directly in the launching syscall after validation, with
+a fallback to the desktop queue for a visible refusal; a cache hit is only used
+while the executable still exists at its cached size, so a userspace uninstall
+cannot resurrect a removed package. The first boot prewarms the packaged
+desktop set into the same bounded 8 MiB / 8-image cache. The boot ELF is linked
+with `--icf=all` and RELR relocation packing; the 2,856 KiB budget is unchanged.
+
+On the final exact tree (`cargo xtask bench --tcg --mem 128`, sampled
+non-preempted frames), idle mean is **238.6 us**, drag **30.8 us**, scroll
+**129.0 us**, launch-window mean **109.0 us**, launch p50 **38.8 ms** and p95
+**88.5 ms**. Idle, drag, scroll and launch-window mean improve on both the base
+and Phase 69. The p50 target (38.6 ms) is missed by 0.2 ms and the p95 target
+(68.4 ms) by 20.1 ms: the first cached spawn costs about 65 ms against 20-30 ms
+for later launches. Repeated exact-tree runs ranged from 35.0 to 237.7 ms p50
+and 60.7 to 265.6 ms p95; runs taken after a gate matrix also showed drag and
+scroll in the milliseconds with idle still near 200 us, which is host
+preemption. These are recorded rather than hidden; no launch speedup beyond the
+measured numbers is claimed.
+
+The panel tick itself now logs 39-84 us instead of 3-6 ms. UX passed **389
+checks, 0 failed**, with settled checkpoints 20 and 40 at `allocations=0`,
+`backdrop=0`, `windows=0`, `chrome=0`. Package flow passed **102 checks, 0
+failed** with byte-identical boot ELF and initramfs through install, update,
+removal and reboot; app store **46/0**; apps **68/0**; visual **5/0**; boot
+limit **8/0** at 128 MiB (budget payload 5,994 KiB, product 4,618 KiB); host
+**804 passed across 29 suites**; adversarial **PASS** (guest 30 checks). The
+boot ELF is 3,214,152 bytes `61d450c3...`; the initramfs is 1,515,520 bytes
+`ba0f63b6...`. The browser gate remains blocked by the missing external
+SpiderMonkey shell at `build/ext/gecko-build/dist/bin/js` and was not weakened.
+All QEMU runs were sequential with `CARGO_BUILD_JOBS=4`.
+
+Evidence and raw logs: `docs/evidence/phase70-launch-responsiveness/`.

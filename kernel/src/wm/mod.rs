@@ -184,14 +184,6 @@ impl WindowManager {
         }
     }
 
-    /// Windows in stacking order (bottom first).
-    /// True when a window or closing ghost overlaps `rect`. The panel's
-    /// retained body bakes the pixels behind it, so it may only be reused
-    /// while nothing is drawn in that strip.
-    pub fn covers(&self, rect: Rect) -> bool {
-        self.windows.iter().any(|window| window.frame.intersects(&rect)) || self.ghosts.iter().any(|ghost| ghost.extent().intersects(&rect))
-    }
-
     /// The topmost window whose client contains `rect`, provided nothing is
     /// drawn above that rectangle and the window's retained glass body can be
     /// reused as-is. The compositor can then repaint just that client content
@@ -499,7 +491,12 @@ impl WindowManager {
         window.anim.open(self.reduce_motion);
         self.windows.push(window);
         self.tasks_changed = true;
-        self.invalidate_glass();
+        // A new window is pushed on top. It is above every existing window,
+        // so it cannot appear in their backdrops: only the new window's own
+        // (not yet built) glass needs the new scene. The focus change below
+        // invalidates the old and new focus blends. Rebuilding every window
+        // here made each launch pay a full glass rebuild for windows the new
+        // one did not affect.
         self.focus_window(id, env);
         id
     }

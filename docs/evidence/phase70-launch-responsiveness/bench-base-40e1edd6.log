@@ -1,0 +1,349 @@
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling typenum v1.20.1
+   Compiling subtle v2.6.1
+   Compiling version_check v0.9.5
+   Compiling cfg-if v1.0.5
+   Compiling libm v0.2.16
+   Compiling const-oid v0.9.6
+   Compiling generic-array v0.14.7
+   Compiling getrandom v0.2.17
+   Compiling rand_core v0.6.4
+   Compiling autocfg v1.5.1
+   Compiling syn v2.0.119
+   Compiling cpufeatures v0.2.17
+   Compiling base64ct v1.8.3
+   Compiling num-traits v0.2.19
+   Compiling rand_core v0.10.1
+   Compiling pem-rfc7468 v0.7.0
+   Compiling cmov v0.5.4
+   Compiling ctutils v0.4.8
+   Compiling const-oid v0.10.3
+   Compiling cpubits v0.1.1
+   Compiling ff v0.14.0
+   Compiling zerocopy v0.8.63
+   Compiling ff v0.13.1
+   Compiling base16ct v0.2.0
+   Compiling zeroize_derive v1.5.0
+   Compiling semver v1.0.28
+   Compiling rustc_version v0.4.1
+   Compiling core_maths v0.1.1
+   Compiling zeroize v1.9.1
+   Compiling hybrid-array v0.4.15
+   Compiling der v0.7.10
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling digest v0.10.7
+   Compiling spki v0.7.3
+   Compiling pkcs5 v0.7.1
+   Compiling crypto-common v0.2.2
+   Compiling pkcs8 v0.10.2
+   Compiling block-buffer v0.12.1
+   Compiling digest v0.11.3
+   Compiling hmac v0.12.1
+   Compiling crypto-bigint v0.7.11
+   Compiling signature v2.2.0
+   Compiling inout v0.1.4
+   Compiling der v0.8.3
+   Compiling cipher v0.4.4
+   Compiling hkdf v0.12.4
+   Compiling sec1 v0.7.3
+   Compiling sha2 v0.10.9
+   Compiling universal-hash v0.5.1
+   Compiling crypto-bigint v0.5.5
+   Compiling group v0.13.0
+   Compiling group v0.14.0
+   Compiling foldhash v0.1.5
+   Compiling opaque-debug v0.3.1
+   Compiling equivalent v1.0.3
+   Compiling allocator-api2 v0.2.21
+   Compiling base16ct v1.0.0
+   Compiling sec1 v0.8.1
+   Compiling hashbrown v0.15.5
+   Compiling elliptic-curve v0.13.8
+   Compiling ppv-lite86 v0.2.21
+   Compiling curve25519-dalek v4.1.3
+   Compiling rustls-pki-types v1.16.0
+   Compiling ttf-parser v0.25.1
+   Compiling rand_chacha v0.3.1
+   Compiling elliptic-curve v0.14.3
+   Compiling primefield v0.14.0
+   Compiling fontdue v0.9.5
+   Compiling rfc6979 v0.4.0
+   Compiling hmac v0.13.0
+   Compiling num-integer v0.1.47
+   Compiling num-bigint-dig v0.8.6
+   Compiling spin v0.9.9
+   Compiling untrusted v0.9.0
+   Compiling adler2 v2.0.1
+   Compiling lazy_static v1.5.1
+   Compiling miniz_oxide v0.9.1
+   Compiling stoat-gfx v3.1.0 (D:\TigerOS_main\build\base-bench\crates\stoat-gfx)
+   Compiling num-iter v0.1.46
+   Compiling rfc6979 v0.6.0
+   Compiling ecdsa v0.16.9
+   Compiling wnaf v0.14.1
+   Compiling rand v0.8.8
+   Compiling primeorder v0.13.6
+   Compiling polyval v0.6.2
+   Compiling spki v0.8.1
+   Compiling signature v3.0.0
+   Compiling aead v0.5.2
+   Compiling stoat-input v3.1.0 (D:\TigerOS_main\build\base-bench\crates\stoat-input)
+   Compiling cpufeatures v0.3.1
+   Compiling paste v1.0.15
+   Compiling rustls v0.23.46
+   Compiling smallvec v1.16.5
+   Compiling sha2 v0.11.1
+   Compiling stoat-protocol v3.1.0 (D:\TigerOS_main\build\base-bench\crates\stoat-protocol)
+   Compiling ecdsa v0.17.0
+   Compiling ghash v0.5.1
+   Compiling primeorder v0.14.0
+   Compiling stoat-vfs v3.1.0 (D:\TigerOS_main\build\base-bench\crates\stoat-vfs)
+   Compiling rustls-webpki v0.103.16
+   Compiling poly1305 v0.8.0
+   Compiling ctr v0.9.2
+   Compiling chacha20 v0.9.1
+   Compiling aes v0.8.4
+   Compiling ed25519 v2.2.3
+   Compiling pkcs1 v0.7.5
+   Compiling once_cell v1.21.4
+   Compiling linked_list_allocator v0.10.6
+   Compiling stoat-rt v3.1.0 (D:\TigerOS_main\build\base-bench\crates\stoat-rt)
+   Compiling rsa v0.9.10
+   Compiling aes-gcm v0.10.3
+   Compiling ed25519-dalek v2.2.0
+   Compiling chacha20poly1305 v0.10.1
+   Compiling p256 v0.14.0
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+   Compiling p384 v0.13.1
+   Compiling p256 v0.13.2
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+   Compiling x25519-dalek v2.0.1
+   Compiling rustls-webpki v0.102.8
+   Compiling stoat-elf v3.1.0 (D:\TigerOS_main\build\base-bench\crates\stoat-elf)
+   Compiling stoat-util v3.1.0 (D:\TigerOS_main\build\base-bench\crates\stoat-util)
+   Compiling stoat-ui v3.1.0 (D:\TigerOS_main\build\base-bench\crates\stoat-ui)
+   Compiling stoat-pkg v3.1.0 (D:\TigerOS_main\build\base-bench\crates\stoat-pkg)
+   Compiling rustls-rustcrypto v0.0.2-alpha
+   Compiling webpki-roots v1.0.12
+   Compiling stoat-userspace v3.1.0 (D:\TigerOS_main\build\base-bench\userspace)
+   Compiling stoat-client-apps v3.1.0 (D:\TigerOS_main\build\base-bench\crates\stoat-client-apps)
+    Finished `dev` profile [optimized] target(s) in 1m 18s
+   Compiling typenum v1.20.1
+   Compiling subtle v2.6.1
+   Compiling zeroize v1.9.1
+   Compiling rand_core v0.10.1
+   Compiling cmov v0.5.4
+   Compiling const-oid v0.10.3
+   Compiling autocfg v1.5.1
+   Compiling hybrid-array v0.4.15
+   Compiling ctutils v0.4.8
+   Compiling cpubits v0.1.1
+   Compiling num-traits v0.2.19
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
+   Compiling ff v0.14.0
+   Compiling digest v0.11.3
+   Compiling libm v0.2.16
+   Compiling version_check v0.9.5
+   Compiling der v0.8.3
+   Compiling crypto-bigint v0.7.11
+   Compiling generic-array v0.14.7
+   Compiling group v0.14.0
+   Compiling base16ct v1.0.0
+   Compiling sec1 v0.8.1
+   Compiling core_maths v0.1.1
+   Compiling cfg-if v1.0.5
+   Compiling foldhash v0.1.5
+   Compiling equivalent v1.0.3
+   Compiling allocator-api2 v0.2.21
+   Compiling elliptic-curve v0.14.3
+   Compiling ttf-parser v0.25.1
+   Compiling hashbrown v0.15.5
+   Compiling primefield v0.14.0
+   Compiling hmac v0.13.0
+   Compiling fontdue v0.9.5
+   Compiling wnaf v0.14.1
+   Compiling rfc6979 v0.6.0
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling spki v0.8.1
+   Compiling signature v3.0.0
+   Compiling byteorder v1.5.0
+   Compiling heapless v0.8.0
+   Compiling const_fn v0.4.12
+   Compiling cpufeatures v0.3.1
+   Compiling adler2 v2.0.1
+   Compiling rustversion v1.0.23
+   Compiling miniz_oxide v0.9.1
+   Compiling sha2 v0.11.1
+   Compiling hash32 v0.3.1
+   Compiling ecdsa v0.17.0
+   Compiling stoat-gfx v3.1.0 (D:\TigerOS_main\build\base-bench\crates\stoat-gfx)
+   Compiling digest v0.10.7
+   Compiling primeorder v0.14.0
+   Compiling stoat-input v3.1.0 (D:\TigerOS_main\build\base-bench\crates\stoat-input)
+   Compiling stable_deref_trait v1.2.1
+   Compiling smoltcp v0.12.0
+   Compiling cpufeatures v0.2.17
+   Compiling sha2 v0.10.9
+   Compiling p256 v0.14.0
+   Compiling stoat-protocol v3.1.0 (D:\TigerOS_main\build\base-bench\crates\stoat-protocol)
+   Compiling stoat-vfs v3.1.0 (D:\TigerOS_main\build\base-bench\crates\stoat-vfs)
+   Compiling bitflags v1.3.2
+   Compiling bit_field v0.10.3
+   Compiling managed v0.8.0
+   Compiling bitflags v2.13.2
+   Compiling stoat-elf v3.1.0 (D:\TigerOS_main\build\base-bench\crates\stoat-elf)
+   Compiling volatile v0.4.6
+   Compiling stoat-kernel v3.1.0 (D:\TigerOS_main\build\base-bench\kernel)
+   Compiling x86_64 v0.15.5
+   Compiling stoat-pkg v3.1.0 (D:\TigerOS_main\build\base-bench\crates\stoat-pkg)
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+   Compiling stoat-fd v3.1.0 (D:\TigerOS_main\build\base-bench\crates\stoat-fd)
+   Compiling linked_list_allocator v0.10.6
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+   Compiling stoat-util v3.1.0 (D:\TigerOS_main\build\base-bench\crates\stoat-util)
+warning: constant `REPOSITORY_DIR` is never used
+  --> kernel\src\apps\terminal\pkg.rs:36:11
+   |
+36 | pub const REPOSITORY_DIR: &str = "/home/.stoatos/repository";
+   |           ^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `EDITION` is never used
+  --> kernel\src\provision.rs:26:7
+   |
+26 | const EDITION: &str = "/etc/edition";
+   |       ^^^^^^^
+
+warning: constant `PACKAGES` is never used
+  --> kernel\src\provision.rs:27:7
+   |
+27 | const PACKAGES: &str = "/usr/share/packages";
+   |       ^^^^^^^^
+
+warning: constant `MARKER` is never used
+  --> kernel\src\provision.rs:28:7
+   |
+28 | const MARKER: &str = "/home/stoat/.security-provisioned";
+   |       ^^^^^^
+
+warning: `stoat-kernel` (bin "stoat-kernel") generated 4 warnings
+    Finished `dev` profile [optimized + debuginfo] target(s) in 1m 12s
+downloading Limine v12.9.6 ...
+Limine v12.9.6 ready in D:\TigerOS_main\build\base-bench\build\limine
+libc: rebuilt 199 object(s) into D:\TigerOS_main\build\base-bench\build\c\libc.a
+desktop packages: signed by the in-tree development publisher; set STOATOS_PACKAGE_KEY=<publisher.key> for a release image
+kernel 9566 KiB (boot ELF 3211 KiB, saved 6354 KiB), initramfs 1480 KiB, package module 0 KiB, boot payload 4691 KiB, image 66 MiB
+created 128 MiB writable disk D:\TigerOS_main\build\base-bench\build\bench\data.img
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+   Compiling stoat-userspace v3.1.0 (D:\TigerOS_main\build\base-bench\userspace)
+   Compiling stoat-client-apps v3.1.0 (D:\TigerOS_main\build\base-bench\crates\stoat-client-apps)
+    Finished `dev` profile [optimized] target(s) in 26.60s
+desktop package: D:\TigerOS_main\build\base-bench\build\packages\desktop\stoat-browser-1.0.0.sapp (2536 KiB, id stoat-browser, exec bin/stoat-browser.elf)
+desktop package: D:\TigerOS_main\build\base-bench\build\packages\desktop\stoat-help-1.0.0.sapp (204 KiB, id stoat-help, exec bin/stoat-help.elf)
+desktop package: D:\TigerOS_main\build\base-bench\build\packages\desktop\stoat-calculator-1.0.0.sapp (204 KiB, id stoat-calculator, exec bin/stoat-calculator.elf)
+desktop package: D:\TigerOS_main\build\base-bench\build\packages\desktop\stoat-about-1.0.0.sapp (232 KiB, id stoat-about, exec bin/stoat-about.elf)
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 3.90s
+desktop package: D:\TigerOS_main\build\base-bench\build\packages\desktop\stoatcode-1.0.0.sapp (253 KiB, id stoatcode, exec bin/stoat-code.elf)
+desktop package: D:\TigerOS_main\build\base-bench\build\packages\desktop\stoatcode-1.0.1.sapp (253 KiB, id stoatcode, exec bin/stoat-code.elf)
+persistent repository: 2 package(s), signed by StoatOS Desktop Publisher; 506 KiB
+seeded 4 optional application package(s) and a 3-file persistent repository onto D:\TigerOS_main\build\base-bench\build\bench\data.img
+
+benchmark configuration: debug build, 128 MiB RAM, TCG, 1280x800, 128 MiB data disk
+
+all presented frames, preempted ones included:
+idle           frames   18  frame mean     1367 us  worst p95     4105 us  max     4105 us  allocs/frame  0.00  regions/frame 1.00  cpu  2.9%
+drag           frames  184  frame mean    46951 us  worst p95    89269 us  max    89269 us  allocs/frame  0.20  regions/frame 1.07  cpu 94.7%
+scroll         frames   75  frame mean    11165 us  worst p95    82550 us  max    82550 us  allocs/frame  0.05  regions/frame 1.07  cpu 25.5%
+launch window  frames  180  frame mean    26795 us  worst p95   144229 us  max   144229 us  allocs/frame  0.14  regions/frame 1.04  cpu 63.4%
+
+paint/present/damage split (guest-clock):
+idle           paint    1057 us  present     14 us  damage     3515 px/frame  full-screen frames    0
+drag           paint     363 us  present      3 us  damage   198012 px/frame  full-screen frames    0
+scroll         paint     860 us  present     60 us  damage   310336 px/frame  full-screen frames    0
+launch window  paint    1118 us  present      7 us  damage   424538 px/frame  full-screen frames   60
+
+Terminal paint attribution (mean of every 16th paint sample):
+idle           samples   1  layout     571 us  draw     264 us  allocs   14.0
+drag           samples   0  layout       0 us  draw       0 us  allocs    0.0
+scroll         samples   4  layout     700 us  draw    4493 us  allocs   14.0
+launch window  samples   7  layout     656 us  draw    2905 us  allocs   19.6
+
+sampled frames only (no context switch during the frame; historical metric):
+idle           frames   16  frame mean     1072 us  worst p95     4105 us  max     4105 us  cpu  2.9%
+drag           frames   10  frame mean      366 us  worst p95     3525 us  max     3525 us  cpu 94.7%
+scroll         frames   10  frame mean      921 us  worst p95     8308 us  max     8308 us  cpu 25.5%
+launch window  frames   10  frame mean     1126 us  worst p95     3314 us  max     3314 us  cpu 63.4%
+launch latency  n=3  p50 37.6 ms  p95 73.1 ms; launcher startup 56.9 ms; drag pointer->geometry p50 13333 us, geometry->present p50 42056 us
+
+sampled metric (only frames that were not preempted; historical baseline and p95 capped at 20 ms):
+metric                       b0fc90b5    this tree     change
+idle frame mean (us)          18411.5       1072.0     -94.2%
+idle frame p95 (us)           20000.0       4105.0     -79.5%
+idle allocs/frame                 2.0          0.0    -100.0%
+idle cpu busy %                   5.9          2.9     -50.6%
+drag frame mean (us)           3060.6        366.2     -88.0%
+drag frame p95 (us)           20000.0       3525.0     -82.4%
+drag allocs/frame                 2.2          0.2     -91.1%
+drag regions/frame                1.1          1.1      -2.7%
+scroll frame mean (us)        23542.5        920.8     -96.1%
+scroll frame p95 (us)         20000.0       8308.0     -58.5%
+scroll allocs/frame               2.1          0.1     -97.5%
+launch frame mean (us)        18632.9       1125.9     -94.0%
+launch allocs/frame               2.5          0.1     -94.2%
+launch p50 (ms)                 186.8         37.6     -79.9%
+launch p95 (ms)                 187.7         73.1     -61.0%
+
+all-frame metric                 075d3ee2    this tree     change
+idle frame mean all (us)           1786.0       1366.9     -23.5%
+idle frame p95 all (us)            4159.0       4105.0      -1.3%
+idle allocs/frame                     0.0          0.0       0.0%
+idle cpu busy %                       1.6          2.9      82.2%
+drag frame mean all (us)          54319.0      46950.6     -13.6%
+drag frame p95 all (us)           83714.0      89269.0       6.6%
+drag allocs/frame                     0.2          0.2      -2.2%
+scroll frame mean all (us)        29512.0      11165.4     -62.2%
+scroll frame p95 all (us)        100772.0      82550.0     -18.1%
+scroll allocs/frame                   0.1          0.1     -46.7%
+launch frame mean all (us)        30114.7      26795.1     -11.0%
+launch allocs/frame                   0.4          0.1     -63.9%
+launch p50 (ms)                     169.0         37.6     -77.8%
+launch p95 (ms)                     186.2         73.1     -60.7%
+
+report: D:\TigerOS_main\build\base-bench\build\bench\result.txt

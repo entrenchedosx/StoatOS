@@ -131,9 +131,13 @@ pub struct TaskbarState<'a> {
     pub audio: bool,
     pub volume: u32,
     pub muted: bool,
-    /// No window or closing ghost covers the panel's backdrop strip, so the
-    /// retained panel body still matches the scene behind it.
-    pub panel_clear: bool,
+    /// Window-scene epoch the retained panel body must match. A clock tick
+    /// leaves it unchanged, so only the live text needs repainting.
+    pub backdrop_epoch: u64,
+    /// The body may be built and reused on this paint. False for the
+    /// same-frame reference pass and while the glass lab animates the whole
+    /// backdrop, which must not read or mutate the retained body.
+    pub retained: bool,
 }
 
 /// One pinned application in the dock.
@@ -204,6 +208,8 @@ pub struct Taskbar {
     /// a clock tick used to cost; only the live text is drawn over this now.
     body: Option<Surface>,
     body_ready: bool,
+    /// Window-scene epoch the body was built against.
+    body_epoch: u64,
 }
 
 impl Taskbar {
@@ -219,6 +225,7 @@ impl Taskbar {
             reduce_motion: false,
             body: None,
             body_ready: false,
+            body_epoch: 0,
         }
     }
 
@@ -226,6 +233,12 @@ impl Taskbar {
     /// tier changed, so the glass under the panel's text is no longer valid.
     pub fn invalidate_panel(&mut self) {
         self.body_ready = false;
+    }
+
+    /// True when the retained panel body still matches `epoch`, so a repaint
+    /// entirely inside the panel can copy it without recomposing the scene.
+    pub fn body_current(&self, epoch: u64) -> bool {
+        self.body_ready && self.body_epoch == epoch
     }
 
     pub fn set_pins(&mut self, pins: Vec<PinEntry>) {
@@ -636,10 +649,11 @@ impl Taskbar {
     /// Builds the panel's retained body if the backdrop or theme changed.
     /// Returns false when it could not be built, in which case the caller
     /// paints the panel directly, exactly as before the body existed.
-    fn ensure_panel_body(&mut self, canvas: &mut Canvas, panel: Rect, glass_rect: Rect, theme: &Theme) -> bool {
-        if self.body_ready {
+    fn ensure_panel_body(&mut self, canvas: &mut Canvas, panel: Rect, glass_rect: Rect, theme: &Theme, epoch: u64) -> bool {
+        if self.body_ready && self.body_epoch == epoch {
             return true;
         }
+        self.body_ready = false;
         // The body includes the pixels just below the panel so the blur at the
         // glass's lower edge samples the real backdrop instead of clamping.
         let region = Rect::new(0, 0, panel.w, panel.h + 40).intersection(&canvas.buffer_bounds());
@@ -670,6 +684,7 @@ impl Taskbar {
         // A quiet accent mark separates the wordmark from the live context and
         // ties the panel to the selected identity color.
         b.fill_rounded_rect(Rect::new(130, PANEL_HEIGHT / 2 - 2, 4, 4), 2, theme.accent);
+        self.body_epoch = epoch;
         self.body_ready = true;
         true
     }
@@ -689,7 +704,7 @@ impl Taskbar {
         // tick then copies the body and draws the new text instead of building
         // the whole frosted panel again.
         let glass_rect = Rect::new(-24, -24, self.bar.w + 48, PANEL_HEIGHT + 24);
-        let retained = state.panel_clear && self.ensure_panel_body(canvas, panel, glass_rect, theme);
+        let retained = state.retained && self.ensure_panel_body(canvas, panel, glass_rect, theme, state.backdrop_epoch);
         let mut c = canvas.clipped(panel);
         if retained {
             if let Some(body) = self.body.as_ref() {

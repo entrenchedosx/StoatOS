@@ -100,6 +100,10 @@ pub struct Desktop {
     tooltip_suppressed: bool,
     task_hover: Option<TaskbarHit>,
     damage: Region,
+    /// Bumped when window damage can change pixels inside the panel body's
+    /// backdrop strip. A client that presents below the panel does not bump
+    /// it, so the retained body survives a busy terminal's repaint stream.
+    panel_epoch: u64,
     last_uptime_secs: u64,
     last_clock_minute: Option<u8>,
     /// Uptime at which changed settings must reach the disk, if any are waiting.
@@ -228,6 +232,7 @@ impl Desktop {
             tooltip_suppressed: false,
             task_hover: None,
             damage: Region::new(),
+            panel_epoch: 0,
             last_uptime_secs: u64::MAX,
             last_clock_minute: None,
             persist_due: None,
@@ -1445,8 +1450,14 @@ impl Desktop {
             self.flush_settings();
         }
         let (wm_damage, wm_damage_len) = self.wm.take_damage();
+        let panel_body = Rect::new(0, 0, self.screen.w, self.taskbar.panel().h + 40);
         for rect in &wm_damage[..wm_damage_len] {
             self.damage(*rect);
+            // Only damage that can reach the panel body's backdrop invalidates
+            // it. A terminal presenting below the bar keeps the body current.
+            if rect.intersects(&panel_body) {
+                self.panel_epoch = self.panel_epoch.wrapping_add(1);
+            }
         }
         // A window can close while the overlay is up.
         self.refresh_switcher();
@@ -1599,6 +1610,23 @@ impl Desktop {
     /// the caller paints every region in full and presents only the raw damage.
     pub fn paint_regions(&self, damage: &[Rect], out: &mut Vec<Rect>) {
         out.clear();
+        // A tick inside the panel can be painted from the retained panel body
+        // alone: the body already holds the composited backdrop, so there is
+        // no wallpaper blit, no window paint and no full panel rebuild. The
+        // window-scene epoch guarantees the body still matches what is behind
+        // the panel. If the body is missing, fall through to the scene-aware
+        // path, which rebuilds it for the next tick.
+        let panel = self.taskbar.panel();
+        if !damage.is_empty()
+            && self.taskbar.body_current(self.backdrop_signature())
+            && damage.iter().all(|rect| !rect.is_empty() && panel.contains_rect(rect))
+            && damage.iter().all(|rect| self.panel_tick_clear(*rect))
+        {
+            for rect in damage {
+                out.push(rect.intersection(&panel));
+            }
+            return;
+        }
         // The nominal reach is enough for a point sample, but a bilinear read
         // at the last reachable pixel also needs its neighbouring texel. A
         // region that ends exactly at `MARGIN` makes that neighbour unavailable
@@ -1715,18 +1743,78 @@ impl Desktop {
     fn content_only(&self, rect: Rect) -> bool {
         self.wm.cached_content(rect)
             && !self.taskbar.panel().intersects(&rect)
-            && !self.launcher.is_open()
+            && self.panel_tick_clear(rect)
+    }
+
+    /// Signature of everything baked into the panel body: window geometry,
+    /// z-order, focus and client pixels. Clock ticks do not change it, and a
+    /// client that presents unchanged pixels does not either. A client present
+    /// that changes pixels is turned into window damage by `WindowManager::update`
+    /// before the next paint, which bumps the epoch.
+    fn backdrop_signature(&self) -> u64 {
+        self.panel_epoch
+    }
+
+    /// No overlay that could cover the panel is active, so a repaint inside
+    /// the panel can copy the retained body and redraw only the live text.
+    fn panel_tick_clear(&self, rect: Rect) -> bool {
+        !self.launcher.is_open()
             && !self.menu.is_open()
             && !self.toasts.occupies(rect)
             && self.tooltip.as_ref().map_or(true, |t| !t.visible)
             && self.wm.drag_highlight().is_none()
             && self.wm.switch_candidates().is_none()
+            && self.drag_preview_rect().is_none()
             && !self.glass_lab.is_visible()
+    }
+
+    /// Paints a panel-only repaint from the retained body plus the live panel
+    /// content. The caller has already checked that the body is current and no
+    /// overlay covers the rectangle.
+    fn paint_panel_tick(&mut self, canvas: &mut Canvas, rect: Rect) {
+        glass::begin(rect);
+        let mut c = canvas.clipped(rect);
+        let (uptime_secs, wall_clock) = self.tray_inputs.unwrap_or((0, None));
+        let state = TaskbarState {
+            windows: self.wm.windows(),
+            focused: self.wm.focused(),
+            launcher_open: self.launcher.is_open(),
+            hover: self.task_hover,
+            uptime_secs,
+            wall_clock,
+            clock_24h: self.settings.clock_24h,
+            audio: crate::audio::present(),
+            volume: crate::audio::volume(),
+            muted: crate::audio::muted(),
+            backdrop_epoch: self.backdrop_signature(),
+            retained: true,
+        };
+        self.taskbar.paint(&mut c, rect, &state, &self.theme);
+        if !cfg!(feature = "glass-cache-check") {
+            let cursor = self.cursor_rect();
+            if cursor.intersects(&rect) {
+                let sprite = self.cursors.sprite(self.cursor_kind);
+                c.blit(&sprite.image, cursor.origin());
+            }
+        }
+        glass::end();
     }
 
     fn paint_recomposed(&mut self, canvas: &mut Canvas, rect: Rect, reference: bool) {
         let rect = rect.intersection(&self.screen);
         if rect.is_empty() {
+            return;
+        }
+        // Fast path: the damage is entirely inside the panel and the retained
+        // body still matches the scene behind it. Copying that body and drawing
+        // the live text avoids the wallpaper blit and the window pass that a
+        // clock tick used to pay for.
+        if !reference
+            && self.taskbar.panel().contains_rect(&rect)
+            && self.taskbar.body_current(self.backdrop_signature())
+            && self.panel_tick_clear(rect)
+        {
+            self.paint_panel_tick(canvas, rect);
             return;
         }
         let content_only = !reference && self.content_only(rect);
@@ -1775,13 +1863,13 @@ impl Desktop {
         let chrome_started = windows_ended;
 
         let (uptime_secs, wall_clock) = self.tray_inputs.unwrap_or((0, None));
-        // The panel's body includes the strip below it that its lower lens
-        // samples, so a window entering that strip must force a direct paint.
-        let panel_read = Rect::new(0, 0, self.screen.w, taskbar::PANEL_HEIGHT + 40);
-        // The glass lab animates the whole backdrop, so nothing behind the
-        // panel is static while it is visible. The same-frame reference paint
-        // must not read or mutate the retained body it is comparing against.
-        let panel_clear = !reference && !self.glass_lab.is_visible() && !self.wm.covers(panel_read);
+        // The panel's retained body bakes the scene behind the panel and the
+        // strip its lower lens samples. The window-scene epoch says whether
+        // that body is still current; a clock tick leaves it unchanged. The
+        // glass lab animates the whole backdrop, so the body is not used while
+        // it is visible or while the reference paint is comparing against it.
+        let backdrop_epoch = self.backdrop_signature();
+        let retained = !reference && !self.glass_lab.is_visible();
         let state = TaskbarState {
             windows: self.wm.windows(),
             focused: self.wm.focused(),
@@ -1793,7 +1881,8 @@ impl Desktop {
             audio: crate::audio::present(),
             volume: crate::audio::volume(),
             muted: crate::audio::muted(),
-            panel_clear,
+            backdrop_epoch,
+            retained,
         };
         self.taskbar.paint(&mut c, rect, &state, &self.theme);
         let taskbar_done = crate::memory::heap::desktop_allocations();

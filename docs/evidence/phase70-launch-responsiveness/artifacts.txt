@@ -1,0 +1,32 @@
+Phase 70 final tree artifacts
+
+boot ELF   3214152 bytes  61d450c3c4be6bbebde5f8377b8f0515594577cbc9bbc0e4fefab56b5fc9e34f
+initramfs  1515520 bytes  ba0f63b67bb8358dc56205d7b63040153a522eb1e3a6e97f18da85e88f46b40c
+hashes before == after across install/update/uninstall/reboot (pkgflow)
+
+boot limit: 8 checks, 0 failed at 128 MiB
+budget image payload: 5994 KiB
+product image payload:  4618 KiB
+MODULE_BUDGET_KIB:      2856 (unchanged)
+boot ELF:               3138 KiB (down from 3208 KiB after direct-launch code)
+initramfs:              1480 KiB product
+
+Final standalone benchmark (cargo xtask bench --tcg --mem 128):
+  idle mean               238.6 us
+  idle p95               1020.0 us
+  drag mean                30.8 us
+  scroll mean             129.0 us
+  launch-window mean      109.0 us
+  launch p50               38.8 ms
+  launch p95               88.5 ms
+  launch count                3
+
+Targets: launch mean <= 1043.5 us (pass), p50 <= 38.6 ms (miss by 0.2 ms),
+p95 <= 68.4 ms (miss; first cached spawn 65 ms), idle <= 466.2 us (pass),
+drag/scroll non-regressed (pass).
+
+Contended exact-tree runs are retained as contended-bench-result.txt
+(p50 237.7, p95 262.3, drag 7910.8 us, scroll 6910.8 us) and
+contended-bench2-result.txt (p50 222.4, p95 265.6, drag 18603.5 us,
+scroll 6538.6 us); idle stayed near 200 us in both, which identifies host
+preemption rather than a paint-path change.

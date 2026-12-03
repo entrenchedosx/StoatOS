@@ -6,6 +6,11 @@ pub fn spawn_path(path: &str) -> Result<u64, String> {
     stoat_rt::spawn(path).map(|pid| pid as u64).map_err(message)
 }
 
+/// The kernel keeps a resolved-executable cache for installed packages. A
+/// client-side package UI shares the installer code but runs no kernel cache,
+/// so there is nothing to invalidate here.
+pub fn invalidate_installed_program_cache() {}
+
 /// Starts `path` with an explicit argument vector, environment and working
 /// directory, inheriting descriptors 0-2. The Terminal uses this to start the
 /// native launcher; the launcher then performs the `fork` + `execve` + `waitpid`

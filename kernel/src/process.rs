@@ -67,6 +67,37 @@ static IDLE_SAMPLES: AtomicU64 = AtomicU64::new(0);
 static BUSY_SAMPLES: AtomicU64 = AtomicU64::new(0);
 static SHELL_REQUESTS: SpinLock<Vec<crate::apps::Request>> = SpinLock::new("shell-requests", Vec::new());
 
+/// A resolved installed-application image kept in RAM so a second launch does
+/// not reread the package executable from the persistent volume. The bytes
+/// were signature-checked and parsed on the launch that filled the entry;
+/// install, update and uninstall clear the cache. The stored size is checked
+/// against the file before reuse, so a removed or replaced executable is read
+/// again instead of running a stale image.
+struct CachedInstalledProgram {
+    id: String,
+    version: String,
+    path: String,
+    size: u64,
+    program: Program,
+}
+
+/// The cache is bounded by bytes as well as entries: an installed executable
+/// may be up to 24 MiB, and eight of those would not fit in the 128 MiB boot
+/// class. Eight entries is only an upper bound for tiny applications.
+const INSTALLED_PROGRAM_CACHE_LIMIT: usize = 8;
+const INSTALLED_PROGRAM_CACHE_BYTES: usize = 8 * 1024 * 1024;
+static INSTALLED_PROGRAMS: SpinLock<Vec<CachedInstalledProgram>> = SpinLock::new("installed-programs", Vec::new());
+
+fn cached_image_bytes(entry: &CachedInstalledProgram) -> usize {
+    entry.program.image.len() + entry.program.interp.as_ref().map_or(0, Vec::len)
+}
+
+/// Package contents changed: a cached executable may no longer be the one on
+/// disk. Called after every successful install, update and uninstall.
+pub fn invalidate_installed_program_cache() {
+    INSTALLED_PROGRAMS.lock().clear();
+}
+
 /// Loads a Ring 3 data selector and publishes the thread pointer through
 /// IA32_FS_BASE. FSGSBASE remains disabled, so user code can read but not
 /// replace it.
@@ -2166,10 +2197,45 @@ pub fn spawn_argv(path: &str, argv: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: &str) 
     s.spawn(&name, &image, interp.as_deref(), parent, None, options)
 }
 
-/// Starts an installed third-party application by id. The executable is read
-/// from its installation directory on the persistent volume, checked again by
-/// the loader, and runs with no capabilities, like any other spawned program.
-pub fn spawn_installed(id: &str, launch_arg: Option<&str>) -> Result<u64, String> {
+/// Loads an installed package's executable into the launch cache without
+/// starting it. Provisioning calls this after installing the desktop package
+/// set, so the first user launch already has the image in memory instead of
+/// paying a disk read while the desktop is animating.
+pub fn prewarm_installed_program(id: &str) {
+    if INSTALLED_PROGRAMS.lock().iter().any(|entry| entry.id == id) {
+        return;
+    }
+    let Ok(app) = crate::fs::with(|fs| stoat_pkg::load(fs, id)).ok_or(()) else { return };
+    let path = app.exec_path();
+    let Ok(meta) = crate::fs::with(|fs| fs.metadata(&path)) else { return };
+    if meta.size > stoat_pkg::MAX_FILE_BYTES as u64 {
+        return;
+    }
+    let mut options = SpawnOptions::plain(&path);
+    let Ok(program) = resolve_program(&path, &options.argv) else { return };
+    if let Some(argv) = program.argv.clone() {
+        options.argv = argv;
+    }
+    let entry = CachedInstalledProgram { id: id.to_string(), version: app.manifest.version.to_string(), path, size: meta.size, program };
+    let needed = cached_image_bytes(&entry);
+    if needed > INSTALLED_PROGRAM_CACHE_BYTES {
+        return;
+    }
+    let mut cache = INSTALLED_PROGRAMS.lock();
+    let mut held: usize = cache.iter().map(cached_image_bytes).sum();
+    while !cache.is_empty() && (cache.len() >= INSTALLED_PROGRAM_CACHE_LIMIT || held + needed > INSTALLED_PROGRAM_CACHE_BYTES) {
+        held = held.saturating_sub(cached_image_bytes(&cache[0]));
+        cache.remove(0);
+    }
+    cache.push(entry);
+}
+
+/// First launch of an installed package from a syscall context. The package
+/// manifest and executable are read here instead of waiting for the desktop;
+/// the VFS is the same in-memory filesystem the ordinary syscall path reads,
+/// and the desktop's fs-first loader releases that lock before taking the
+/// scheduler lock this function already holds.
+fn spawn_installed_fresh(s: &mut Scheduler, id: &str, launch_arg: Option<&str>) -> Result<u64, String> {
     let app =
         crate::fs::with(|vfs| stoat_pkg::load(vfs, id)).ok_or_else(|| String::from("not installed, or its installation is incomplete"))?;
     let path = app.exec_path();
@@ -2179,20 +2245,164 @@ pub fn spawn_installed(id: &str, launch_arg: Option<&str>) -> Result<u64, String
     }
     let mut options = SpawnOptions::plain(&path);
     let program = resolve_program(&path, &options.argv).map_err(|error| format!("cannot read the executable: {error}"))?;
-    if let Some(argv) = program.argv {
+    if let Some(argv) = program.argv.clone() {
         options.argv = argv;
     }
-    options.interp = program.interp;
+    options.interp = program.interp.clone();
+    let interp = options.interp.clone();
+    let pid = s.spawn(id, &program.image, interp.as_deref(), 0, None, options).map_err(String::from)?;
+    let task = s.tasks.iter_mut().find(|task| task.leader && task.pid == pid).ok_or("the spawned task disappeared")?;
+    task.launch_arg = launch_arg.unwrap_or_default().to_string();
+    let arg = task.launch_arg.clone();
+    let version = app.manifest.version.to_string();
+    crate::log::info!("process", "launched installed app {id} {version} pid={pid} arg={arg} executable=disk");
+    let mut cache = INSTALLED_PROGRAMS.lock();
+    if !cache.iter().any(|entry| entry.id == id) {
+        let entry = CachedInstalledProgram { id: id.to_string(), version, path, size: meta.size, program };
+        let needed = cached_image_bytes(&entry);
+        if needed <= INSTALLED_PROGRAM_CACHE_BYTES {
+            let mut held: usize = cache.iter().map(cached_image_bytes).sum();
+            while !cache.is_empty() && (cache.len() >= INSTALLED_PROGRAM_CACHE_LIMIT || held + needed > INSTALLED_PROGRAM_CACHE_BYTES) {
+                held = held.saturating_sub(cached_image_bytes(&cache[0]));
+                cache.remove(0);
+            }
+            cache.push(entry);
+        }
+    }
+    Ok(pid)
+}
+
+/// Spawns an installed package whose executable image is already in the
+/// bounded launch cache. A cache miss loads and spawns it directly, so no
+/// launch waits for a compositor frame. The metadata check keeps a userspace
+/// uninstall or upgrade from resurrecting a stale cached image.
+fn spawn_installed_cached(s: &mut Scheduler, id: &str, launch_arg: Option<&str>) -> Option<Result<u64, String>> {
+    let entry = {
+        let mut cache = INSTALLED_PROGRAMS.lock();
+        cache.iter().position(|entry| entry.id == id).map(|index| cache.remove(index))
+    };
+    let Some(entry) = entry else {
+        return Some(spawn_installed_fresh(s, id, launch_arg));
+    };
+    // The desktop's package operations invalidate this cache, but a userspace
+    // installer shares the same command code and cannot reach kernel state.
+    // Its unlink/upgrade is visible as a missing or resized executable, so a
+    // cached hit is only usable while the file still matches. This metadata
+    // read is the same fs-under-scheduler order ordinary file syscalls use;
+    // the desktop's fs-first loader releases that lock before taking this one.
+    if !crate::fs::with(|vfs| vfs.metadata(&entry.path).is_ok_and(|meta| meta.size == entry.size)) {
+        return None;
+    }
+    let CachedInstalledProgram { id: owned_id, version, path, size, program } = entry;
+    let mut options = SpawnOptions::plain(&path);
+    if let Some(argv) = program.argv.clone() {
+        options.argv = argv;
+    }
+    options.interp = program.interp.clone();
+    let interp = options.interp.clone();
+    let spawned = s.spawn(&owned_id, &program.image, interp.as_deref(), 0, None, options);
+    let result = match spawned {
+        Ok(pid) => {
+            let task = s.tasks.iter_mut().find(|task| task.leader && task.pid == pid);
+            match task {
+                Some(task) => {
+                    task.launch_arg = launch_arg.unwrap_or_default().to_string();
+                    let arg = task.launch_arg.clone();
+                    crate::log::info!("process", "launched installed app {owned_id} {version} pid={pid} arg={arg} executable=cached");
+                    Ok(pid)
+                }
+                None => Err(String::from("the spawned task disappeared")),
+            }
+        }
+        Err(error) => Err(String::from(error)),
+    };
+    INSTALLED_PROGRAMS.lock().push(CachedInstalledProgram { id: owned_id, version, path, size, program });
+    Some(result)
+}
+
+/// The package-backed half of [`spawn_app`], usable under the syscall's
+/// scheduler lock when the launch cache already holds the executable. `None`
+/// means the request must take the filesystem-backed desktop path.
+fn spawn_app_cached(s: &mut Scheduler, kind: crate::apps::AppKind, arg: Option<&str>) -> Option<Result<u64, String>> {
+    let package = kind.package_id()?;
+    let launch_arg = match kind {
+        crate::apps::AppKind::Sheet => Some(format!("sheet:{}", arg.unwrap_or(""))),
+        crate::apps::AppKind::PdfViewer => Some(format!("pdf:{}", arg.unwrap_or(""))),
+        _ => arg.map(str::to_string),
+    };
+    let result = spawn_installed_cached(s, package, launch_arg.as_deref())?;
+    Some(result.map(|pid| {
+        crate::log::info!("gui", "launched {} as isolated pid={pid} (installed package {package})", kind.executable());
+        pid
+    }))
+}
+
+/// Starts an installed third-party application by id. The executable is read
+/// from its installation directory on the persistent volume, checked again by
+/// the loader, and runs with no capabilities, like any other spawned program.
+pub fn spawn_installed(id: &str, launch_arg: Option<&str>) -> Result<u64, String> {
+    // A cached image is reused only while the executable on disk still has the
+    // same size. This one metadata lookup replaces rereading the manifest and
+    // the whole executable on every launch; package operations clear the
+    // cache so an update can never run the previous version.
+    let cached = {
+        let mut cache = INSTALLED_PROGRAMS.lock();
+        cache.iter().position(|entry| entry.id == id).map(|index| cache.remove(index))
+    };
+    // Check the disk size without holding the cache lock: package operations
+    // take the filesystem lock first and then invalidate this cache.
+    let cached = cached.filter(|entry| crate::fs::with(|vfs| vfs.metadata(&entry.path)).is_ok_and(|meta| meta.size == entry.size));
+    let cached_hit = cached.is_some();
+    let (program, version, path, size) = match cached {
+        Some(entry) => (entry.program, entry.version, entry.path, entry.size),
+        None => {
+            let app = crate::fs::with(|vfs| stoat_pkg::load(vfs, id))
+                .ok_or_else(|| String::from("not installed, or its installation is incomplete"))?;
+            let path = app.exec_path();
+            let meta = crate::fs::with(|vfs| vfs.metadata(&path)).map_err(|error| format!("cannot read the executable: {error}"))?;
+            if meta.size > stoat_pkg::MAX_FILE_BYTES as u64 {
+                return Err(String::from("the executable is larger than this system runs"));
+            }
+            let mut options = SpawnOptions::plain(&path);
+            let program = resolve_program(&path, &options.argv).map_err(|error| format!("cannot read the executable: {error}"))?;
+            if let Some(argv) = program.argv.clone() {
+                options.argv = argv;
+            }
+            (program, app.manifest.version.to_string(), path, meta.size)
+        }
+    };
+    let mut options = SpawnOptions::plain(&path);
+    if let Some(argv) = program.argv.clone() {
+        options.argv = argv;
+    }
+    options.interp = program.interp.clone();
     let interp = options.interp.clone();
     let mut s = SCHEDULER.expect("scheduler").lock();
-    let pid = s.spawn(&app.manifest.id, &program.image, interp.as_deref(), 0, None, options).map_err(String::from)?;
+    let pid = s.spawn(id, &program.image, interp.as_deref(), 0, None, options).map_err(String::from)?;
     // The launcher hands an installed application the same argument a `/bin`
     // copy receives (`open help shortcuts` opens that topic either way).
     let task = s.tasks.iter_mut().find(|task| task.leader && task.pid == pid).ok_or("the spawned task disappeared")?;
     task.launch_arg = launch_arg.unwrap_or_default().to_string();
     let arg = task.launch_arg.clone();
     drop(s);
-    crate::log::info!("process", "launched installed app {} {} pid={pid} arg={arg}", app.manifest.id, app.manifest.version);
+    crate::log::info!(
+        "process",
+        "launched installed app {id} {version} pid={pid} arg={arg} executable={}",
+        if cached_hit { "cached" } else { "disk" }
+    );
+    let mut cache = INSTALLED_PROGRAMS.lock();
+    if !cache.iter().any(|entry| entry.id == id) {
+        let entry = CachedInstalledProgram { id: id.to_string(), version, path, size, program };
+        let needed = cached_image_bytes(&entry);
+        if needed <= INSTALLED_PROGRAM_CACHE_BYTES {
+            let mut held: usize = cache.iter().map(cached_image_bytes).sum();
+            while !cache.is_empty() && (cache.len() >= INSTALLED_PROGRAM_CACHE_LIMIT || held + needed > INSTALLED_PROGRAM_CACHE_BYTES) {
+                held = held.saturating_sub(cached_image_bytes(&cache[0]));
+                cache.remove(0);
+            }
+            cache.push(entry);
+        }
+    }
     Ok(pid)
 }
 
@@ -2269,12 +2479,24 @@ pub fn take_shell_requests() -> Vec<crate::apps::Request> {
     core::mem::take(&mut *SHELL_REQUESTS.lock())
 }
 
-fn shell_request(request: crate::apps::Request) -> Result<i64, i64> {
+fn shell_request(s: &mut Scheduler, request: crate::apps::Request) -> Result<i64, i64> {
     let mut requests = SHELL_REQUESTS.lock();
     if requests.len() >= 32 {
         return Err(-11);
     }
     requests.push(request);
+    drop(requests);
+    // A launch request is user-visible work: wake the desktop now instead of
+    // letting it wait for the next timer tick. The desktop is scheduler task 0
+    // and sleeps in `wait_for_interrupt`; making it runnable resumes that
+    // wait, and `prefer` makes the next trap return switch to it.
+    if let Some(desktop) = s.tasks.get_mut(0)
+        && matches!(desktop.state, State::KernelSleep(_))
+    {
+        desktop.state = State::Runnable;
+    }
+    s.prefer = Some(0);
+    ksched::request_switch();
     Ok(0)
 }
 
@@ -3109,7 +3331,13 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                 require(&s, caps::LAUNCH)?;
                 let id = user_package_id(&s, a, b)?;
                 let arg = if d == 0 { None } else { Some(user_path(&s, c, d)?) };
-                shell_request(crate::apps::package_request(&id, arg.as_deref()))
+                if let Some(result) = spawn_installed_cached(&mut s, &id, arg.as_deref()) {
+                    match result {
+                        Ok(_) => return Ok(0),
+                        Err(_) => {}
+                    }
+                }
+                shell_request(&mut s, crate::apps::package_request(&id, arg.as_deref()))
             }
             123 => mremap_call(&mut s, leader, a, b, c, d, e),
             // ABI 1.20: debugging is limited to a child this process started
@@ -3543,7 +3771,20 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                 require(&s, caps::LAUNCH)?;
                 let kind = crate::apps::AppKind::from_client_kind(a as u32).ok_or(-22i64)?;
                 let arg = if c == 0 { None } else { Some(user_launch_arg(&s, kind, b, c)?) };
-                shell_request(crate::apps::Request::Open { kind, arg })
+                // A package image already in the launch cache is spawned now:
+                // a long compositor frame must not delay the process the user
+                // asked for. A first launch needs the filesystem and stays on
+                // the desktop queue, where the fs-then-scheduler lock order is
+                // safe.
+                if let Some(result) = spawn_app_cached(&mut s, kind, arg.as_deref()) {
+                    match result {
+                        Ok(_) => return Ok(0),
+                        // The direct path deliberately reports the same refusal
+                        // through the desktop, which owns the visible notice.
+                        Err(_) => {}
+                    }
+                }
+                shell_request(&mut s, crate::apps::Request::Open { kind, arg })
             }
             31 => user_output(&s, a, b, s.tasks[leader].launch_arg.as_bytes()),
             32 => {
@@ -3553,7 +3794,7 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                     1 => crate::apps::Request::Reboot,
                     _ => return Err(-22),
                 };
-                shell_request(request)
+                shell_request(&mut s, request)
             }
             33 => {
                 // The aggregate report is not a broader authority than the

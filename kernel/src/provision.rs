@@ -50,6 +50,12 @@ pub fn first_boot() -> u32 {
     let mut installed = 0u32;
     installed += desktop_apps();
     installed += browser_upgrade();
+    // Put the packaged desktop set in the bounded launch cache before the
+    // first click, so the first launch does not pay a disk read while the
+    // desktop animates. Absent packages are skipped silently.
+    for id in ["stoat-help", "stoat-calculator", "stoat-about"] {
+        crate::process::prewarm_installed_program(id);
+    }
     installed
 }
 
@@ -96,6 +102,7 @@ fn browser_upgrade() -> u32 {
         let publisher = package.publisher(&trust).map_err(|error| format!("{error}"))?.name.clone();
         let report = stoat_pkg::install(fs, &package, stoat_pkg::Replace::Newer, crate::time::uptime_ms(), &trust)
             .map_err(|error| format!("{error}"))?;
+        crate::process::invalidate_installed_program_cache();
         Ok(format!("{} {} signed by {publisher}", report.id, report.version))
     });
     match outcome {

@@ -10,4 +10,17 @@ rustflags = [
     "-C", "force-frame-pointers=yes",
     "-C", "relocation-model=pic",
     "-C", "code-model=kernel",
+    # Rust makes no promise that distinct functions have distinct addresses.
+    # Folding byte-identical code and read-only sections recovers the few KiB
+    # the launch-path work added, keeping the boot ELF inside the verified
+    # 128 MiB layout. The same flag is already used for userspace links.
+    "-C", "link-arg=--icf=all",
+    # No LTO in this profile, so the linker would otherwise keep sections
+    # that nothing references. Discarding them keeps the boot ELF inside the
+    # verified 128 MiB layout without changing what the kernel executes.
+    "-C", "link-arg=--gc-sections",
+    # Pack the kernel's relative relocations into RELR records. The table lives
+    # inside the loadable image; the ELF loader and the kernel's PIE startup
+    # both consume the RELR form this emits.
+    "-C", "link-arg=--pack-dyn-relocs=relr",
 ]

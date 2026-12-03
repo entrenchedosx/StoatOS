@@ -236,6 +236,7 @@ impl Installer {
         self.nonce += 1;
         self.screen = match outcome {
             Ok(report) => {
+                crate::process::invalidate_installed_program_cache();
                 crate::log::info!(
                     "installer",
                     "installed {} {} ({} bytes) signed by {}",
@@ -267,6 +268,7 @@ impl Installer {
         let purge = self.purge;
         match crate::fs::with(|fs| stoat_pkg::uninstall(fs, &id, purge, nonce)) {
             Ok(report) => {
+                crate::process::invalidate_installed_program_cache();
                 crate::log::info!("installer", "uninstalled {id} data_kept={}", report.data_kept);
                 self.notice = Some((
                     format!("{name} was removed"),

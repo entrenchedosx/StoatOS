@@ -1045,6 +1045,7 @@ fn install_file(full: &str, update: bool, expected: Option<[u8; 32]>, out: &mut 
     let nonce = time::uptime_ms();
     match fs::with(|v| stoat_pkg::install(v, &package, replace, nonce, &trust)) {
         Ok(report) => {
+            crate::process::invalidate_installed_program_cache();
             crate::log::info!(
                 "installer",
                 "installed {} {} ({} bytes) signed by {}",
@@ -1370,6 +1371,7 @@ fn cmd_uninstall(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
     let nonce = time::uptime_ms();
     match fs::with(|v| stoat_pkg::uninstall(v, id, purge, nonce)) {
         Ok(report) => {
+            crate::process::invalidate_installed_program_cache();
             crate::log::info!("installer", "uninstalled {} data_kept={}", report.id, report.data_kept);
             out.ok(format!(
                 "uninstalled {}{}",
