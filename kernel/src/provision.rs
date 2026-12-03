@@ -31,6 +31,12 @@ const MARKER: &str = "/home/stoat/.security-provisioned";
 /// documents.
 const DESKTOP_PACKAGES: &str = "/home/.stoatos/packages";
 const DESKTOP_MARKER: &str = "/home/.stoatos/desktop-provisioned";
+/// The release-stage Browser package and the marker for the one-time upgrade
+/// pass. These are separate from `DESKTOP_MARKER`: an installation made before
+/// Browser became a disk package already has the desktop marker, so the normal
+/// first-boot pass would never install the new package there.
+const BROWSER_PACKAGE: &str = "/home/.stoatos/packages/stoat-browser-1.0.0.sapp";
+const BROWSER_MARKER: &str = "/home/.stoatos/browser-provisioned";
 
 fn abi() -> (u32, u32) {
     (stoat_protocol::abi::ABI_MAJOR, stoat_protocol::abi::ABI_MINOR)
@@ -43,6 +49,7 @@ pub fn first_boot() -> u32 {
     #[cfg(not(feature = "security-edition"))]
     let mut installed = 0u32;
     installed += desktop_apps();
+    installed += browser_upgrade();
     installed
 }
 
@@ -51,6 +58,67 @@ pub fn first_boot() -> u32 {
 /// would start without Help, Calculator and About.
 fn desktop_apps() -> u32 {
     install_directory(DESKTOP_PACKAGES, DESKTOP_MARKER, "desktop applications")
+}
+
+/// Upgrades a volume that predates Browser being a signed disk package.
+///
+/// The release image carries the package as a separate Limine module on its
+/// ESP; `fs::init` stages it under `/home/.stoatos/packages` before this pass.
+/// This marker is independent of the desktop-set marker, so an old volume that
+/// already ran first-boot provisioning is still repaired. The marker is written
+/// only after a successful install (or when Browser is already installed), so a
+/// failed or interrupted attempt retries on the next boot rather than losing
+/// the package. A user who later removes Browser keeps the marker and is not
+/// forced to reinstall it.
+fn browser_upgrade() -> u32 {
+    if crate::fs::with(|fs| fs.exists(BROWSER_MARKER)) {
+        crate::log::info!("provision", "browser package already provisioned; nothing to do");
+        return 0;
+    }
+    if crate::fs::with(|fs| stoat_pkg::load(fs, "stoat-browser").is_some()) {
+        write_browser_marker("installed=0 already-installed=1 failed=0\n");
+        crate::log::info!("provision", "browser package already installed; recorded its provisioning marker");
+        return 0;
+    }
+    let bytes = match crate::fs::with(|fs| fs.read_file(BROWSER_PACKAGE)) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            // A release without the module (or an interrupted stage) must not
+            // make boot fail. Leave the marker absent so a later release can
+            // still repair this volume.
+            crate::log::info!("provision", "no staged release Browser package to install: {error}");
+            return 0;
+        }
+    };
+    let trust = crate::fs::trusted_publishers();
+    let outcome = crate::fs::with(|fs| -> Result<String, String> {
+        let package = stoat_pkg::parse(&bytes, abi()).map_err(|error| format!("{error}"))?;
+        let publisher = package.publisher(&trust).map_err(|error| format!("{error}"))?.name.clone();
+        let report = stoat_pkg::install(fs, &package, stoat_pkg::Replace::Newer, crate::time::uptime_ms(), &trust)
+            .map_err(|error| format!("{error}"))?;
+        Ok(format!("{} {} signed by {publisher}", report.id, report.version))
+    });
+    match outcome {
+        Ok(line) => {
+            crate::log::info!("provision", "installed {line}");
+            write_browser_marker(&format!("installed {line}\ninstalled=1 already-installed=0 failed=0\n"));
+            crate::log::info!("provision", "browser upgrade finished: 1 installed, 0 refused");
+            1
+        }
+        Err(error) => {
+            crate::log::warn!("provision", "browser package install failed: {error}");
+            0
+        }
+    }
+}
+
+fn write_browser_marker(body: &str) {
+    if let Some((parent, _)) = BROWSER_MARKER.rsplit_once('/') {
+        let _ = crate::fs::with(|fs| fs.create_dir_all(parent));
+    }
+    if let Err(error) = crate::fs::write_file(BROWSER_MARKER, format!("# StoatOS Browser upgrade provisioning\n{body}").as_bytes()) {
+        crate::log::warn!("provision", "could not write {BROWSER_MARKER}: {error}");
+    }
 }
 
 /// Installs a directory of staged packages once, recording the outcome in

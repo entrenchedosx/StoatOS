@@ -147,7 +147,7 @@ pub extern "C" fn kernel_main() -> ! {
         );
     }
 
-    let files = fs::init(boot.initramfs);
+    let files = fs::init(boot.initramfs, boot.browser_package);
     log::info!("vfs", "root filesystem ready ({files} files from the initramfs)");
 
     arch::pic::init();

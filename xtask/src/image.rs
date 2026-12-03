@@ -155,6 +155,98 @@ pub fn ensure_data_image_mib(path: &Path, size_mib: u32) -> Result<()> {
     create_data_volume(path, size_mib, &[])
 }
 
+/// Creates a fixture volume that represents an installation made by the
+/// previous release: the optional desktop set contains Help, Calculator and
+/// About, but not Browser, and the user already has documents, settings and an
+/// installed repository application. The fixture is deliberately created from
+/// the same signed packages and COWFS format the guest uses; only the Browser
+/// package and installation are absent.
+///
+/// This is an upgrade input, not a fresh-install input, and exists so the
+/// upgrade gate can prove the shipped release repairs a volume created before
+/// Browser became a disk package. It never invokes the kernel or writes the
+/// boot image.
+pub fn create_preupgrade_data_volume(path: &Path) -> Result<()> {
+    if path.exists() {
+        return err(format!("pre-upgrade fixture {} already exists", path.display()));
+    }
+    let file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.set_len(128 * 1024 * 1024)?;
+    file.sync_all()?;
+    drop(file);
+
+    let mut seed = stoat_vfs::ramfs::RamFs::new();
+    seed_tree(&mut seed, &crate::util::repo_root().join("assets/initramfs/home"), "")?;
+    seed_dir(&mut seed, "/.stoatos/packages")?;
+    let mut staged = Vec::new();
+    for id in ["stoat-help", "stoat-calculator", "stoat-about"] {
+        let app = crate::desktoppkgs::APPS.iter().find(|app| app.id == id).ok_or("known optional application")?;
+        let package = crate::desktoppkgs::package(app, crate::desktoppkgs::profile_release(), crate::desktoppkgs::VERSION)?;
+        seed.write_file(&format!("/.stoatos/packages/{}", package.file), &package.bytes)
+            .map_err(|error| format!("seeding {}: {error}", package.file))?;
+        staged.push(package.bytes);
+    }
+    // The marker records that this older installation already ran the desktop
+    // provisioning pass. A current boot must not mistake it for a fresh volume
+    // and merge the current seed or rerun that pass; it has to notice the one
+    // missing package instead.
+    seed.write_file(
+        "/.stoatos/desktop-provisioned",
+        b"# StoatOS desktop applications provisioning\ninstalled=3 failed=0\n",
+    )
+    .map_err(|error| format!("seeding the pre-upgrade marker: {error}"))?;
+
+    let repository = crate::desktoppkgs::repository(crate::desktoppkgs::profile_release())?;
+    seed_dir(&mut seed, "/.stoatos/repository")?;
+    seed_dir(&mut seed, "/.stoatos/repository/packages")?;
+    let mut code = None;
+    for (name, bytes) in &repository {
+        let target = format!("/.stoatos/repository/{name}");
+        if let Some(parent) = target.rsplit_once('/').map(|(parent, _)| parent) {
+            seed_dir(&mut seed, parent)?;
+        }
+        seed.write_file(&target, bytes).map_err(|error| format!("seeding {target}: {error}"))?;
+        if name.ends_with("stoatcode-1.0.0.sapp") {
+            code = Some(bytes.clone());
+        }
+    }
+
+    // User documents and settings are seeded beside the package store, so they
+    // are present before Browser is ever installed and must still be there
+    // after the upgrade.
+    seed_dir(&mut seed, "/stoat/Documents")?;
+    seed.write_file("/stoat/Documents/legacy-notes.txt", b"notes from the previous installation\n")
+        .map_err(|error| format!("seeding the legacy document: {error}"))?;
+    seed.write_file(
+        "/stoat/stoat-desktop.conf",
+        b"# StoatOS desktop settings\nappearance-version=1\naccent=4\nlight=true\nreduce_motion=true\n",
+    )
+    .map_err(|error| format!("seeding the legacy settings: {error}"))?;
+
+    let file = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+    let disk = stoat_vfs::cowfs::mount(FileDisk { file }, seed).map_err(|error| format!("preparing {}: {error}", path.display()))?;
+    let mut vfs = stoat_vfs::Vfs::new();
+    vfs.mount("/", Box::new(stoat_vfs::ramfs::RamFs::new()))
+        .map_err(|error| format!("mounting the fixture root: {error}"))?;
+    vfs.create_dir_all("/home").map_err(|error| format!("creating the fixture mount point: {error}"))?;
+    vfs.mount("/home", disk).map_err(|error| format!("mounting {}: {error}", path.display()))?;
+    let trust = stoat_pkg::TrustedPublishers::parse(&String::from_utf8_lossy(&crate::desktoppkgs::trust_resource()?.1))
+        .map_err(|error| format!("parsing the fixture trust list: {error}"))?;
+    let code = code.ok_or("the repository did not build Code 1.0.0")?;
+    let parsed = stoat_pkg::parse(&code, (stoat_protocol::abi::ABI_MAJOR, stoat_protocol::abi::ABI_MINOR))
+        .map_err(|error| format!("parsing Code 1.0.0: {error}"))?;
+    stoat_pkg::install(&mut vfs, &parsed, stoat_pkg::Replace::Newer, 0, &trust)
+        .map_err(|error| format!("installing the legacy Code application: {error}"))?;
+    drop(vfs);
+
+    println!(
+        "created pre-upgrade fixture {}: {} desktop packages (Browser absent), Code 1.0.0 installed, user document and settings present",
+        path.display(),
+        staged.len()
+    );
+    Ok(())
+}
+
 /// Creates a brand-new writable volume and writes the optional application
 /// packages onto it. `extra` adds more files under `/.stoatos`, which is how a
 /// gate hands the guest an update it can install later.
@@ -267,6 +359,16 @@ pub(crate) fn seed_tree(seed: &mut stoat_vfs::ramfs::RamFs, dir: &Path, prefix: 
         }
     }
     Ok(())
+}
+
+/// Compresses a release package for the Limine package module. The module is
+/// loaded from the EFI system partition, not from the initramfs; keeping it
+/// compressed leaves the 128 MiB boot payload comfortably below its measured
+/// Limine allocation even though the package expands on disk at install time.
+pub fn compress_boot_package(data: &[u8]) -> Result<Vec<u8>> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder.write_all(data)?;
+    Ok(encoder.finish()?)
 }
 
 pub(crate) struct FileDisk {

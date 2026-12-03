@@ -1,0 +1,9 @@
+pre-upgrade volume: D:\TigerOS_main\build\validation\upgrade\preupgrade.img
+image: D:\TigerOS_main\build\stoatos-upgrade.img
+image sha256: 270128b15d8bee75e8e075b30741a5d9edf916ba34deefecdce7cbf6258938fb
+initramfs: 1478 KiB
+initramfs sha256: 582c4cbea5b02e5b2f0e84dc924f28e9ceccdc54cc399d84b23194e3a544105b
+Browser package bytes: 2597836
+Browser package sha256: b8019a37ae6968c9fc1ce4ea10ddd7d1a568f663e4e0c375ed6db9c395731317
+Browser package in initramfs: false
+expect_missing: false

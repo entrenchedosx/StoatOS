@@ -1,0 +1,6 @@
+pre-upgrade volume: D:\TigerOS_main\build\validation\upgrade\preupgrade.img
+image: D:\TigerOS_main\build\stoatos-upgrade.img
+initramfs: 1478 KiB
+Browser package bytes: 2597836
+Browser package in initramfs: false
+expect_missing: true

@@ -1,0 +1,14 @@
+Phase 65 product image and package hashes
+=========================================
+Built by the product-image build inside `cargo xtask upgrade-proof` on the
+committed tree (debug profile, QEMU test publisher for desktop packages).
+
+product initramfs      1,513,984 bytes  sha256 582c4cbea5b02e5b2f0e84dc924f28e9ceccdc54cc399d84b23194e3a544105b
+product image         69,206,016 bytes  sha256 270128b15d8bee75e8e075b30741a5d9edf916ba34deefecdce7cbf6258938fb
+Browser .sapp          2,597,836 bytes  sha256 b8019a37ae6968c9fc1ce4ea10ddd7d1a568f663e4e0c375ed6db9c395731317
+Browser module (ESP)   1,112,155 bytes  zlib of the .sapp; logged by the guest as
+                                       "2597836 bytes from a 1112155-byte disk module"
+kernel boot ELF            3,207 KiB  (boot payload 5,771 KiB with 1,478 KiB initramfs + 1,086 KiB module)
+MODULE_BUDGET_KIB           2,856 KiB unchanged
+MODULE_BUDGET_KIB is not used for the package module; the module is on the ESP and the
+product initramfs remains 1,478 KiB. PAYLOAD_BUDGET_KIB remains 9,216 KiB.

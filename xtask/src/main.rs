@@ -37,6 +37,7 @@ mod nss;
 mod nssstack;
 mod pkgflow;
 mod pkgrepo;
+mod upgrade;
 mod prune;
 mod qemu;
 mod rtsuite;
@@ -532,6 +533,7 @@ fn real_main() -> Result<()> {
         "get" => pkgrepo::get(&opts),
         "pkgflow" => pkgflow::run(&opts),
         "app-store" => appstore::run(&opts),
+        "upgrade-proof" => upgrade::run(&opts),
         "ent" => security::command(&opts),
         "yara" => yara::command(&opts),
         "secsuite" => secsuite::command(&opts),
@@ -866,6 +868,35 @@ pub fn build_image_with_resources(
     }
     let initramfs = image::build_initramfs(&root.join("assets").join("initramfs"), &app_bytes, &extra_files)?;
     let mut conf = framebuffer_config(&std::fs::read_to_string(root.join("boot").join("limine.conf"))?, resolution)?;
+    // The shipped release carries the Browser package beside the initramfs on
+    // the ESP. It is a separate Limine module, so the product initramfs and
+    // MODULE_BUDGET_KIB do not grow; Limine loads the compressed bytes from
+    // disk and the kernel stages them onto persistent storage for the upgrade
+    // pass. Only the product composition needs this: test compositions are not
+    // upgrade media.
+    let package_module = if image_profile() == ImageProfile::Product {
+        let browser = desktoppkgs::package(
+            desktoppkgs::APPS.iter().find(|app| app.id == "stoat-browser").expect("Browser is an optional app"),
+            release,
+            desktoppkgs::VERSION,
+        )?;
+        let compressed = image::compress_boot_package(&browser.bytes)?;
+        println!(
+            "release package module: /boot/stoat-browser.sapp.z {} KiB compressed from {} KiB (not in initramfs)",
+            compressed.len() / 1024,
+            browser.bytes.len() / 1024
+        );
+        conf = conf.replace(
+            "    module_string: initramfs\n",
+            "    module_string: initramfs\n    module_path: boot():/boot/stoat-browser.sapp.z\n    module_string: browser-package\n",
+        );
+        if !conf.contains("module_string: browser-package") {
+            return err("the Limine configuration has no initramfs module line to attach the Browser package to");
+        }
+        Some(compressed)
+    } else {
+        None
+    };
     if LIMINE_VERBOSE.load(std::sync::atomic::Ordering::Relaxed) {
         // Limine's own diagnostics on the serial line (used by `bootlimit` to recognise its failures).
         conf = conf.replace("serial: no", "serial: yes").replace("verbose: no", "verbose: yes");
@@ -874,16 +905,28 @@ pub fn build_image_with_resources(
     let boot_kernel = image::boot_elf(&kernel)?;
     let efi_bytes = std::fs::read(&efi)?;
 
-    // Check the boot memory before replacing a usable on-disk image.
-    check_boot_modules(&initramfs, boot_kernel.len(), &app_bytes, LARGE_PAYLOAD_OK.load(std::sync::atomic::Ordering::Relaxed))?;
+    // Check the boot memory before replacing a usable on-disk image. The package
+    // module is part of Limine's boot payload even though it is not initramfs.
+    let module_bytes = package_module.as_deref().unwrap_or_default();
+    check_boot_modules(
+        &initramfs,
+        boot_kernel.len(),
+        module_bytes.len(),
+        &app_bytes,
+        LARGE_PAYLOAD_OK.load(std::sync::atomic::Ordering::Relaxed),
+    )?;
+    let mut esp_files = vec![
+        image::EspFile { path: "/EFI/BOOT/BOOTX64.EFI", data: &efi_bytes },
+        image::EspFile { path: "/EFI/BOOT/limine.conf", data: conf.as_bytes() },
+        image::EspFile { path: "/boot/stoatos.elf", data: &boot_kernel },
+        image::EspFile { path: "/boot/initramfs.tar", data: &initramfs },
+    ];
+    if let Some(module) = &package_module {
+        esp_files.push(image::EspFile { path: "/boot/stoat-browser.sapp.z", data: module });
+    }
     let esp = image::build_esp(
-        &[
-            image::EspFile { path: "/EFI/BOOT/BOOTX64.EFI", data: &efi_bytes },
-            image::EspFile { path: "/EFI/BOOT/limine.conf", data: conf.as_bytes() },
-            image::EspFile { path: "/boot/stoatos.elf", data: &boot_kernel },
-            image::EspFile { path: "/boot/initramfs.tar", data: &initramfs },
-        ],
-        ESP_SIZE_MIB.max((boot_kernel.len() + initramfs.len() + efi_bytes.len()).div_ceil(1024 * 1024) + 16),
+        &esp_files,
+        ESP_SIZE_MIB.max((boot_kernel.len() + initramfs.len() + module_bytes.len() + efi_bytes.len()).div_ceil(1024 * 1024) + 16),
     )?;
     let disk = image::wrap_gpt(&esp)?;
 
@@ -897,12 +940,13 @@ pub fn build_image_with_resources(
         std::fs::write(out_dir.join(format!("stoatos-{profile}-initramfs.tar")), &initramfs)?;
     }
     println!(
-        "kernel {} KiB (boot ELF {} KiB, saved {} KiB), initramfs {} KiB, boot payload {} KiB, image {} MiB",
+        "kernel {} KiB (boot ELF {} KiB, saved {} KiB), initramfs {} KiB, package module {} KiB, boot payload {} KiB, image {} MiB",
         kernel.len() / 1024,
         boot_kernel.len() / 1024,
         kernel.len().saturating_sub(boot_kernel.len()) / 1024,
         initramfs.len() / 1024,
-        (boot_kernel.len() + initramfs.len()) / 1024,
+        module_bytes.len() / 1024,
+        (boot_kernel.len() + initramfs.len() + module_bytes.len()) / 1024,
         disk.len() / (1024 * 1024)
     );
     Ok(path)
@@ -1291,17 +1335,23 @@ fn image_includes_app(name: &str) -> bool {
 
 /// Refuses an image a 128 MiB guest cannot load. On failure it lists the programs that take
 /// the most room in the initramfs (their size after compression), so growth can be traced.
-fn check_boot_modules(initramfs: &[u8], kernel_bytes: usize, apps: &[(String, Vec<u8>)], large_ok: bool) -> Result<()> {
+fn check_boot_modules(
+    initramfs: &[u8],
+    kernel_bytes: usize,
+    package_module_bytes: usize,
+    apps: &[(String, Vec<u8>)],
+    large_ok: bool,
+) -> Result<()> {
     if large_ok {
         return Ok(());
     }
-    let total_kib = (initramfs.len() + kernel_bytes) / 1024;
+    let total_kib = (initramfs.len() + kernel_bytes + package_module_bytes) / 1024;
     if initramfs.len() / 1024 > MODULE_BUDGET_KIB || total_kib > PAYLOAD_BUDGET_KIB {
         let mut sizes: Vec<(&str, usize)> = apps.iter().map(|(p, d)| (p.as_str(), image::packed_len(p, d))).collect();
         sizes.sort_by_key(|(_, k)| std::cmp::Reverse(*k));
         let top: Vec<String> = sizes.iter().take(6).map(|(p, k)| format!("{p} {} KiB", k / 1024)).collect();
         return err(format!(
-            "boot payload too large for a 128 MiB guest: initramfs {} KiB (limit {MODULE_BUDGET_KIB}), kernel plus initramfs {total_kib} KiB (limit {PAYLOAD_BUDGET_KIB}); Limine stops with \"High memory allocator: Out of memory\" before the kernel starts (docs/BOOT_MEMORY.md). Largest programs as packed: {}",
+            "boot payload too large for a 128 MiB guest: initramfs {} KiB (limit {MODULE_BUDGET_KIB}), kernel, initramfs and package module {total_kib} KiB (limit {PAYLOAD_BUDGET_KIB}); Limine stops with \"High memory allocator: Out of memory\" before the kernel starts (docs/BOOT_MEMORY.md). Largest programs as packed: {}",
             initramfs.len() / 1024,
             top.join(", ")
         ));

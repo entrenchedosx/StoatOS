@@ -1,0 +1,26 @@
+StoatOS pre-upgrade volume gate: 25 checks, 0 failed
+[PASS] the shipped initramfs still has no /bin/stoat-browser.elf 1478 KiB initramfs, Browser package 2597836 bytes
+[PASS] the old volume is not treated as a fresh install 
+[PASS] boot 1: the user document survives 
+[PASS] boot 1: the stored settings file survives 
+[PASS] boot 1: the stored light-mode and reduced-motion settings are in force 
+[PASS] boot 1: the previously installed Code package still launches 
+[PASS] boot 1: the Code window attaches 
+[PASS] the shipped release installs Browser from the disk-backed package module 
+[PASS] the Browser package was not in the initramfs 
+[PASS] Browser launches from the persistent disk store 
+[PASS] Browser starts as an isolated process 
+[PASS] Browser attaches its window 
+[PASS] the application centre lists the newly installed Browser 
+[PASS] Browser paints window 3 
+[PASS] replay does not install Browser twice 
+[PASS] boot 2: the user document survives 
+[PASS] boot 2: the stored settings file survives 
+[PASS] boot 2: the stored light-mode and reduced-motion settings are in force 
+[PASS] boot 2: the previously installed Code package still launches 
+[PASS] boot 2: the Code window attaches 
+[PASS] the second boot records the already-provisioned Browser 
+[PASS] Browser still launches after the power cycle 
+[PASS] Browser still attaches its window 
+[PASS] the application centre still lists Browser after the power cycle 
+[PASS] the boot image and initramfs on disk are byte-identical after the upgrade and power cycle image 270128b15d8bee75e8e075b30741a5d9edf916ba34deefecdce7cbf6258938fb

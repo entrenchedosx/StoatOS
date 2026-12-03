@@ -1,0 +1,218 @@
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_pkg-3rn66kwzrdu2j\s-hopwl06s09-0i1zs5q-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\xtask-2ea4cvrcbvz0a\s-hoq0kslnbs-1ta6h41-working`
+
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 7.81s
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\build_script_build-0dertwc9q7jei\s-hopv4o8o3e-0zhus57-working`
+
+warning: `stoat-kernel` (build script) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_gfx-01mxes7ub2y14\s-hoppknvmlj-1rqan1y-working`
+
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 2 warnings (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_pkg-3bwgsnnfc5mqv\s-hopwsbmtu6-1yqp58k-working`
+
+warning: `stoat-pkg` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_kernel-1be0mcp1hjnv6\s-hoq0ebfaf6-05azm6d-working`
+
+warning: unused variable: `painted_regions`
+   --> kernel\src\main.rs:355:21
+    |
+355 |                 let painted_regions = regions_scratch.len() as u64;
+    |                     ^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_painted_regions`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `REPOSITORY_DIR` is never used
+  --> kernel\src\apps\terminal\pkg.rs:36:11
+   |
+36 | pub const REPOSITORY_DIR: &str = "/home/.stoatos/repository";
+   |           ^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `EDITION` is never used
+  --> kernel\src\provision.rs:26:7
+   |
+26 | const EDITION: &str = "/etc/edition";
+   |       ^^^^^^^
+
+warning: constant `PACKAGES` is never used
+  --> kernel\src\provision.rs:27:7
+   |
+27 | const PACKAGES: &str = "/usr/share/packages";
+   |       ^^^^^^^^
+
+warning: constant `MARKER` is never used
+  --> kernel\src\provision.rs:28:7
+   |
+28 | const MARKER: &str = "/home/stoat/.security-provisioned";
+   |       ^^^^^^
+
+warning: `stoat-kernel` (bin "stoat-kernel") generated 6 warnings (run `cargo fix --bin "stoat-kernel" -p stoat-kernel` to apply 1 suggestion)
+    Finished `dev` profile [optimized + debuginfo] target(s) in 4.44s
+libc: rebuilt 0 object(s) into D:\TigerOS_main\build\c\libc.a
+libcxx: rebuilt 0 object(s) into D:\TigerOS_main\build\c\libcxx.a
+libc++: rebuilt stock archive without cxxrt into D:\TigerOS_main\build\c\libc++.a
+desktop packages: signed by the in-tree development publisher; set STOATOS_PACKAGE_KEY=<publisher.key> for a release image
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 3.80s
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-browser-1.0.0.sapp (2536 KiB, id stoat-browser, exec bin/stoat-browser.elf)
+release package module: /boot/stoat-browser.sapp.z 1086 KiB compressed from 2536 KiB (not in initramfs)
+kernel 9539 KiB (boot ELF 3207 KiB, saved 6332 KiB), initramfs 1478 KiB, package module 1086 KiB, boot payload 5771 KiB, image 66 MiB
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 3.74s
+desktop package: D:\TigerOS_main\build\packages\desktop\stoatcode-1.0.0.sapp (253 KiB, id stoatcode, exec bin/stoat-code.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoatcode-1.0.1.sapp (253 KiB, id stoatcode, exec bin/stoat-code.elf)
+created 128 MiB writable disk D:\TigerOS_main\build\validation\pkgflow\data.img
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 2.23s
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-browser-1.0.0.sapp (2536 KiB, id stoat-browser, exec bin/stoat-browser.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-help-1.0.0.sapp (204 KiB, id stoat-help, exec bin/stoat-help.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-calculator-1.0.0.sapp (204 KiB, id stoat-calculator, exec bin/stoat-calculator.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-about-1.0.0.sapp (232 KiB, id stoat-about, exec bin/stoat-about.elf)
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 2.21s
+desktop package: D:\TigerOS_main\build\packages\desktop\stoatcode-1.0.0.sapp (253 KiB, id stoatcode, exec bin/stoat-code.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoatcode-1.0.1.sapp (253 KiB, id stoatcode, exec bin/stoat-code.elf)
+persistent repository: 2 package(s), signed by StoatOS Desktop Publisher; 506 KiB
+seeded 4 optional application package(s) and a 3-file persistent repository onto D:\TigerOS_main\build\validation\pkgflow\data.img
+boot 1: installing Code from the persistent repository...
+C:\Program Files\qemu\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=80000001h].ECX.svm [bit 2]
+  [PASS] the product initramfs does not contain Code - 1478 KiB initramfs
+  [PASS] StoatPKG sees the persistent catalogue
+  [PASS] the catalogue command reads the persistent catalogue
+  [PASS] StoatPKG installs Code 1.0.0 from the persistent repository
+  [PASS] the launcher opens
+  [PASS] the installed Code row is listed
+  [PASS] searching the launcher finds Code
+  [PASS] the launcher starts the installed package
+  [PASS] the installed Code process runs
+  [PASS] Code attaches a window
+  [PASS] Code closes after its launcher check
+  [PASS] the Apps window opens
+  [PASS] the application centre lists the installed Code package
+  [PASS] the installed app is listed as Code 1.0.0
+  [PASS] Apps closes
+  [PASS] a .c file is created for the association
+  [PASS] Files opens for the association check
+  [PASS] the signed .c association opens Code
+  [PASS] Code closes after the association check
+  [PASS] the app-data directory exists
+  [PASS] the setting is written
+  [PASS] StoatPKG installs Code 1.0.1 from the persistent repository
+  [PASS] the launcher opens
+  [PASS] the installed Code row is listed
+  [PASS] searching the launcher finds Code
+  [PASS] the launcher starts the installed package
+  [PASS] the installed Code process runs
+  [PASS] Code attaches a window
+  [PASS] the running Code reads the saved project setting
+  [PASS] Code closes after the settings check
+  [PASS] the Apps window opens
+  [PASS] the application centre lists the installed Code package
+  [PASS] the installed app is listed as Code 1.0.1
+  [PASS] Apps closes
+  [PASS] Code uninstalls
+  [PASS] the installed-apps command completes
+  [PASS] the removed package leaves no installed-apps entry
+  [PASS] the launcher opens after removal
+  [PASS] the launcher reports its installed entries
+  [PASS] the removed package leaves no launcher entry - [   47.060632] INFO  desktop: launcher installed entries: About, Browser, Calculator, Help
+  [PASS] the Apps window opens
+  [PASS] the removed package leaves no application-centre row
+  [PASS] Apps closes after removal
+  [PASS] Files opens after the removal
+  [PASS] with Code removed the .c file returns to Notes
+  [PASS] Notes attaches after the fallback launch
+  [PASS] Notes closes
+  [PASS] StoatPKG installs Code 1.0.1 from the persistent repository
+  [PASS] the launcher opens
+  [PASS] the installed Code row is listed
+  [PASS] searching the launcher finds Code
+  [PASS] the launcher starts the installed package
+  [PASS] the installed Code process runs
+  [PASS] Code attaches a window
+  [PASS] the running Code reads the saved project setting
+  [PASS] Code closes after the settings check
+  [PASS] a truncated package is refused clearly
+  [PASS] the Apps window opens
+  [PASS] the application centre lists the installed Code package
+  [PASS] the installed app is listed as Code 1.0.1
+  [PASS] Apps closes
+boot 2: the installed Code, integration and settings survive a reboot...
+C:\Program Files\qemu\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=80000001h].ECX.svm [bit 2]
+  [PASS] the launcher opens
+  [PASS] the installed Code row is listed
+  [PASS] searching the launcher finds Code
+  [PASS] the launcher starts the installed package
+  [PASS] the installed Code process runs
+  [PASS] Code attaches a window
+  [PASS] the running Code reads the saved project setting
+  [PASS] Code closes after the settings check
+  [PASS] the Apps window opens
+  [PASS] the application centre lists the installed Code package
+  [PASS] the installed app is listed as Code 1.0.1
+  [PASS] Apps closes
+  [PASS] the launcher opens
+  [PASS] the installed Code row is listed
+  [PASS] searching the launcher finds Code
+  [PASS] the launcher starts the installed package
+  [PASS] the installed Code process runs
+  [PASS] Code attaches a window
+  [PASS] Code closes after the rebooted launcher check
+  [PASS] Files opens for the association check
+  [PASS] the signed .c association opens Code
+  [PASS] Code closes after the association check
+  [PASS] the kernel and initramfs stay byte-identical
+
+84 checks, 0 failed
+pkgflow evidence: D:\TigerOS_main\build\validation\pkgflow

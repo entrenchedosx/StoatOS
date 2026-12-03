@@ -1,0 +1,47 @@
+StoatOS desktop-applications gate: 46 checks, 0 failed
+[PASS] the shipped initramfs does not contain /bin/stoat-browser.elf 1478 KiB initramfs
+[PASS] the shipped initramfs does not contain /bin/stoat-help.elf 1478 KiB initramfs
+[PASS] the shipped initramfs does not contain /bin/stoat-calculator.elf 1478 KiB initramfs
+[PASS] the shipped initramfs does not contain /bin/stoat-about.elf 1478 KiB initramfs
+[PASS] the fresh volume installs Help through StoatPKG 
+[PASS] the fresh volume installs Calculator through StoatPKG 
+[PASS] the fresh volume installs Browser through StoatPKG 
+[PASS] every staged package is accounted for 
+[PASS] Browser starts through the launcher path with no /bin copy 
+[PASS] the kernel records Browser as an installed application 
+[PASS] Browser attaches its window 
+[PASS] Browser paints window 2 
+[PASS] Help starts through the launcher path with no /bin copy 
+[PASS] the kernel records Help as an installed application 
+[PASS] Help attaches its window 
+[PASS] Help paints window 3 
+[PASS] Calculator starts through the launcher path with no /bin copy 
+[PASS] the kernel records Calculator as an installed application 
+[PASS] Calculator attaches its window 
+[PASS] Calculator paints window 4 
+[PASS] the volume is not provisioned twice 
+[PASS] Browser starts through the launcher path with no /bin copy 
+[PASS] the kernel records Browser as an installed application 
+[PASS] Browser attaches its window 
+[PASS] Browser paints window 2 
+[PASS] Help starts through the launcher path with no /bin copy 
+[PASS] the kernel records Help as an installed application 
+[PASS] Help attaches its window 
+[PASS] Help paints window 3 
+[PASS] Calculator starts through the launcher path with no /bin copy 
+[PASS] the kernel records Calculator as an installed application 
+[PASS] Calculator attaches its window 
+[PASS] Calculator paints window 4 
+[PASS] Help upgrades to the newer package 
+[PASS] Help uninstalls 
+[PASS] opening it again names the package instead of a missing file 
+[PASS] the uninstall survives a full restart 
+[PASS] the removed application is not resurrected 
+[PASS] Browser starts through the launcher path with no /bin copy 
+[PASS] the kernel records Browser as an installed application 
+[PASS] Browser attaches its window 
+[PASS] Browser paints window 2 
+[PASS] Calculator starts through the launcher path with no /bin copy 
+[PASS] the kernel records Calculator as an installed application 
+[PASS] Calculator attaches its window 
+[PASS] Calculator paints window 3 

@@ -222,6 +222,12 @@ pub struct BootInfo {
     pub rsdp: Option<u64>,
     /// Contents of the `initramfs.tar` boot module, if present.
     pub initramfs: Option<&'static [u8]>,
+    /// The compressed signed Browser package carried beside the initramfs on
+    /// the release's EFI system partition and loaded as a separate Limine
+    /// module. It is deliberately not part of the initramfs: an existing
+    /// installation without Browser stages it on persistent storage so the
+    /// ordinary StoatPKG pass can upgrade it without rebuilding the boot image.
+    pub browser_package: Option<&'static [u8]>,
     /// A complete installable StoatOS GPT/ESP image carried by the installer
     /// live medium. Its absence means this boot is not an installation source;
     /// the installer app reports that instead of inventing a payload. Product
@@ -295,6 +301,9 @@ pub fn init() -> &'static BootInfo {
     });
 
     let initramfs = MODULES.response().and_then(|resp| resp.modules().find(|m| m.path().ends_with("initramfs.tar")).map(|m| m.data()));
+    let browser_package = MODULES
+        .response()
+        .and_then(|resp| resp.modules().find(|m| m.path().ends_with("stoat-browser.sapp.z")).map(|m| m.data()));
     #[cfg(feature = "installer-target")]
     let install_image = MODULES.response().and_then(|resp| resp.modules().find(|m| m.path().ends_with("install.img")).map(|m| m.data()));
     #[cfg(feature = "installer-target")]
@@ -333,6 +342,7 @@ pub fn init() -> &'static BootInfo {
         kernel_virtual_base: exe.virtual_base,
         rsdp: RSDP.response().map(|r| r.address as u64).filter(|&a| a != 0),
         initramfs,
+        browser_package,
         install_image,
         install_security_image,
         bootloader_name: fixed(BOOTLOADER_INFO.response().map_or("unknown", |r| r.name())),

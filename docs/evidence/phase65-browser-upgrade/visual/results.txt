@@ -1,0 +1,9 @@
+StoatOS QEMU integration: 5 checks, 0 failed
+profile=debug tcg=false memory=512 MiB fault=None reboot=false
+        userspace_graphics=true interactions=false resolution=None data_size=128 MiB second_boot=false
+boot_image_sha256=fc84a82489a2e52ee82bb6c04d403e78e053697e2face92c5f5fe9554cbd28f7
+[PASS] Terminal renders from an isolated Ring 3 ELF window=1 pid=14 cr3=Some("0xaf9000")
+[PASS] launcher responds 
+[PASS] Files launches 
+[PASS] Files renders from an isolated Ring 3 ELF window=2 pid=15 cr3=Some("0x932000")
+[PASS] real composition fills requested framebuffer 1280x800

@@ -1,0 +1,12 @@
+# Actual commands run for Phase 65, in order. QEMU gates were run one at a time
+# through build/validation/final-gates/run.sh (normal ValidationLock).
+STOAT_UPGRADE_EXPECT_MISSING=1 cargo xtask upgrade-proof
+cargo xtask bootlimit
+cargo xtask apps
+cargo xtask pkgflow
+cargo xtask app-store
+cargo xtask visual
+cargo xtask ux
+cargo xtask test
+cargo xtask adversarial
+cargo xtask upgrade-proof

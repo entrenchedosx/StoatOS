@@ -1,0 +1,285 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: loading Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x1,0x0)
+BdsDxe: starting Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x1,0x0)
+[01;01H[01;01H[01;01Hl[01;02Hi[01;03Hm[01;04Hi[01;05Hn[01;06He[01;07H:[01;08H [01;09HL[01;10Ho[01;11Ha[01;12Hd[01;13Hi[01;14Hn[01;15Hg[01;16H [01;17He[01;18Hx[01;19He[01;20Hc[01;21Hu[01;22Ht[01;23Ha[01;24Hb[01;25Hl[01;26He[01;27H [01;28H`[01;29Hb[01;30Ho[01;31Ho[01;32Ht[01;33H([01;34H)[01;35H:[01;36H/[01;37Hb[01;38Ho[01;39Ho[01;40Ht[01;41H/[01;42Hs[01;43Ht[01;44Ho[01;45Ha[01;46Ht[01;47Ho[01;48Hs[01;49H.[01;50He[01;51Hl[01;52Hf[01;53H`[01;54H.[01;55H.[01;56H.[01;57H[01;01H[02;01Hl[02;02Hi[02;03Hm[02;04Hi[02;05Hn[02;06He[02;07H:[02;08H [02;09HP[02;10Hh[02;11Hy[02;12Hs[02;13Hi[02;14Hc[02;15Ha[02;16Hl[02;17H [02;18Hb[02;19Ha[02;20Hs[02;21He[02;22H:[02;23H [02;24H [02;25H [02;26H0[02;27Hx[02;28H2[02;29Ha[02;30H2[02;31H0[02;32H0[02;33H0[02;34H[02;01H[03;01Hl[03;02Hi[03;03Hm[03;04Hi[03;05Hn[03;06He[03;07H:[03;08H [03;09HV[03;10Hi[03;11Hr[03;12Ht[03;13Hu[03;14Ha[03;15Hl[03;16H [03;17Hb[03;18Ha[03;19Hs[03;20He[03;21H:[03;22H [03;23H [03;24H [03;25H [03;26H0[03;27Hx[03;28Hf[03;29Hf[03;30Hf[03;31Hf[03;32Hf[03;33Hf[03;34Hf[03;35Hf[03;36Hb[03;37H1[03;38Ha[03;39Hd[03;40Ha[03;41H0[03;42H0[03;43H0[03;44H[03;01H[04;01Hl[04;02Hi[04;03Hm[04;04Hi[04;05Hn[04;06He[04;07H:[04;08H [04;09HS[04;10Hl[04;11Hi[04;12Hd[04;13He[04;14H:[04;15H [04;16H [04;17H [04;18H [04;19H [04;20H [04;21H [04;22H [04;23H [04;24H [04;25H [04;26H0[04;27Hx[04;28H3[04;29H1[04;30Ha[04;31Hd[04;32Ha[04;33H0[04;34H0[04;35H0[04;36H[04;01H[05;01Hl[05;02Hi[05;03Hm[05;04Hi[05;05Hn[05;06He[05;07H:[05;08H [05;09HE[05;10HL[05;11HF[05;12H [05;13He[05;14Hn[05;15Ht[05;16Hr[05;17Hy[05;18H [05;19Hp[05;20Ho[05;21Hi[05;22Hn[05;23Ht[05;24H:[05;25H [05;26H0[05;27Hx[05;28Hf[05;29Hf[05;30Hf[05;31Hf[05;32Hf[05;33Hf[05;34Hf[05;35Hf[05;36Hb[05;37H1[05;38Ha[05;39Hd[05;40Ha[05;41H0[05;42H0[05;43H0[05;44H[05;01H[06;01Hl[06;02Hi[06;03Hm[06;04Hi[06;05Hn[06;06He[06;07H:[06;08H [06;09HB[06;10Ha[06;11Hs[06;12He[06;13H [06;14Hr[06;15He[06;16Hv[06;17Hi[06;18Hs[06;19Hi[06;20Ho[06;21Hn[06;22H:[06;23H [06;24H [06;25H [06;26H6[06;27H[06;01H[07;01Hl[07;02Hi[07;03Hm[07;04Hi[07;05Hn[07;06He[07;07H:[07;08H [07;09HR[07;10He[07;11Hq[07;12Hu[07;13He[07;14Hs[07;15Ht[07;16Hs[07;17H [07;18Hc[07;19Ho[07;20Hu[07;21Hn[07;22Ht[07;23H:[07;24H [07;25H [07;26H1[07;27H2[07;28H[07;01H[08;01Hl[08;02Hi[08;03Hm[08;04Hi[08;05Hn[08;06He[08;07H:[08;08H [08;09HT[08;10Ho[08;11Hp[08;12H [08;13Ho[08;14Hf[08;15H [08;16HH[08;17HH[08;18HD[08;19HM[08;20H:[08;21H [08;22H [08;23H [08;24H [08;25H [08;26H0[08;27Hx[08;28H4[08;29H0[08;30H0[08;31H0[08;32H0[08;33H0[08;34H0[08;35H0[08;36H[08;01H[09;01Ha[09;02Hc[09;03Hp[09;04Hi[09;05H:[09;06H [09;07HF[09;08Ho[09;09Hu[09;10Hn[09;11Hd[09;12H [09;13HR[09;14HS[09;15HD[09;16HP[09;17H [09;18Ha[09;19Ht[09;20H [09;21H0[09;22Hx[09;23H7[09;24H7[09;25H7[09;26He[09;27H0[09;28H0[09;29H0[09;30H[09;01H[10;01Ha[10;02Hc[10;03Hp[10;04Hi[10;05H:[10;06H [10;07HF[10;08Ho[10;09Hu[10;10Hn[10;11Hd[10;12H [10;13HX[10;14HS[10;15HD[10;16HP[10;17H [10;18Ha[10;19Ht[10;20H [10;21H0[10;22Hx[10;23H7[10;24H7[10;25H7[10;26He[10;27H0[10;28H1[10;29H4[10;30H[10;01H[11;01Hl[11;02Hi[11;03Hm[11;04Hi[11;05Hn[11;06He[11;07H:[11;08H [11;09HL[11;10Ho[11;11Ha[11;12Hd[11;13Hi[11;14Hn[11;15Hg[11;16H [11;17Hm[11;18Ho[11;19Hd[11;20Hu[11;21Hl[11;22He[11;23H [11;24H`[11;25Hb[11;26Ho[11;27Ho[11;28Ht[11;29H([11;30H)[11;31H:[11;32H/[11;33Hb[11;34Ho[11;35Ho[11;36Ht[11;37H/[11;38Hi[11;39Hn[11;40Hi[11;41Ht[11;42Hr[11;43Ha[11;44Hm[11;45Hf[11;46Hs[11;47H.[11;48Ht[11;49Ha[11;50Hr[11;51H`[11;52H.[11;53H.[11;54H.[11;55H[11;01H[12;01Hl[12;02Hi[12;03Hm[12;04Hi[12;05Hn[12;06He[12;07H:[12;08H [12;09HL[12;10Ho[12;11Ha[12;12Hd[12;13Hi[12;14Hn[12;15Hg[12;16H [12;17Hm[12;18Ho[12;19Hd[12;20Hu[12;21Hl[12;22He[12;23H [12;24H`[12;25Hb[12;26Ho[12;27Ho[12;28Ht[12;29H([12;30H)[12;31H:[12;32H/[12;33Hb[12;34Ho[12;35Ho[12;36Ht[12;37H/[12;38Hs[12;39Ht[12;40Ho[12;41Ha[12;42Ht[12;43H-[12;44Hb[12;45Hr[12;46Ho[12;47Hw[12;48Hs[12;49He[12;50Hr[12;51H.[12;52Hs[12;53Ha[12;54Hp[12;55Hp[12;56H.[12;57Hz[12;58H`[12;59H.[12;60H.[12;61H.[12;62H[12;01H[13;01H[    0.000000] INFO  kernel: StoatOS 3.1.0 starting (git 3be0bf0295 dirty)
+[    0.000000] INFO  boot: Limine 12.9.6 via UEFI, Limine base revision 6, HHDM 0xffff800000000000
+[    0.000000] INFO  boot: KASLR: kernel base 0xffffffffb1ada000 physical 0x2a2000 slide 0x31ada000
+[    0.000000] INFO  cpu: QEMU Virtual CPU version 2.5+ (AuthenticAMD), family 15 model 107 stepping 1
+[    0.000000] DEBUG interrupt: breakpoint at 0xffffffffb1af468e
+[    0.000000] INFO  selftest: exceptions: ok (GDT, TSS, IDT loaded; breakpoint handled and resumed)
+[    0.000000] DEBUG memory: map 0x000000000-0x0000a0000      640 KiB usable
+[    0.000000] DEBUG memory: map 0x000100000-0x0002a2000     1672 KiB usable
+[    0.000000] DEBUG memory: map 0x0002a2000-0x000800000     5496 KiB kernel+modules
+[    0.000000] DEBUG memory: map 0x000800000-0x000808000       32 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x000808000-0x00080b000       12 KiB usable
+[    0.000000] DEBUG memory: map 0x00080b000-0x00080c000        4 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x00080c000-0x000811000       20 KiB usable
+[    0.000000] DEBUG memory: map 0x000811000-0x000900000      956 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x000900000-0x001780000    14848 KiB bootloader
+[    0.000000] DEBUG memory: map 0x001780000-0x00178e000       56 KiB usable
+[    0.000000] DEBUG memory: map 0x00178e000-0x0017c8000      232 KiB bootloader
+[    0.000000] DEBUG memory: map 0x0017c8000-0x001a4a000     2568 KiB kernel+modules
+[    0.000000] DEBUG memory: map 0x001a4a000-0x001d6c000     3208 KiB bootloader
+[    0.000000] DEBUG memory: map 0x001d6c000-0x003b6c000    30720 KiB usable
+[    0.000000] DEBUG memory: map 0x003b6c000-0x003b8c000      128 KiB bootloader
+[    0.000000] DEBUG memory: map 0x003b8c000-0x003b8d000        4 KiB usable
+[    0.000000] DEBUG memory: map 0x003b8d000-0x003bb6000      164 KiB bootloader
+[    0.000000] DEBUG memory: map 0x003bb6000-0x005c7b000    33556 KiB usable
+[    0.000000] DEBUG memory: map 0x005c7b000-0x006a41000    14104 KiB bootloader
+[    0.000000] DEBUG memory: map 0x006a41000-0x006b02000      772 KiB reserved-mapped
+[    0.000000] DEBUG memory: map 0x006b02000-0x0074ed000    10156 KiB bootloader
+[    0.000000] DEBUG memory: map 0x0074ed000-0x0076ed000     2048 KiB reserved-mapped
+[    0.000000] DEBUG memory: map 0x0076ed000-0x00776d000      512 KiB reserved
+[    0.000000] DEBUG memory: map 0x00776d000-0x00777f000       72 KiB acpi-reclaimable
+[    0.000000] DEBUG memory: map 0x00777f000-0x0077ff000      512 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x0077ff000-0x007e45000     6424 KiB bootloader
+[    0.000000] DEBUG memory: map 0x007e45000-0x007e46000        4 KiB usable
+[    0.000000] DEBUG memory: map 0x007e46000-0x007eb0000      424 KiB bootloader
+[    0.000000] DEBUG memory: map 0x007eb0000-0x007eb4000       16 KiB reserved
+[    0.000000] DEBUG memory: map 0x007eb4000-0x007eb6000        8 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x007eb6000-0x007ef4000      248 KiB bootloader
+[    0.000000] DEBUG memory: map 0x007ef4000-0x007f78000      528 KiB reserved-mapped
+[    0.000000] DEBUG memory: map 0x007f78000-0x008000000      544 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x080000000-0x0803e8000     4000 KiB framebuffer
+[    0.000000] DEBUG memory: map 0x0e0000000-0x0f0000000   262144 KiB reserved
+[    0.000000] DEBUG memory: map 0x0ffc00000-0x100000000     4096 KiB reserved
+[    0.000000] DEBUG memory: map 0xfd00000000-0x10000000000 12582912 KiB reserved
+[    0.000000] INFO  frames: 65 MiB usable RAM, 32326 frames tracked, 16510 free (64 MiB); bitmap 4 KiB at 0x100000
+[    0.000000] INFO  paging: kernel page tables active: direct map 127 MiB, image 5308 KiB, framebuffer 4000 KiB (PML4 0x101000)
+[    0.000000] INFO  heap: kernel heap online: 16 MiB at 0xffffa00000000000
+[    0.000000] INFO  acpi: ACPI rev 2 XSDT: 6 table(s), 1 enabled CPU(s), 1 IOAPIC(s), 1 ECAM range(s), HPET true
+[    0.000000] INFO  selftest: acpi ok: RSDP and firmware tables validated
+[    0.000000] INFO  pci: ECAM segment 0 buses 0-255 at 0xe0000000; probing bus 0 and bridge secondary buses
+[    0.000000] INFO  pci: 0000:00:00.0 vendor=8086 device=29c0 class=0600 name=host-bridge irq=255/0 bars=-,-,-,-,-,-
+[    0.000000] INFO  pci: 0000:00:01.0 vendor=1af4 device=1001 class=0100 name=storage irq=10/1 bars=io:0x6080,mem:0x81044000,-,-,mem:0xc000000000:pref:64,-
+[    0.000000] INFO  pci: 0000:00:02.0 vendor=1af4 device=1001 class=0100 name=storage irq=11/1 bars=io:0x6000,mem:0x81043000,-,-,-,-
+[    0.000000] INFO  pci: 0000:00:03.0 vendor=1af4 device=1000 class=0200 name=network irq=11/1 bars=io:0x6160,mem:0x81042000,-,-,-,-
+[    0.000000] INFO  pci: 0000:00:04.0 vendor=1234 device=1111 class=0300 name=display irq=255/0 bars=mem:0x80000000:pref,-,mem:0x81041000,-,-,-
+[    0.000000] INFO  pci: 0000:00:1f.0 vendor=8086 device=2918 class=0601 name=isa-bridge irq=255/0 bars=-,-,-,-,-,-
+[    0.000000] INFO  pci: 0000:00:1f.2 vendor=8086 device=2922 class=0106 name=sata irq=10/1 bars=-,-,-,-,io:0x6140,mem:0x81040000
+[    0.000000] INFO  pci: 0000:00:1f.3 vendor=8086 device=2930 class=0c05 name=other irq=10/1 bars=-,-,-,-,io:0x6100,-
+[    0.000000] INFO  pci: discovered 8 device(s) on 1 bus(es); ECAM segment 0 0-255 at 0xe0000000
+[    0.000000] INFO  storage: ahci controller 0000:00:1f.2: cap=0xc0141f05 version=0x80000000 ports=0x3f; capability probe only
+[    0.000000] INFO  selftest: pci ok: 8 device(s) enumerated
+[    0.000000] INFO  ioapic: 1 IOAPIC(s) identified; routing available, no GSI programmed yet
+[    0.000000] INFO  selftest: frames: ok (2048 allocations, contiguous 2 MiB, zeroing)
+[    0.000000] INFO  selftest: paging: ok (map, translate, unmap, double-map rejected)
+[    0.000000] INFO  selftest: cow: ok (last fork reference returns its frames)
+[    0.000000] INFO  selftest: cow: ok (file mapping quota and rollback)
+[    0.000000] INFO  selftest: user layout: ok (stack/mmap/TLS/thread slides randomized, 79 distinct stacks)
+[    0.000000] INFO  selftest: user layout: 79 distinct stack layouts in 128 draws
+[    0.000000] INFO  selftest: protections: ok (W^X sections, NX, stack guards, SMEP=unsupported SMAP=unsupported CR4=0x20)
+[    0.000000] INFO  selftest: heap: ok (peak 20482 KiB, grew 16384 -> 36868 KiB, no leaks)
+[    0.000000] INFO  selftest: memory: all self-tests passed
+[    0.000000] INFO  selftest: driver MMIO bounds: PASS (hostile NVMe stride and xHCI capability windows rejected)
+[    0.000000] INFO  selftest: unix sockets: ok (slot reuse, stale ids, EOF, poll, listener teardown)
+[    0.000000] INFO  time: TSC calibrated against PIT channel 2: 3711 MHz
+[    0.000000] INFO  ahci: controller 0000:00:1f.2 BAR5=0x81040000 version=0x10000 cap=0xc0141f05 ports=0x3f; initialized (polling)
+[    0.000000] INFO  ahci: port 0: SSTS=0x0 SIG=0xffffffff CMD=0x6 TFD=0x7f
+[    0.000000] INFO  ahci: port 1: SSTS=0x0 SIG=0xffffffff CMD=0x6 TFD=0x7f
+[    0.000000] INFO  ahci: port 2: SSTS=0x113 SIG=0xffffffff CMD=0x6 TFD=0x7f
+[    0.000000] INFO  ahci: port 3: SSTS=0x0 SIG=0xffffffff CMD=0x6 TFD=0x7f
+[    0.000000] INFO  ahci: port 4: SSTS=0x0 SIG=0xffffffff CMD=0x6 TFD=0x7f
+[    0.000000] INFO  ahci: port 5: SSTS=0x0 SIG=0xffffffff CMD=0x6 TFD=0x7f
+[    0.000000] WARN  ahci: port 2: unsupported device signature 0xeb140101 (before start 0xffffffff); only SATA disks are accepted
+[    0.000000] DEBUG pci: released 0000:00:1f.2
+[    0.000000] DEBUG pci: released 0000:00:1f.2 BAR 5
+[    0.000000] INFO  ac97: no AC'97 audio function on bus 0
+[    0.000000] INFO  vfs: initramfs unpacked: 43 files, 0 directories, 3474035 bytes
+[    0.000000] INFO  virtio-blk: PCI command 0x0007, interrupt line 10 pin 1
+[    0.000000] INFO  virtio-blk: claimed PCI 0000:00:01.0 and BAR 0 (Some(Io { base: 24704 })) exclusively
+[    0.000000] DEBUG pci: released 0000:00:01.0
+[    0.000000] DEBUG pci: released 0000:00:01.0 BAR 0
+[    0.000000] INFO  virtio-blk: PCI command 0x0007, interrupt line 11 pin 1
+[    0.000000] INFO  virtio-blk: claimed PCI 0000:00:02.0 and BAR 0 (Some(Io { base: 24576 })) exclusively
+[    0.000000] INFO  virtio-blk: STOATDATA at 00:02.0, 32768 sectors; flush negotiated, 8 requests in flight
+[    0.000000] INFO  block: STOATDATA sector 0 read through common interface: head=[53, 54, 4f, 41, 43, 4f, 57, 32]
+[    0.000000] INFO  installer: partition_table=none destructive=disabled read_only=true
+[    0.000000] INFO  storage: persistent /home mounted (stoat-cow-v2, 16777216 bytes); synchronous flush on mutation
+[    0.000000] INFO  vfs: mounted ramfs at /
+[    0.000000] INFO  vfs: mounted stoat-cow-v2 at /home
+[    0.000000] INFO  vfs: mounted sysfs at /sys
+[    0.000000] INFO  sysfs: /sys/acpi: 851 bytes readable
+[    0.000000] INFO  sysfs: /sys/pci: 1548 bytes readable
+[    0.000000] INFO  sysfs: /sys/net: 19 bytes readable
+[    0.000000] INFO  sysfs: /sys/install: 378 bytes readable
+[    0.000000] INFO  sysfs: /sys/block: 197 bytes readable
+[    0.000000] INFO  sysfs: /sys/usb: 57 bytes readable
+[    0.000000] INFO  sysfs: /sys/audio: 136 bytes readable
+[    0.000000] INFO  sysfs: /sys/interrupts: 338 bytes readable
+[    0.000000] INFO  sysfs: /sys/cpu: 141 bytes readable
+[    0.000000] INFO  block: block-devices:
+[    0.000000] INFO  block: name=STOATDATA controller=virtio-blk driver=stoat-virtio-blk address=0000:00:02.0 sectors=32768 logical_sector=512 physical_sector=512 read_only=false flush=true state=mounted-cowfs
+[    0.000000] INFO  vfs: root filesystem ready (43 files from the initramfs)
+[    0.000000] INFO  interrupt: legacy IRQ 0 claimed by legacy
+[    0.000000] INFO  time: system tick at 1000 Hz; RTC reads 2026-12-03 02:21:41 UTC
+[    0.000000] INFO  random: seeded: 0 RDRAND words, 4096/4096 useful jitter samples (256 bits, timing jitter only - not strong)
+[    0.000000] INFO  apic: local APIC XApic, id 0, version 0x50014
+[    0.000000] INFO  smp: BSP apic_id=0; 1 processor(s) detected, 1 online
+[    0.000000] INFO  smp: 0 secondary processor(s) online
+[    0.000000] INFO  virtio-blk: completion interrupt: MSI-X vector 0x50 to local APIC 0
+[    0.000000] INFO  display: 1280x800 32 bpp framebuffer, write-combined
+[    0.000000] INFO  interrupt: legacy IRQ 1 claimed by legacy
+[    0.000000] INFO  interrupt: legacy IRQ 12 claimed by legacy
+[    0.000000] INFO  ps2: keyboard: true, mouse: true (wheel: true), scancode set 1 via controller translation
+[    0.000000] INFO  ps2: pointer: relative PS/2; the emulator must grab the host mouse
+[    0.050992] INFO  selftest: timer: ok (50 ticks in ~74 ms)
+[    0.052991] INFO  virtio-blk: completion interrupt verified (1 so far, polled_during_verify=0)
+[    0.053991] INFO  memory: reclaimed 49264 KiB of bootloader memory
+[    0.054991] INFO  desktop: glass quality Auto -> Balanced Glass
+[    0.085986] INFO  desktop: wallpaper "Forest" rendered in 30 ms
+[    0.086986] INFO  desktop: settings in force: accent Sage, wallpaper Forest, pointer speed 16/16, clock 24-hour, mode dark
+[    0.088986] INFO  desktop: desktop folder has 0 item(s): ; restored 0 icon position(s)
+[    0.089986] INFO  desktop: dock pins: Files, Terminal
+[    0.090986] INFO  desktop: layout: screen=1280x800 panel_h=30 taskbar_y=734 launcher_button=60,15 launcher_panel=8,34,352,690 launcher_row0=184,127 launcher_row_pitch=46 launcher_restart=99,691 launcher_shutdown=269,691 shortcut0=66,88 shortcut_pitch=94 title_h=36 button_w=30 button_h=24 button_margin=8 button_gap=4
+[    0.091985] INFO  virtio-net: legacy device at 00:03.0, MAC 52:54:00:12:34:56, queue size 256, link up
+[    0.092985] INFO  net: DHCP started on 52:54:00:12:34:56
+[    0.093985] INFO  virtio-net: tx slot=0 len=304 head=0
+[    0.094985] WARN  net: DHCP lease lost
+[    0.095985] INFO  virtio-net: receive interrupt: MSI-X vector 0x51 to local APIC 0
+[    0.096985] INFO  net: interface ready (state configuring)
+[    0.096985] INFO  process: spawn pid=1 parent=0 worker-a entry=0x400000 cr3=0x932000 tp=0x7e0027970040 traced=false
+[    0.097985] INFO  process: spawn pid=2 parent=0 worker-b entry=0x400000 cr3=0x956000 tp=0x7e003f050040 traced=false
+[    0.098984] INFO  process: spawn pid=3 parent=0 syscall-test entry=0x400000 cr3=0x97a000 tp=0x7e0033580040 traced=false
+[    0.099984] INFO  process: spawn pid=4 parent=0 fault-test entry=0x400000 cr3=0x9a1000 tp=0x7e0033350040 traced=false
+[    0.100984] INFO  process: spawn pid=5 parent=0 stoat-status entry=0x400000 cr3=0x9c5000 tp=0x7e0034370040 traced=false
+[    0.101984] INFO  process: spawn pid=6 parent=0 platform-demo entry=0x400000 cr3=0x9ea000 tp=0x7e002da91000 traced=false
+[    0.102984] INFO  process: scheduler active: 4-tick quantum, 128 process slots, 64 threads per process, 1 CPU(s) online
+[    0.103984] INFO  process: ring3: entered pid=1 tid=1 worker-a cs=0x23 fsbase=0x7e0027970040
+[    0.103984] INFO  user: pid=1 tid=1 worker-a: worker-a started cpu-bound
+[    0.107983] INFO  process: ring3: entered pid=2 tid=2 worker-b cs=0x23 fsbase=0x7e003f050040
+[    0.107983] INFO  user: pid=2 tid=2 worker-b: worker-b started cpu-bound
+[    0.111982] INFO  process: ring3: entered pid=3 tid=3 syscall-test cs=0x23 fsbase=0x7e0033580040
+[    0.117982] INFO  process: ring3: entered pid=4 tid=4 fault-test cs=0x23 fsbase=0x7e0033350040
+[    0.117982] INFO  user: pid=4 tid=4 fault-test: fault-test provoking supervisor page fault
+[    0.118981] INFO  process: ring3: entered pid=5 tid=5 stoat-status cs=0x23 fsbase=0x7e0034370040
+[    0.119981] INFO  process: ring3: entered pid=6 tid=6 platform-demo cs=0x23 fsbase=0x7e002da91000
+[    0.233037] INFO  user: pid=6 tid=6 platform-demo: platform-demo clock PASS samples=1024 elapsed_us=586 minimum_delta_us=1
+[    0.255170] INFO  process: spawn pid=7 parent=3 fault-test entry=0x400000 cr3=0xe22000 tp=0x7e00135a0040 traced=false
+[    0.258041] WARN  process: fault contained: pid=4 fault-test vector=14 rip=0x400031 error=0x4 cr2=0xffffffff80000000 rax=0xffffffff80000000 rsp=0x7ffff96fef60 fsbase=0x7e0033350040
+[    0.261006] INFO  process: exit pid=4 fault-test status=142 preemptions=0 threads=1
+[    0.265115] INFO  process: ring3: entered pid=7 tid=7 fault-test cs=0x23 fsbase=0x7e00135a0040
+[    0.267795] INFO  user: pid=7 tid=7 fault-test: fault-test provoking supervisor page fault
+[    0.270055] WARN  process: fault contained: pid=7 fault-test vector=14 rip=0x400031 error=0x4 cr2=0xffffffff80000000 rax=0xffffffff80000000 rsp=0x7ffffccfef70 fsbase=0x7e00135a0040
+[    0.273004] INFO  process: exit pid=7 fault-test status=142 preemptions=0 threads=1
+[    0.276019] INFO  process: spawn pid=8 parent=3 fault-test entry=0x400000 cr3=0xaa2000 tp=0x7e003d7d0040 traced=false
+[    0.280145] INFO  process: ring3: entered pid=8 tid=8 fault-test cs=0x23 fsbase=0x7e003d7d0040
+[    0.282926] INFO  user: pid=8 tid=8 fault-test: fault-test provoking supervisor page fault
+[    0.285163] WARN  process: fault contained: pid=8 fault-test vector=14 rip=0x400031 error=0x4 cr2=0xffffffff80000000 rax=0xffffffff80000000 rsp=0x7ffffb7fef70 fsbase=0x7e003d7d0040
+[    0.288144] INFO  process: exit pid=8 fault-test status=142 preemptions=0 threads=1
+[    0.305727] INFO  user: pid=6 tid=6 platform-demo: platform-demo memory PASS arenas before=1183744 peak=5378048 after=2232320 large=4194304 reclaimed
+[    0.308832] INFO  process: thread pid=6 tid=9 entry=0x400c20 stack=0x7feffcfd0000 tp=0x7e002daa1000
+[    0.311928] INFO  process: thread pid=6 tid=10 entry=0x400c20 stack=0x7feffcfb0000 tp=0x7e002dab1000
+[    0.314830] INFO  process: thread pid=6 tid=11 entry=0x400c20 stack=0x7feffcf90000 tp=0x7e002dac1000
+[    0.317303] INFO  process: ring3: entered pid=6 tid=9 platform-demo-thread-1 cs=0x23 fsbase=0x7e002daa1000
+[    0.320043] INFO  process: ring3: entered pid=6 tid=10 platform-demo-thread-2 cs=0x23 fsbase=0x7e002dab1000
+[    0.322700] INFO  process: ring3: entered pid=6 tid=11 platform-demo-thread-3 cs=0x23 fsbase=0x7e002dac1000
+[    0.325337] INFO  selftest: kernel threads: ok (spawn, sleep/wake, exit, join and slot reuse on 6 guarded stacks)
+[    0.341125] INFO  process: spawn pid=9 parent=3 fault-null entry=0x400000 cr3=0xa5c000 tp=0x7e00177d0040 traced=false
+[    0.343872] INFO  process: thread pid=6 tid=13 entry=0x400c20 stack=0x7feffcf70000 tp=0x7e002dad1000
+[    0.346692] INFO  process: ring3: entered pid=9 tid=12 fault-null cs=0x23 fsbase=0x7e00177d0040
+[    0.348994] INFO  user: pid=9 tid=12 fault-null: isolation probe started
+[    0.350803] WARN  process: fault contained: pid=9 fault-null vector=14 rip=0x40002c error=0x4 cr2=0x0 rax=0x0 rsp=0x7ffffecfef70 fsbase=0x7e00177d0040
+[    0.353768] INFO  process: exit pid=9 fault-null status=142 preemptions=0 threads=1
+[    0.356532] INFO  process: ring3: entered pid=6 tid=13 platform-demo-thread-4 cs=0x23 fsbase=0x7e002dad1000
+[    0.359191] INFO  pkg: trusted publishers: 2
+[    0.424105] INFO  process: thread exit tid=9 pid=6 platform-demo-thread-1 status=0 live=4
+[    0.434623] INFO  provision: installed stoat-about 1.0.0 signed by StoatOS Desktop Publisher
+[    0.436820] INFO  process: spawn pid=10 parent=3 fault-write entry=0x400000 cr3=0xa94000 tp=0x7e0033a80040 traced=false
+[    0.440413] INFO  process: ring3: entered pid=10 tid=14 fault-write cs=0x23 fsbase=0x7e0033a80040
+[    0.442781] INFO  user: pid=10 tid=14 fault-write: isolation probe started
+[    0.454003] INFO  user: pid=1 tid=1 worker-a: worker FPU isolation PASS x87 XMM15
+[    0.458003] INFO  user: pid=2 tid=2 worker-b: worker FPU isolation PASS x87 XMM15
+[    0.459939] INFO  user: pid=2 tid=2 worker-b: worker-b cpu-bound complete
+[    0.461726] INFO  process: thread exit tid=10 pid=6 platform-demo-thread-2 status=0 live=3
+[    0.466997] INFO  user: pid=1 tid=1 worker-a: worker-a cpu-bound complete
+[    0.469016] WARN  process: fault contained: pid=10 fault-write vector=14 rip=0x40002f error=0x7 cr2=0x400000 rax=0x400000 rsp=0x7ffffe0fef70 fsbase=0x7e0033a80040
+[    0.471996] INFO  process: exit pid=10 fault-write status=142 preemptions=1 threads=1
+[    0.475022] INFO  process: thread exit tid=11 pid=6 platform-demo-thread-3 status=0 live=2
+[    0.480979] INFO  process: thread exit tid=13 pid=6 platform-demo-thread-4 status=0 live=1
+[    0.486108] INFO  user: pid=6 tid=6 platform-demo: platform-demo mutex-wake-chain PASS waiters=4
+[    0.493079] INFO  user: pid=2 tid=2 worker-b: worker-b woke and exiting
+[    0.495168] INFO  process: exit pid=2 worker-b status=0 preemptions=9 threads=1
+[    0.497157] INFO  process: thread pid=6 tid=15 entry=0x401690 stack=0x7feffcfd0000 tp=0x7e002daa1000
+[    0.499605] INFO  process: thread pid=6 tid=16 entry=0x401690 stack=0x7feffcfb0000 tp=0x7e002dab1000
+[    0.502160] INFO  process: ring3: entered pid=6 tid=15 platform-demo-thread-1 cs=0x23 fsbase=0x7e002daa1000
+[    0.505012] INFO  process: ring3: entered pid=6 tid=16 platform-demo-thread-2 cs=0x23 fsbase=0x7e002dab1000
+[    0.509055] INFO  user: pid=1 tid=1 worker-a: worker-a woke and exiting
+[    0.510713] INFO  process: exit pid=1 worker-a status=0 preemptions=16 threads=1
+[    0.512696] INFO  process: thread pid=6 tid=17 entry=0x401690 stack=0x7feffcf90000 tp=0x7e002dac1000
+[    0.515252] INFO  process: thread pid=6 tid=18 entry=0x401690 stack=0x7feffcf70000 tp=0x7e002dad1000
+[    0.517911] INFO  process: thread exit tid=15 pid=6 platform-demo-thread-1 status=0 live=4
+[    0.520234] INFO  process: ring3: entered pid=6 tid=17 platform-demo-thread-3 cs=0x23 fsbase=0x7e002dac1000
+[    0.523077] INFO  process: ring3: entered pid=6 tid=18 platform-demo-thread-4 cs=0x23 fsbase=0x7e002dad1000
+[    0.528062] INFO  process: thread exit tid=16 pid=6 platform-demo-thread-2 status=0 live=3
+[    0.530444] INFO  process: thread exit tid=17 pid=6 platform-demo-thread-3 status=0 live=2
+[    0.535052] INFO  process: thread exit tid=18 pid=6 platform-demo-thread-4 status=0 live=1
+[    0.541042] INFO  process: thread pid=6 tid=19 entry=0x401690 stack=0x7feffcfd0000 tp=0x7e002daa1000
+[    0.543413] INFO  process: thread pid=6 tid=20 entry=0x401690 stack=0x7feffcfb0000 tp=0x7e002dab1000
+[    0.546103] INFO  process: thread pid=6 tid=21 entry=0x401690 stack=0x7feffcf90000 tp=0x7e002dac1000
+[    0.548741] INFO  process: thread pid=6 tid=22 entry=0x401690 stack=0x7feffcf70000 tp=0x7e002dad1000
+[    0.551235] INFO  process: ring3: entered pid=6 tid=19 platform-demo-thread-1 cs=0x23 fsbase=0x7e002daa1000
+[    0.553869] INFO  process: ring3: entered pid=6 tid=20 platform-demo-thread-2 cs=0x23 fsbase=0x7e002dab1000
+[    0.556528] INFO  process: ring3: entered pid=6 tid=21 platform-demo-thread-3 cs=0x23 fsbase=0x7e002dac1000
+[    0.559140] INFO  process: ring3: entered pid=6 tid=22 platform-demo-thread-4 cs=0x23 fsbase=0x7e002dad1000
+[    0.561784] INFO  process: thread exit tid=19 pid=6 platform-demo-thread-1 status=0 live=4
+[    0.564025] INFO  process: thread exit tid=20 pid=6 platform-demo-thread-2 status=0 live=3
+[    0.566236] INFO  process: thread exit tid=21 pid=6 platform-demo-thread-3 status=0 live=2
+[    0.569054] INFO  process: thread exit tid=22 pid=6 platform-demo-thread-4 status=0 live=1
+[    0.719733] INFO  provision: installed stoat-browser 1.0.0 signed by StoatOS Desktop Publisher
+[    0.722274] INFO  process: spawn pid=11 parent=3 fault-nx entry=0x400000 cr3=0xa20000 tp=0x7e0002970040 traced=false
+[    0.725528] INFO  process: ring3: entered pid=11 tid=23 fault-nx cs=0x23 fsbase=0x7e0002970040
+[    0.728196] INFO  user: pid=11 tid=23 fault-nx: isolation probe started
+[    0.733367] WARN  process: fault contained: pid=11 fault-nx vector=14 rip=0x100033800000 error=0x15 cr2=0x100033800000 rax=0x100033800000 rsp=0x7ffffb6fef58 fsbase=0x7e0002970040
+[    0.736395] INFO  process: exit pid=11 fault-nx status=142 preemptions=1 threads=1
+[    0.761577] INFO  provision: installed stoat-calculator 1.0.0 signed by StoatOS Desktop Publisher
+[    0.767058] INFO  process: spawn pid=12 parent=3 fault-syscall entry=0x400000 cr3=0xa49000 tp=0x7e00139f0040 traced=false
+[    0.770701] INFO  process: ring3: entered pid=12 tid=24 fault-syscall cs=0x23 fsbase=0x7e00139f0040
+[    0.773086] INFO  user: pid=12 tid=24 fault-syscall: isolation probe started
+[    0.775372] WARN  process: fault contained: pid=12 fault-syscall vector=6 rip=0x40002a error=0x0 cr2=0x100033800000 rax=0x18 rsp=0x7ffffc2fef70 fsbase=0x7e00139f0040
+[    0.779058] INFO  process: exit pid=12 fault-syscall status=134 preemptions=0 threads=1
+[    0.782804] INFO  process: spawn pid=13 parent=3 fault-privileged entry=0x400000 cr3=0xa91000 tp=0x7e0009780040 traced=false
+[    0.786708] INFO  process: ring3: entered pid=13 tid=25 fault-privileged cs=0x23 fsbase=0x7e0009780040
+[    0.790013] INFO  user: pid=13 tid=25 fault-privileged: isolation probe started
+[    0.792402] WARN  process: fault contained: pid=13 fault-privileged vector=13 rip=0x40002a error=0x0 cr2=0x100033800000 rax=0x18 rsp=0x7ffff93fef60 fsbase=0x7e0009780040
+[    0.795999] INFO  process: exit pid=13 fault-privileged status=141 preemptions=0 threads=1
+[    0.799678] INFO  user: pid=3 tid=3 syscall-test: isolation probes PASS null write NX syscall privileged
+[    0.802681] INFO  user: pid=3 tid=3 syscall-test: panic-safety probes PASS mmap mremap mprotect munmap madvise sigaltstack shm socket gui abi
+[    0.806095] INFO  user: pid=3 tid=3 syscall-test: syscall-test PASS pointers filesystem allocation sleep ABI
+[    0.809578] INFO  process: exit pid=3 syscall-test status=0 preemptions=2 threads=1
+[    0.811657] INFO  user: pid=6 tid=6 platform-demo: platform-demo PASS threads=8 tls=8 mutex condvar futex-timeout join-reuse fs
+[    0.817428] INFO  process: exit pid=6 platform-demo status=0 preemptions=7 threads=1
+[    0.844454] INFO  provision: installed stoat-help 1.0.0 signed by StoatOS Desktop Publisher
+[    0.850299] INFO  provision: first-boot marker written to /home/.stoatos/desktop-provisioned
+[    0.852579] INFO  provision: desktop applications provisioning finished: 4 installed, 0 refused
+[    0.857183] INFO  provision: browser package already installed; recorded its provisioning marker
+[    0.859828] INFO  process: spawn pid=14 parent=0 stoat-terminal entry=0x400000 cr3=0xafd000 tp=0x7e0010360040 traced=false
+[    0.862809] INFO  gui: launched stoat-terminal as isolated pid=14 arg=
+[    0.864596] INFO  process: ring3: entered pid=14 tid=26 stoat-terminal cs=0x23 fsbase=0x7e0010360040
+[    0.867039] INFO  user: pid=14 tid=26 stoat-terminal: terminal: metrics: cell=8 line_h=19 padding=12
+[    0.869557] INFO  gui: create pid=14 handle=1 client=760x440 kind=0
+[    0.871388] INFO  gui: shared surface pid=14 handle=1 760x440 run=654 pages
+[    0.873281] INFO  gui: launch Terminal pid=14; waiting for user window
+[    0.875049] INFO  kernel: boot complete
+[    0.876067] INFO  virtio-net: tx slot=0 len=316 head=0
+[    0.877592] INFO  process: reaped pid=1 worker-a freed_frames=36 free_before=17854 free_after=17890
+[    0.880027] INFO  process: reaped pid=2 worker-b freed_frames=36 free_before=17890 free_after=17926
+[    0.882484] INFO  user: pid=14 tid=26 stoat-terminal: app: Terminal running in Ring 3 PID 14 handle 1
+[    0.885013] INFO  wm: title window 1 "Terminal — ~"
+[    0.886556] INFO  process: reaped pid=3 syscall-test freed_frames=42 free_before=17926 free_after=17968
+[    0.889204] INFO  process: reaped pid=4 fault-test freed_frames=36 free_before=17968 free_after=18004
+[    0.891721] INFO  process: reaped pid=6 platform-demo freed_frames=310 free_before=18004 free_after=18314
+[    0.894516] INFO  process: reaped pid=7 fault-test freed_frames=36 free_before=18314 free_after=18350
+[    0.897046] INFO  process: reaped pid=8 fault-test freed_frames=36 free_before=18350 free_after=18386
+[    0.899527] INFO  process: reaped pid=11 fault-nx freed_frames=41 free_before=18386 free_after=18427
+[    0.902001] INFO  process: reaped pid=12 fault-syscall freed_frames=36 free_before=18427 free_after=18463
+[    0.904893] INFO  process: reaped pid=13 fault-privileged freed_frames=36 free_before=18463 free_after=18499
+[    0.907572] INFO  process: reaped pid=9 fault-null freed_frames=36 free_before=18499 free_after=18535
+[    0.910058] INFO  process: reaped pid=10 fault-write freed_frames=36 free_before=18535 free_after=18571
+[    0.912587] INFO  selftest: preemption fairness: worker-a=16 worker-b=9 (both workers were preempted by the timer, fairly)
+[    0.915496] INFO  selftest: userspace: verified (Ring3, syscall validation, timer preemption, fault containment, frame cleanup, graphical IPC, threads/TLS)
+[    0.918515] INFO  wm: open window 1 "Terminal — ~" at (150, 70) 762x477
+[    0.921420] INFO  wm: focus window 1
+[    0.922371] INFO  gui: attached pid=14 handle=1 window=1 kind=0
+[    0.924457] INFO  desktop: task window=1 rect=695,742,48,44
+[    0.929897] INFO  desktop: first frame presented; desktop ready
+[    0.932524] INFO  net: DHCP lease 10.0.2.15/24 gateway 10.0.2.2 dns 10.0.2.3

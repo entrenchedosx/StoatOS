@@ -614,3 +614,62 @@ optional executable, first boot installs Browser (and the three existing
 packages), and Browser opens with no `/bin` copy on boots 1, 2 and 3. Help still
 updates and uninstalls while Browser remains installed. Raw sizes, serials and
 screenshots are in `docs/evidence/phase64-browser-package/`.
+
+## Phase 65: upgrading volumes that predate the Browser package (3 December 2026)
+
+Phase 64 moved Browser out of the initramfs, but only *new* data volumes were
+seeded with `stoat-browser-1.0.0.sapp`. A volume created by the previous
+composition has the desktop provisioning marker and the other three optional
+packages, so the first-boot pass correctly does nothing there; its launcher
+still had a Browser entry with no package to launch. This phase closes that
+upgrade hole without putting Browser back in the initramfs.
+
+The product image now carries the signed Browser package as a **separate,
+compressed Limine module on the EFI system partition**:
+`/boot/stoat-browser.sapp.z` (1,086 KiB compressed from the 2,536 KiB
+`.sapp`). It is not an initramfs member and is not built into the kernel.
+Limine loads it from disk beside `initramfs.tar`; the kernel checks the
+inflate bound, writes the package to
+`/home/.stoatos/packages/stoat-browser-1.0.0.sapp` on persistent `/home`
+before bootloader memory is reclaimed, and drops the decompressed buffer.
+`provision::browser_upgrade` then parses the package, verifies its publisher
+against `/etc/trusted-publishers`, installs it through the ordinary StoatPKG
+path, and records `/home/.stoatos/browser-provisioned` only after success.
+The marker is independent of `desktop-provisioned`; a failed or interrupted
+install leaves it absent and retries next boot, while a successful install or
+an already-installed Browser writes it so replay installs nothing and a user
+removal is not undone.
+
+Measured by the product-image build inside `cargo xtask upgrade-proof` on the same tree:
+
+| | Phase 64 | Phase 65 |
+| --- | ---: | ---: |
+| Product initramfs | 1,478 KiB | **1,478 KiB (unchanged)** |
+| Product initramfs tar bytes | 1,513,984 | **1,513,984 (unchanged)** |
+| Browser in initramfs | absent | **absent** |
+| Browser `.sapp` on disk | 2,536 KiB | **2,536 KiB** |
+| Browser release module on ESP | — | **1,086 KiB compressed** |
+| Kernel boot ELF | 3,199 KiB | 3,207 KiB (upgrade pass and module plumbing) |
+| Product boot payload | 4,677 KiB | **5,771 KiB** (kernel + initramfs + module) |
+| `MODULE_BUDGET_KIB` | 2,856 KiB | **2,856 KiB, unchanged** |
+| Product image | 66 MiB | **66 MiB** |
+
+The boot-limit gate still passes **8/8** at 128 MiB. Its shipped-product boot
+now includes the package module and reaches `desktop ready`; the deliberate
+over-budget image still fails in Limine with `High memory allocator: Out of
+memory`, the 2,856 KiB budget image still boots, and the damaged-member image
+still skips the damaged member and reaches the desktop. The payload remains
+3,445 KiB below the 9,216 KiB limit.
+
+`cargo xtask upgrade-proof` creates a 128 MiB fixture with the older package
+set (Help, Calculator, About; no Browser), Code 1.0.0 already installed, a user
+document and desktop settings, then boots the same product image twice at
+128 MiB. Before this phase the gate (with
+`STOAT_UPGRADE_EXPECT_MISSING=1`) recorded the launcher's
+`Browser isn't installed` fallback and no Browser install (**16 checks, 0
+failed** as a reproduction of the hole). After this phase the ordinary run
+records the staged module, `provision: installed stoat-browser 1.0.0`, a real
+Browser window, the application-centre listing, unchanged document/settings
+and Code, a second boot with no install, and a byte-identical boot image
+(**25 checks, 0 failed**). Raw serials and results are in
+`docs/evidence/phase65-browser-upgrade/`.

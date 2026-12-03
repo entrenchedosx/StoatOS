@@ -1,0 +1,17 @@
+StoatOS pre-upgrade volume gate: 16 checks, 0 failed
+[PASS] the shipped initramfs still has no /bin/stoat-browser.elf 1478 KiB initramfs, Browser package 2597836 bytes
+[PASS] the old volume is not treated as a fresh install 
+[PASS] boot 1: the user document survives 
+[PASS] boot 1: the stored settings file survives 
+[PASS] boot 1: the stored light-mode and reduced-motion settings are in force 
+[PASS] boot 1: the previously installed Code package still launches 
+[PASS] boot 1: the Code window attaches 
+[PASS] the pre-upgrade volume has no installable Browser 
+[PASS] the old volume installs no Browser package 
+[PASS] replay does not install Browser twice 
+[PASS] boot 2: the user document survives 
+[PASS] boot 2: the stored settings file survives 
+[PASS] boot 2: the stored light-mode and reduced-motion settings are in force 
+[PASS] boot 2: the previously installed Code package still launches 
+[PASS] boot 2: the Code window attaches 
+[PASS] the missing Browser survives the power cycle 

@@ -1,0 +1,393 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: loading Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x1,0x0)
+BdsDxe: starting Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x1,0x0)
+[01;01H[01;01H[    0.000000] INFO  kernel: StoatOS 3.1.0 starting (git 3be0bf0295 dirty)
+[    0.000000] INFO  boot: Limine 12.9.6 via UEFI, Limine base revision 6, HHDM 0xffff800000000000
+[    0.000000] INFO  boot: KASLR: kernel base 0xffffffff8c2b2000 physical 0x2a4000 slide 0xc2b2000
+[    0.000000] INFO  cpu: QEMU Virtual CPU version 2.5+ (AuthenticAMD), family 15 model 107 stepping 1
+[    0.000000] DEBUG interrupt: breakpoint at 0xffffffff8c2cc53e
+[    0.000000] INFO  selftest: exceptions: ok (GDT, TSS, IDT loaded; breakpoint handled and resumed)
+[    0.000000] DEBUG memory: map 0x000000000-0x0000a0000      640 KiB usable
+[    0.000000] DEBUG memory: map 0x000100000-0x0002a4000     1680 KiB usable
+[    0.000000] DEBUG memory: map 0x0002a4000-0x000800000     5488 KiB kernel+modules
+[    0.000000] DEBUG memory: map 0x000800000-0x000808000       32 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x000808000-0x00080b000       12 KiB usable
+[    0.000000] DEBUG memory: map 0x00080b000-0x00080c000        4 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x00080c000-0x000811000       20 KiB usable
+[    0.000000] DEBUG memory: map 0x000811000-0x000900000      956 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x000900000-0x001780000    14848 KiB bootloader
+[    0.000000] DEBUG memory: map 0x001780000-0x0018a0000     1152 KiB usable
+[    0.000000] DEBUG memory: map 0x0018a0000-0x0018a2000        8 KiB bootloader
+[    0.000000] DEBUG memory: map 0x0018a2000-0x001a14000     1480 KiB kernel+modules
+[    0.000000] DEBUG memory: map 0x001a14000-0x001d6c000     3424 KiB bootloader
+[    0.000000] DEBUG memory: map 0x001d6c000-0x003b6c000    30720 KiB usable
+[    0.000000] DEBUG memory: map 0x003b6c000-0x003bb6000      296 KiB bootloader
+[    0.000000] DEBUG memory: map 0x003bb6000-0x005c7b000    33556 KiB usable
+[    0.000000] DEBUG memory: map 0x005c7b000-0x006a41000    14104 KiB bootloader
+[    0.000000] DEBUG memory: map 0x006a41000-0x006b02000      772 KiB reserved-mapped
+[    0.000000] DEBUG memory: map 0x006b02000-0x0074ed000    10156 KiB bootloader
+[    0.000000] DEBUG memory: map 0x0074ed000-0x0076ed000     2048 KiB reserved-mapped
+[    0.000000] DEBUG memory: map 0x0076ed000-0x00776d000      512 KiB reserved
+[    0.000000] DEBUG memory: map 0x00776d000-0x00777f000       72 KiB acpi-reclaimable
+[    0.000000] DEBUG memory: map 0x00777f000-0x0077ff000      512 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x0077ff000-0x007e45000     6424 KiB bootloader
+[    0.000000] DEBUG memory: map 0x007e45000-0x007e46000        4 KiB usable
+[    0.000000] DEBUG memory: map 0x007e46000-0x007eb0000      424 KiB bootloader
+[    0.000000] DEBUG memory: map 0x007eb0000-0x007eb4000       16 KiB reserved
+[    0.000000] DEBUG memory: map 0x007eb4000-0x007eb6000        8 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x007eb6000-0x007ef4000      248 KiB bootloader
+[    0.000000] DEBUG memory: map 0x007ef4000-0x007f78000      528 KiB reserved-mapped
+[    0.000000] DEBUG memory: map 0x007f78000-0x008000000      544 KiB acpi-nvs
+[    0.000000] DEBUG memory: map 0x080000000-0x0803e8000     4000 KiB framebuffer
+[    0.000000] DEBUG memory: map 0x0e0000000-0x0f0000000   262144 KiB reserved
+[    0.000000] DEBUG memory: map 0x0ffc00000-0x100000000     4096 KiB reserved
+[    0.000000] DEBUG memory: map 0xfd00000000-0x10000000000 12582912 KiB reserved
+[    0.000000] INFO  frames: 66 MiB usable RAM, 32326 frames tracked, 16785 free (65 MiB); bitmap 4 KiB at 0x100000
+[    0.000000] INFO  paging: kernel page tables active: direct map 127 MiB, image 5300 KiB, framebuffer 4000 KiB (PML4 0x101000)
+[    0.000000] INFO  heap: kernel heap online: 16 MiB at 0xffffa00000000000
+[    0.000000] INFO  acpi: ACPI rev 2 XSDT: 6 table(s), 1 enabled CPU(s), 1 IOAPIC(s), 1 ECAM range(s), HPET true
+[    0.000000] INFO  selftest: acpi ok: RSDP and firmware tables validated
+[    0.000000] INFO  pci: ECAM segment 0 buses 0-255 at 0xe0000000; probing bus 0 and bridge secondary buses
+[    0.000000] INFO  pci: 0000:00:00.0 vendor=8086 device=29c0 class=0600 name=host-bridge irq=255/0 bars=-,-,-,-,-,-
+[    0.000000] INFO  pci: 0000:00:01.0 vendor=1af4 device=1001 class=0100 name=storage irq=10/1 bars=io:0x6080,mem:0x81044000,-,-,mem:0xc000000000:pref:64,-
+[    0.000000] INFO  pci: 0000:00:02.0 vendor=1af4 device=1001 class=0100 name=storage irq=11/1 bars=io:0x6000,mem:0x81043000,-,-,-,-
+[    0.000000] INFO  pci: 0000:00:03.0 vendor=1af4 device=1000 class=0200 name=network irq=11/1 bars=io:0x6160,mem:0x81042000,-,-,-,-
+[    0.000000] INFO  pci: 0000:00:04.0 vendor=1234 device=1111 class=0300 name=display irq=255/0 bars=mem:0x80000000:pref,-,mem:0x81041000,-,-,-
+[    0.000000] INFO  pci: 0000:00:1f.0 vendor=8086 device=2918 class=0601 name=isa-bridge irq=255/0 bars=-,-,-,-,-,-
+[    0.000000] INFO  pci: 0000:00:1f.2 vendor=8086 device=2922 class=0106 name=sata irq=10/1 bars=-,-,-,-,io:0x6140,mem:0x81040000
+[    0.000000] INFO  pci: 0000:00:1f.3 vendor=8086 device=2930 class=0c05 name=other irq=10/1 bars=-,-,-,-,io:0x6100,-
+[    0.000000] INFO  pci: discovered 8 device(s) on 1 bus(es); ECAM segment 0 0-255 at 0xe0000000
+[    0.000000] INFO  storage: ahci controller 0000:00:1f.2: cap=0xc0141f05 version=0x80000000 ports=0x3f; capability probe only
+[    0.000000] INFO  selftest: pci ok: 8 device(s) enumerated
+[    0.000000] INFO  ioapic: 1 IOAPIC(s) identified; routing available, no GSI programmed yet
+[    0.000000] INFO  selftest: frames: ok (2048 allocations, contiguous 2 MiB, zeroing)
+[    0.000000] INFO  selftest: paging: ok (map, translate, unmap, double-map rejected)
+[    0.000000] INFO  selftest: cow: ok (last fork reference returns its frames)
+[    0.000000] INFO  selftest: cow: ok (file mapping quota and rollback)
+[    0.000000] INFO  selftest: user layout: ok (stack/mmap/TLS/thread slides randomized, 94 distinct stacks)
+[    0.000000] INFO  selftest: user layout: 94 distinct stack layouts in 128 draws
+[    0.000000] INFO  selftest: protections: ok (W^X sections, NX, stack guards, SMEP=unsupported SMAP=unsupported CR4=0x20)
+[    0.000000] INFO  selftest: heap: ok (peak 20482 KiB, grew 16384 -> 36868 KiB, no leaks)
+[    0.000000] INFO  selftest: memory: all self-tests passed
+[    0.000000] INFO  selftest: driver MMIO bounds: PASS (hostile NVMe stride and xHCI capability windows rejected)
+[    0.000000] INFO  selftest: unix sockets: ok (slot reuse, stale ids, EOF, poll, listener teardown)
+[    0.000000] INFO  time: TSC calibrated against PIT channel 2: 3712 MHz
+[    0.000000] INFO  ahci: controller 0000:00:1f.2 BAR5=0x81040000 version=0x10000 cap=0xc0141f05 ports=0x3f; initialized (polling)
+[    0.000000] INFO  ahci: port 0: SSTS=0x0 SIG=0xffffffff CMD=0x6 TFD=0x7f
+[    0.000000] INFO  ahci: port 1: SSTS=0x0 SIG=0xffffffff CMD=0x6 TFD=0x7f
+[    0.000000] INFO  ahci: port 2: SSTS=0x113 SIG=0xffffffff CMD=0x6 TFD=0x7f
+[    0.000000] INFO  ahci: port 3: SSTS=0x0 SIG=0xffffffff CMD=0x6 TFD=0x7f
+[    0.000000] INFO  ahci: port 4: SSTS=0x0 SIG=0xffffffff CMD=0x6 TFD=0x7f
+[    0.000000] INFO  ahci: port 5: SSTS=0x0 SIG=0xffffffff CMD=0x6 TFD=0x7f
+[    0.000000] WARN  ahci: port 2: unsupported device signature 0xeb140101 (before start 0xffffffff); only SATA disks are accepted
+[    0.000000] DEBUG pci: released 0000:00:1f.2
+[    0.000000] DEBUG pci: released 0000:00:1f.2 BAR 5
+[    0.000000] INFO  ac97: no AC'97 audio function on bus 0
+[    0.000000] INFO  vfs: initramfs unpacked: 43 files, 0 directories, 3474035 bytes
+[    0.000000] INFO  virtio-blk: PCI command 0x0007, interrupt line 10 pin 1
+[    0.000000] INFO  virtio-blk: claimed PCI 0000:00:01.0 and BAR 0 (Some(Io { base: 24704 })) exclusively
+[    0.000000] DEBUG pci: released 0000:00:01.0
+[    0.000000] DEBUG pci: released 0000:00:01.0 BAR 0
+[    0.000000] INFO  virtio-blk: PCI command 0x0007, interrupt line 11 pin 1
+[    0.000000] INFO  virtio-blk: claimed PCI 0000:00:02.0 and BAR 0 (Some(Io { base: 24576 })) exclusively
+[    0.000000] INFO  virtio-blk: STOATDATA at 00:02.0, 262144 sectors; flush negotiated, 8 requests in flight
+[    0.000000] INFO  block: STOATDATA sector 0 read through common interface: head=[53, 54, 4f, 41, 43, 4f, 57, 32]
+[    0.000000] INFO  installer: partition_table=none destructive=disabled read_only=true
+[    0.000000] INFO  storage: persistent /home mounted (stoat-cow-v2, 134217728 bytes); synchronous flush on mutation
+[    0.000000] INFO  vfs: mounted ramfs at /
+[    0.000000] INFO  vfs: mounted stoat-cow-v2 at /home
+[    0.000000] INFO  vfs: mounted sysfs at /sys
+[    0.000000] INFO  sysfs: /sys/acpi: 851 bytes readable
+[    0.000000] INFO  sysfs: /sys/pci: 1548 bytes readable
+[    0.000000] INFO  sysfs: /sys/net: 19 bytes readable
+[    0.000000] INFO  sysfs: /sys/install: 381 bytes readable
+[    0.000000] INFO  sysfs: /sys/block: 198 bytes readable
+[    0.000000] INFO  sysfs: /sys/usb: 57 bytes readable
+[    0.000000] INFO  sysfs: /sys/audio: 136 bytes readable
+[    0.000000] INFO  sysfs: /sys/interrupts: 338 bytes readable
+[    0.000000] INFO  sysfs: /sys/cpu: 141 bytes readable
+[    0.000000] INFO  block: block-devices:
+[    0.000000] INFO  block: name=STOATDATA controller=virtio-blk driver=stoat-virtio-blk address=0000:00:02.0 sectors=262144 logical_sector=512 physical_sector=512 read_only=false flush=true state=mounted-cowfs
+[    0.000000] INFO  vfs: root filesystem ready (43 files from the initramfs)
+[    0.000000] INFO  interrupt: legacy IRQ 0 claimed by legacy
+[    0.000000] INFO  time: system tick at 1000 Hz; RTC reads 2026-12-03 02:09:56 UTC
+[    0.000000] INFO  random: seeded: 0 RDRAND words, 4096/4096 useful jitter samples (256 bits, timing jitter only - not strong)
+[    0.000000] INFO  apic: local APIC XApic, id 0, version 0x50014
+[    0.000000] INFO  smp: BSP apic_id=0; 1 processor(s) detected, 1 online
+[    0.000000] INFO  smp: 0 secondary processor(s) online
+[    0.000000] INFO  virtio-blk: completion interrupt: MSI-X vector 0x50 to local APIC 0
+[    0.000000] INFO  display: 1280x800 32 bpp framebuffer, write-combined
+[    0.000000] INFO  interrupt: legacy IRQ 1 claimed by legacy
+[    0.000000] INFO  interrupt: legacy IRQ 12 claimed by legacy
+[    0.000000] INFO  ps2: keyboard: true, mouse: true (wheel: true), scancode set 1 via controller translation
+[    0.000000] INFO  ps2: pointer: relative PS/2; the emulator must grab the host mouse
+[    0.050992] INFO  selftest: timer: ok (50 ticks in ~76 ms)
+[    0.051992] INFO  virtio-blk: completion interrupt verified (1 so far, polled_during_verify=0)
+[    0.052991] INFO  memory: reclaimed 49260 KiB of bootloader memory
+[    0.054991] INFO  desktop: glass quality Auto -> Balanced Glass
+[    0.088986] INFO  desktop: wallpaper "Forest" rendered in 33 ms
+[    0.089986] INFO  desktop: settings in force: accent Tide, wallpaper Forest, pointer speed 16/16, clock 24-hour, mode light
+[    0.093985] INFO  desktop: desktop folder has 0 item(s): ; restored 0 icon position(s)
+[    0.094985] INFO  desktop: dock pins: Files, Terminal
+[    0.095985] INFO  desktop: layout: screen=1280x800 panel_h=30 taskbar_y=734 launcher_button=60,15 launcher_panel=8,34,352,690 launcher_row0=184,127 launcher_row_pitch=46 launcher_restart=99,691 launcher_shutdown=269,691 shortcut0=66,88 shortcut_pitch=94 title_h=36 button_w=30 button_h=24 button_margin=8 button_gap=4
+[    0.097985] INFO  virtio-net: legacy device at 00:03.0, MAC 52:54:00:12:34:56, queue size 256, link up
+[    0.098984] INFO  net: DHCP started on 52:54:00:12:34:56
+[    0.099984] INFO  virtio-net: tx slot=0 len=304 head=0
+[    0.100984] WARN  net: DHCP lease lost
+[    0.101984] INFO  virtio-net: receive interrupt: MSI-X vector 0x51 to local APIC 0
+[    0.102984] INFO  net: interface ready (state configuring)
+[    0.103984] INFO  process: spawn pid=1 parent=0 worker-a entry=0x400000 cr3=0x932000 tp=0x7e0014400040 traced=false
+[    0.104983] INFO  process: spawn pid=2 parent=0 worker-b entry=0x400000 cr3=0x956000 tp=0x7e0030f00040 traced=false
+[    0.105983] INFO  process: spawn pid=3 parent=0 syscall-test entry=0x400000 cr3=0x97a000 tp=0x7e003f070040 traced=false
+[    0.106983] INFO  process: spawn pid=4 parent=0 fault-test entry=0x400000 cr3=0x9a1000 tp=0x7e0013150040 traced=false
+[    0.107983] INFO  process: spawn pid=5 parent=0 stoat-status entry=0x400000 cr3=0x9c5000 tp=0x7e0034af0040 traced=false
+[    0.108983] INFO  process: spawn pid=6 parent=0 platform-demo entry=0x400000 cr3=0x9ea000 tp=0x7e0017f51000 traced=false
+[    0.109983] INFO  process: scheduler active: 4-tick quantum, 128 process slots, 64 threads per process, 1 CPU(s) online
+[    0.110983] INFO  process: ring3: entered pid=1 tid=1 worker-a cs=0x23 fsbase=0x7e0014400040
+[    0.110983] INFO  user: pid=1 tid=1 worker-a: worker-a started cpu-bound
+[    0.111982] INFO  process: ring3: entered pid=2 tid=2 worker-b cs=0x23 fsbase=0x7e0030f00040
+[    0.111982] INFO  user: pid=2 tid=2 worker-b: worker-b started cpu-bound
+[    0.303291] INFO  process: ring3: entered pid=3 tid=3 syscall-test cs=0x23 fsbase=0x7e003f070040
+[    0.319265] INFO  process: ring3: entered pid=4 tid=4 fault-test cs=0x23 fsbase=0x7e0013150040
+[    0.321795] INFO  user: pid=4 tid=4 fault-test: fault-test provoking supervisor page fault
+[    0.324051] WARN  process: fault contained: pid=4 fault-test vector=14 rip=0x400031 error=0x4 cr2=0xffffffff80000000 rax=0xffffffff80000000 rsp=0x7ffffd6fef60 fsbase=0x7e0013150040
+[    0.327070] INFO  process: exit pid=4 fault-test status=142 preemptions=0 threads=1
+[    0.330385] INFO  process: ring3: entered pid=5 tid=5 stoat-status cs=0x23 fsbase=0x7e0034af0040
+[    0.333279] INFO  process: ring3: entered pid=6 tid=6 platform-demo cs=0x23 fsbase=0x7e0017f51000
+[    0.369489] INFO  process: spawn pid=7 parent=3 fault-test entry=0x400000 cr3=0xa1b000 tp=0x7e00030a0040 traced=false
+[    0.372726] INFO  user: pid=6 tid=6 platform-demo: platform-demo clock PASS samples=1024 elapsed_us=36067 minimum_delta_us=1
+[    0.377477] INFO  process: ring3: entered pid=7 tid=7 fault-test cs=0x23 fsbase=0x7e00030a0040
+[    0.379783] INFO  user: pid=7 tid=7 fault-test: fault-test provoking supervisor page fault
+[    0.381997] WARN  process: fault contained: pid=7 fault-test vector=14 rip=0x400031 error=0x4 cr2=0xffffffff80000000 rax=0xffffffff80000000 rsp=0x7ffffe5fef70 fsbase=0x7e00030a0040
+[    0.384971] INFO  process: exit pid=7 fault-test status=142 preemptions=0 threads=1
+[    0.387984] INFO  process: spawn pid=8 parent=3 fault-test entry=0x400000 cr3=0xe46000 tp=0x7e000a270040 traced=false
+[    0.391942] INFO  process: ring3: entered pid=8 tid=8 fault-test cs=0x23 fsbase=0x7e000a270040
+[    0.394395] INFO  user: pid=8 tid=8 fault-test: fault-test provoking supervisor page fault
+[    0.396702] WARN  process: fault contained: pid=8 fault-test vector=14 rip=0x400031 error=0x4 cr2=0xffffffff80000000 rax=0xffffffff80000000 rsp=0x7ffffe6fef70 fsbase=0x7e000a270040
+[    0.399670] INFO  process: exit pid=8 fault-test status=142 preemptions=0 threads=1
+[    0.418841] INFO  user: pid=6 tid=6 platform-demo: platform-demo memory PASS arenas before=1183744 peak=5378048 after=2232320 large=4194304 reclaimed
+[    0.421733] INFO  process: thread pid=6 tid=9 entry=0x400c20 stack=0x7feffc1d0000 tp=0x7e0017f61000
+[    0.424856] INFO  process: thread pid=6 tid=10 entry=0x400c20 stack=0x7feffc1b0000 tp=0x7e0017f71000
+[    0.427842] INFO  process: ring3: entered pid=6 tid=9 platform-demo-thread-1 cs=0x23 fsbase=0x7e0017f61000
+[    0.430481] INFO  process: ring3: entered pid=6 tid=10 platform-demo-thread-2 cs=0x23 fsbase=0x7e0017f71000
+[    0.433474] INFO  selftest: kernel threads: ok (spawn, sleep/wake, exit, join and slot reuse on 6 guarded stacks)
+[    0.436693] INFO  provision: desktop applications already provisioned; nothing to do
+[    0.448516] INFO  process: spawn pid=9 parent=3 fault-null entry=0x400000 cr3=0xa6c000 tp=0x7e0031cf0040 traced=false
+[    0.451563] INFO  process: thread pid=6 tid=12 entry=0x400c20 stack=0x7feffc190000 tp=0x7e0017f81000
+[    0.454026] INFO  process: thread pid=6 tid=13 entry=0x400c20 stack=0x7feffc170000 tp=0x7e0017f91000
+[    0.456501] INFO  process: ring3: entered pid=9 tid=11 fault-null cs=0x23 fsbase=0x7e0031cf0040
+[    0.458821] INFO  user: pid=9 tid=11 fault-null: isolation probe started
+[    0.460656] INFO  process: ring3: entered pid=6 tid=12 platform-demo-thread-3 cs=0x23 fsbase=0x7e0017f81000
+[    0.463445] INFO  process: ring3: entered pid=6 tid=13 platform-demo-thread-4 cs=0x23 fsbase=0x7e0017f91000
+[    0.466200] INFO  process: spawn pid=10 parent=0 stoat-terminal entry=0x400000 cr3=0xab8000 tp=0x7e003c780040 traced=false
+[    0.469204] INFO  gui: launched stoat-terminal as isolated pid=10 arg=
+[    0.470969] INFO  gui: launch Terminal pid=10; waiting for user window
+[    0.472750] INFO  user: pid=1 tid=1 worker-a: worker FPU isolation PASS x87 XMM15
+[    0.474769] INFO  user: pid=1 tid=1 worker-a: worker-a cpu-bound complete
+[    0.476595] INFO  user: pid=2 tid=2 worker-b: worker FPU isolation PASS x87 XMM15
+[    0.478661] INFO  user: pid=2 tid=2 worker-b: worker-b cpu-bound complete
+[    0.480544] WARN  process: fault contained: pid=9 fault-null vector=14 rip=0x40002c error=0x4 cr2=0x0 rax=0x0 rsp=0x7fffff9fef70 fsbase=0x7e0031cf0040
+[    0.483537] INFO  process: exit pid=9 fault-null status=142 preemptions=1 threads=1
+[    0.486428] INFO  process: spawn pid=11 parent=3 fault-write entry=0x400000 cr3=0xc6d000 tp=0x7e001ad80040 traced=false
+[    0.489655] INFO  process: ring3: entered pid=10 tid=14 stoat-terminal cs=0x23 fsbase=0x7e003c780040
+[    0.492165] INFO  user: pid=10 tid=14 stoat-terminal: terminal: metrics: cell=8 line_h=19 padding=12
+[    0.494608] INFO  process: ring3: entered pid=11 tid=15 fault-write cs=0x23 fsbase=0x7e001ad80040
+[    0.497323] INFO  user: pid=11 tid=15 fault-write: isolation probe started
+[    0.499207] WARN  process: fault contained: pid=11 fault-write vector=14 rip=0x40002f error=0x7 cr2=0x400000 rax=0x400000 rsp=0x7ffffc3fef70 fsbase=0x7e001ad80040
+[    0.502182] INFO  process: exit pid=11 fault-write status=142 preemptions=0 threads=1
+[    0.505227] INFO  process: spawn pid=12 parent=3 fault-nx entry=0x400000 cr3=0xc95000 tp=0x7e003b9a0040 traced=false
+[    0.508166] INFO  gui: create pid=10 handle=1 client=760x440 kind=0
+[    0.509873] INFO  kernel: boot complete
+[    0.510979] INFO  virtio-net: tx slot=0 len=316 head=0
+[    0.512471] INFO  process: reaped pid=4 fault-test freed_frames=36 free_before=18781 free_after=18817
+[    0.515129] INFO  process: reaped pid=7 fault-test freed_frames=36 free_before=18817 free_after=18853
+[    0.517766] INFO  user: pid=1 tid=1 worker-a: worker-a woke and exiting
+[    0.519707] INFO  process: exit pid=1 worker-a status=0 preemptions=27 threads=1
+[    0.521782] INFO  process: thread exit tid=9 pid=6 platform-demo-thread-1 status=0 live=4
+[    0.524170] INFO  gui: shared surface pid=10 handle=1 760x440 run=654 pages
+[    0.526080] INFO  process: ring3: entered pid=12 tid=16 fault-nx cs=0x23 fsbase=0x7e003b9a0040
+[    0.528402] INFO  user: pid=12 tid=16 fault-nx: isolation probe started
+[    0.530211] WARN  process: fault contained: pid=12 fault-nx vector=14 rip=0x100020c00000 error=0x15 cr2=0x100020c00000 rax=0x100020c00000 rsp=0x7ffffeefef58 fsbase=0x7e003b9a0040
+[    0.533397] INFO  process: exit pid=12 fault-nx status=142 preemptions=0 threads=1
+[    0.536954] INFO  process: spawn pid=13 parent=3 fault-syscall entry=0x400000 cr3=0x9a8000 tp=0x7e0013730040 traced=false
+[    0.540213] INFO  process: ring3: entered pid=13 tid=17 fault-syscall cs=0x23 fsbase=0x7e0013730040
+[    0.543327] INFO  user: pid=13 tid=17 fault-syscall: isolation probe started
+[    0.545693] INFO  user: pid=10 tid=14 stoat-terminal: app: Terminal running in Ring 3 PID 10 handle 1
+[    0.548572] INFO  wm: title window 1 "Terminal — ~"
+[    0.550370] INFO  process: reaped pid=1 worker-a freed_frames=36 free_before=18156 free_after=18192
+[    0.553336] INFO  process: reaped pid=8 fault-test freed_frames=36 free_before=18192 free_after=18228
+[    0.555915] INFO  user: pid=2 tid=2 worker-b: worker-b woke and exiting
+[    0.557639] INFO  process: exit pid=2 worker-b status=0 preemptions=6 threads=1
+[    0.559536] WARN  process: fault contained: pid=13 fault-syscall vector=6 rip=0x40002a error=0x0 cr2=0x100020c00000 rax=0x18 rsp=0x7fffff7fef70 fsbase=0x7e0013730040
+[    0.562391] INFO  process: exit pid=13 fault-syscall status=134 preemptions=1 threads=1
+[    0.565291] INFO  process: spawn pid=14 parent=3 fault-privileged entry=0x400000 cr3=0x932000 tp=0x7e0013b10040 traced=false
+[    0.568182] INFO  process: ring3: entered pid=14 tid=18 fault-privileged cs=0x23 fsbase=0x7e0013b10040
+[    0.570726] INFO  user: pid=14 tid=18 fault-privileged: isolation probe started
+[    0.572623] WARN  process: fault contained: pid=14 fault-privileged vector=13 rip=0x40002a error=0x0 cr2=0x100020c00000 rax=0x18 rsp=0x7ffff9ffef60 fsbase=0x7e0013b10040
+[    0.576160] INFO  process: exit pid=14 fault-privileged status=141 preemptions=0 threads=1
+[    0.579784] INFO  process: thread exit tid=10 pid=6 platform-demo-thread-2 status=0 live=3
+[    0.582888] INFO  process: reaped pid=2 worker-b freed_frames=36 free_before=18192 free_after=18228
+[    0.585804] INFO  user: pid=3 tid=3 syscall-test: isolation probes PASS null write NX syscall privileged
+[    0.588738] INFO  user: pid=3 tid=3 syscall-test: panic-safety probes PASS mmap mremap mprotect munmap madvise sigaltstack shm socket gui abi
+[    0.591624] INFO  user: pid=3 tid=3 syscall-test: syscall-test PASS pointers filesystem allocation sleep ABI
+[    0.594504] INFO  process: exit pid=3 syscall-test status=0 preemptions=0 threads=1
+[    0.596564] INFO  process: reaped pid=3 syscall-test freed_frames=42 free_before=18228 free_after=18270
+[    0.599020] INFO  process: reaped pid=13 fault-syscall freed_frames=36 free_before=18270 free_after=18306
+[    0.601497] INFO  process: reaped pid=14 fault-privileged freed_frames=36 free_before=18306 free_after=18342
+[    0.604145] INFO  process: reaped pid=9 fault-null freed_frames=36 free_before=18342 free_after=18378
+[    0.606807] INFO  process: thread exit tid=12 pid=6 platform-demo-thread-3 status=0 live=2
+[    0.609035] INFO  process: reaped pid=11 fault-write freed_frames=36 free_before=18378 free_after=18414
+[    0.611551] INFO  process: reaped pid=12 fault-nx freed_frames=41 free_before=18414 free_after=18455
+[    0.614103] INFO  wm: open window 1 "Terminal — ~" at (150, 70) 762x477
+[    0.615949] INFO  wm: focus window 1
+[    0.616926] INFO  gui: attached pid=10 handle=1 window=1 kind=0
+[    0.619083] INFO  desktop: task window=1 rect=695,742,48,44
+[    0.620831] INFO  process: thread exit tid=13 pid=6 platform-demo-thread-4 status=0 live=1
+[    0.625878] INFO  user: pid=6 tid=6 platform-demo: platform-demo mutex-wake-chain PASS waiters=4
+[    0.629896] INFO  glass-body: built frame=150,70,762,477 backdrop=116,36,830,545 read=0,0,830,545 clip=0,0,1280,800
+[    0.632598] INFO  process: thread pid=6 tid=19 entry=0x401690 stack=0x7feffc1d0000 tp=0x7e0017f61000
+[    0.634984] INFO  process: thread pid=6 tid=20 entry=0x401690 stack=0x7feffc1b0000 tp=0x7e0017f71000
+[    0.637748] INFO  process: thread pid=6 tid=21 entry=0x401690 stack=0x7feffc190000 tp=0x7e0017f81000
+[    0.640257] INFO  process: thread pid=6 tid=22 entry=0x401690 stack=0x7feffc170000 tp=0x7e0017f91000
+[    0.642750] INFO  process: ring3: entered pid=6 tid=19 platform-demo-thread-1 cs=0x23 fsbase=0x7e0017f61000
+[    0.645930] INFO  process: ring3: entered pid=6 tid=20 platform-demo-thread-2 cs=0x23 fsbase=0x7e0017f71000
+[    0.648601] INFO  process: ring3: entered pid=6 tid=21 platform-demo-thread-3 cs=0x23 fsbase=0x7e0017f81000
+[    0.651212] INFO  process: ring3: entered pid=6 tid=22 platform-demo-thread-4 cs=0x23 fsbase=0x7e0017f91000
+[    0.653879] INFO  process: thread exit tid=19 pid=6 platform-demo-thread-1 status=0 live=4
+[    0.656438] INFO  process: thread exit tid=20 pid=6 platform-demo-thread-2 status=0 live=3
+[    0.658982] INFO  process: thread exit tid=21 pid=6 platform-demo-thread-3 status=0 live=2
+[    0.661689] INFO  process: thread exit tid=22 pid=6 platform-demo-thread-4 status=0 live=1
+[    0.664357] INFO  process: thread pid=6 tid=23 entry=0x401690 stack=0x7feffc1d0000 tp=0x7e0017f61000
+[    0.666981] INFO  process: thread pid=6 tid=24 entry=0x401690 stack=0x7feffc1b0000 tp=0x7e0017f71000
+[    0.669456] INFO  process: thread pid=6 tid=25 entry=0x401690 stack=0x7feffc190000 tp=0x7e0017f81000
+[    0.671959] INFO  process: thread pid=6 tid=26 entry=0x401690 stack=0x7feffc170000 tp=0x7e0017f91000
+[    0.674428] INFO  process: ring3: entered pid=6 tid=23 platform-demo-thread-1 cs=0x23 fsbase=0x7e0017f61000
+[    0.677055] INFO  process: ring3: entered pid=6 tid=24 platform-demo-thread-2 cs=0x23 fsbase=0x7e0017f71000
+[    0.679691] INFO  process: ring3: entered pid=6 tid=25 platform-demo-thread-3 cs=0x23 fsbase=0x7e0017f81000
+[    0.682307] INFO  process: ring3: entered pid=6 tid=26 platform-demo-thread-4 cs=0x23 fsbase=0x7e0017f91000
+[    0.684972] INFO  process: thread exit tid=23 pid=6 platform-demo-thread-1 status=0 live=4
+[    0.687271] INFO  process: thread exit tid=24 pid=6 platform-demo-thread-2 status=0 live=3
+[    0.689503] INFO  process: thread exit tid=25 pid=6 platform-demo-thread-3 status=0 live=2
+[    0.695368] INFO  desktop: first frame presented; desktop ready
+[    0.697871] INFO  process: thread exit tid=26 pid=6 platform-demo-thread-4 status=0 live=1
+[    0.700397] INFO  net: DHCP lease 10.0.2.15/24 gateway 10.0.2.2 dns 10.0.2.3
+[    0.709354] INFO  user: pid=6 tid=6 platform-demo: platform-demo PASS threads=8 tls=8 mutex condvar futex-timeout join-reuse fs
+[    0.712349] INFO  process: exit pid=6 platform-demo status=0 preemptions=8 threads=1
+[    0.714563] INFO  process: reaped pid=6 platform-demo freed_frames=310 free_before=18535 free_after=18845
+[    0.717158] INFO  selftest: preemption fairness: worker-a=27 worker-b=6 (both workers were preempted by the timer; too few samples to judge fairness)
+[    0.720125] INFO  selftest: userspace: verified (Ring3, syscall validation, timer preemption, fault containment, frame cleanup, graphical IPC, threads/TLS)
+[    1.569619] INFO  user: pid=10 tid=14 stoat-terminal: app: Terminal paint budget frames=16 allocations=599
+[    1.593305] INFO  desktop: compose: 16 frame(s), mean 5655 us, max 74816 us, paint max 74601 us, present max 214 us, 336139 px/frame, glass grid 222 KiB, Balanced Glass
+[    1.596291] INFO  desktop: glass cache: 16 piece(s) reused, 4729152 px since boot, 1 rebuilt
+[    1.599237] INFO  desktop: liquid: 3 surface(s), per surface grid 147 us, lens 1486 us, write 360 us, all 1994 us
+[    1.602848] INFO  desktop: paint: backdrop 218 us, windows 5226 us (shadow 66, glass 99, content 768, light 109, occlusion 0, extra 0, scan 0, setup 4182), chrome 135 us per frame, paths animated 0 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 336139 px in 336139 px
+[    1.610931] INFO  desktop: chrome: panel 66 us, dock 25+25+6+6 us (shadow/glass/items/light), overlays 0 us, drag 0 us, cursor 1 us per frame
+[    1.614182] INFO  desktop: log: 18 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 61826 us max
+[    1.908684] INFO  desktop: paint warm-up regions=24 allocations=0
+[    2.645038] INFO  desktop: compose: 29 frame(s), mean 1225 us, max 2916 us, paint max 2830 us, present max 97 us, 334635 px/frame, glass grid 222 KiB, Balanced Glass
+[    2.647999] INFO  desktop: glass cache: 46 piece(s) reused, 14445040 px since boot, 1 rebuilt
+[    2.650962] INFO  desktop: liquid: 1 surface(s), per surface grid 0 us, lens 0 us, write 0 us, all 0 us
+[    2.653746] INFO  desktop: paint: backdrop 3 us, windows 1076 us (shadow 4, glass 108, content 845, light 117, occlusion 0, extra 0, scan 0, setup 0), chrome 3 us per frame, paths animated 0 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 334635 px in 344125 px
+[    2.661842] INFO  desktop: chrome: panel 0 us, dock 0+0+0+0 us (shadow/glass/items/light), overlays 0 us, drag 0 us, cursor 1 us per frame
+[    2.664984] INFO  desktop: log: 15 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 61826 us max
+[    3.633900] INFO  user: pid=10 tid=14 stoat-terminal: app: Terminal paint budget frames=64 allocations=2900
+[    3.682155] INFO  desktop: compose: 20 frame(s), mean 1164 us, max 1852 us, paint max 1751 us, present max 101 us, 334742 px/frame, glass grid 222 KiB, Balanced Glass
+[    3.685424] INFO  desktop: glass cache: 67 piece(s) reused, 21151328 px since boot, 1 rebuilt
+[    3.688409] INFO  desktop: liquid: 1 surface(s), per surface grid 0 us, lens 0 us, write 0 us, all 0 us
+[    3.691200] INFO  desktop: paint: backdrop 5 us, windows 1074 us (shadow 5, glass 88, content 846, light 133, occlusion 0, extra 0, scan 0, setup 0), chrome 3 us per frame, paths animated 0 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 334742 px in 348501 px
+[    3.699360] INFO  desktop: chrome: panel 1 us, dock 0+0+0+0 us (shadow/glass/items/light), overlays 0 us, drag 0 us, cursor 1 us per frame
+[    3.702302] INFO  desktop: log: 15 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 61826 us max
+[    3.868844] INFO  user: pid=10 tid=14 stoat-terminal: terminal: exec: c-cat /home/stoat/Documents/legacy-notes.txt
+[    3.932861] INFO  process: spawn pid=15 parent=10 c-cat entry=0x400000 cr3=0x942000 tp=0x7e0036e90040 traced=false
+[    3.935624] INFO  user: pid=10 tid=14 stoat-terminal: terminal: foreground program started: c-cat /home/stoat/Documents/legacy-notes.txt
+[    3.938599] INFO  wm: title window 1 "Terminal — c-cat (running)"
+[    3.941027] INFO  desktop: task window=1 rect=695,742,48,44
+[    3.948211] INFO  process: ring3: entered pid=15 tid=27 c-cat cs=0x23 fsbase=0x7e0036e90040
+[    3.980192] INFO  process: exit pid=15 c-cat status=0 preemptions=0 threads=1
+[    3.982131] INFO  user: pid=10 tid=14 stoat-terminal: terminal: perf: first output 47 ms after the program started
+[    3.984868] INFO  user: pid=10 tid=14 stoat-terminal: terminal: output: notes from the previous installation
+[    3.987481] INFO  user: pid=10 tid=14 stoat-terminal: terminal: ran 1 program(s): exit status 0
+[    3.989776] INFO  wm: title window 1 "Terminal — ~"
+[    3.991337] INFO  process: reaped pid=15 c-cat freed_frames=48 free_before=18781 free_after=18829
+[    3.993957] INFO  desktop: task window=1 rect=695,742,48,44
+[    4.718729] INFO  desktop: compose: 27 frame(s), mean 1456 us, max 3948 us, paint max 3815 us, present max 174 us, 339126 px/frame, glass grid 222 KiB, Balanced Glass
+[    4.721887] INFO  desktop: glass cache: 94 piece(s) reused, 29922164 px since boot, 1 rebuilt
+[    4.724866] INFO  desktop: liquid: 2 surface(s), per surface grid 21 us, lens 321 us, write 21 us, all 364 us
+[    4.728866] INFO  desktop: paint: backdrop 68 us, windows 1214 us (shadow 50, glass 132, content 894, light 135, occlusion 0, extra 0, scan 0, setup 0), chrome 79 us per frame, paths animated 0 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 339126 px in 373349 px
+[    4.736674] INFO  desktop: chrome: panel 2 us, dock 28+26+9+8 us (shadow/glass/items/light), overlays 0 us, drag 0 us, cursor 1 us per frame
+[    4.739968] INFO  desktop: log: 17 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 61826 us max
+[    5.743340] INFO  desktop: compose: 33 frame(s), mean 1185 us, max 1726 us, paint max 1642 us, present max 115 us, 334607 px/frame, glass grid 222 KiB, Balanced Glass
+[    5.746839] INFO  desktop: glass cache: 128 piece(s) reused, 40975652 px since boot, 1 rebuilt
+[    5.749812] INFO  desktop: liquid: 1 surface(s), per surface grid 0 us, lens 0 us, write 0 us, all 0 us
+[    5.752625] INFO  desktop: paint: backdrop 2 us, windows 1095 us (shadow 3, glass 105, content 868, light 116, occlusion 0, extra 0, scan 0, setup 0), chrome 3 us per frame, paths animated 0 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 334607 px in 342946 px
+[    5.760526] INFO  desktop: chrome: panel 0 us, dock 0+0+0+0 us (shadow/glass/items/light), overlays 0 us, drag 0 us, cursor 1 us per frame
+[    5.763455] INFO  desktop: log: 15 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 61826 us max
+[    6.276708] INFO  user: pid=10 tid=14 stoat-terminal: terminal: exec: c-cat /home/stoat/stoat-desktop.conf
+[    6.324441] INFO  process: spawn pid=16 parent=10 c-cat entry=0x400000 cr3=0x943000 tp=0x7e0003e60040 traced=false
+[    6.327295] INFO  user: pid=10 tid=14 stoat-terminal: terminal: foreground program started: c-cat /home/stoat/stoat-desktop.conf
+[    6.330325] INFO  wm: title window 1 "Terminal — c-cat (running)"
+[    6.332574] INFO  desktop: task window=1 rect=695,742,48,44
+[    6.339392] INFO  process: ring3: entered pid=16 tid=28 c-cat cs=0x23 fsbase=0x7e0003e60040
+[    6.371008] INFO  process: exit pid=16 c-cat status=0 preemptions=0 threads=1
+[    6.372942] INFO  user: pid=10 tid=14 stoat-terminal: terminal: perf: first output 45 ms after the program started
+[    6.375694] INFO  user: pid=10 tid=14 stoat-terminal: terminal: output: # StoatOS desktop settings
+[    6.378084] INFO  user: pid=10 tid=14 stoat-terminal: terminal: ran 1 program(s): exit status 0
+[    6.380419] INFO  wm: title window 1 "Terminal — ~"
+[    6.382049] INFO  process: reaped pid=16 c-cat freed_frames=48 free_before=18780 free_after=18828
+[    6.384623] INFO  desktop: task window=1 rect=695,742,48,44
+[    6.780919] INFO  desktop: compose: 24 frame(s), mean 1337 us, max 4178 us, paint max 4047 us, present max 133 us, 339717 px/frame, glass grid 222 KiB, Balanced Glass
+[    6.784375] INFO  desktop: glass cache: 152 piece(s) reused, 48743288 px since boot, 1 rebuilt
+[    6.787491] INFO  desktop: liquid: 2 surface(s), per surface grid 24 us, lens 328 us, write 26 us, all 379 us
+[    6.790463] INFO  desktop: paint: backdrop 86 us, windows 1070 us (shadow 53, glass 91, content 803, light 119, occlusion 0, extra 0, scan 0, setup 0), chrome 96 us per frame, paths animated 0 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 339717 px in 378218 px
+[    6.798657] INFO  desktop: chrome: panel 2 us, dock 36+31+10+10 us (shadow/glass/items/light), overlays 0 us, drag 0 us, cursor 1 us per frame
+[    6.801620] INFO  desktop: log: 19 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 61826 us max
+[    7.175282] INFO  user: pid=10 tid=14 stoat-terminal: terminal: exec: open code
+[    7.208246] INFO  process: spawn pid=17 parent=0 stoatcode entry=0x400000 cr3=0x943000 tp=0x7e0011a30040 traced=false
+[    7.211275] INFO  process: launched installed app stoatcode 1.0.0 pid=17 arg=
+[    7.213204] INFO  gui: launched stoat-code as isolated pid=17 (installed package stoatcode)
+[    7.215606] INFO  gui: launch Code pid=17; waiting for user window
+[    7.237306] INFO  process: ring3: entered pid=17 tid=29 stoatcode cs=0x23 fsbase=0x7e0011a30040
+[    7.287969] INFO  user: pid=17 tid=29 stoatcode: stoatcode: project root=/home/stoat/Projects
+[    7.290371] INFO  gui: create pid=17 handle=2 client=960x620 kind=10
+[    7.292287] INFO  gui: shared surface pid=17 handle=2 960x620 run=1164 pages
+[    7.294355] INFO  user: pid=17 tid=29 stoatcode: app: Code running in Ring 3 PID 17 handle 2
+[    7.296566] INFO  wm: title window 2 "untitled.c — Code"
+[    7.298862] INFO  wm: open window 2 "untitled.c — Code" at (184, 65) 962x657
+[    7.300945] INFO  wm: focus window 2
+[    7.302091] INFO  gui: attached pid=17 handle=2 window=2 kind=10
+[    7.304654] INFO  desktop: task window=1 rect=668,742,48,44
+[    7.306108] INFO  desktop: task window=2 rect=722,742,48,44
+[    7.317250] INFO  glass-body: built frame=184,65,962,657 backdrop=150,31,1030,725 read=0,0,1030,725 clip=0,0,1280,800
+[    7.614400] INFO  desktop: paint budget settled regions=12 allocations=0 backdrop=0 windows=0 chrome=0 taskbar=0 overlays=0
+[    7.627786] INFO  desktop: taskbar hover Some(Launcher)
+[    8.011087] INFO  desktop: compose: 26 frame(s), mean 3325 us, max 17557 us, paint max 17337 us, present max 219 us, 250382 px/frame, glass grid 445 KiB, Balanced Glass
+[    8.014383] INFO  desktop: glass cache: 168 piece(s) reused, 53741000 px since boot, 2 rebuilt
+[    8.017502] INFO  desktop: liquid: 37 surface(s), per surface grid 253 us, lens 552 us, write 249 us, all 1055 us
+[    8.020593] INFO  desktop: paint: backdrop 128 us, windows 2626 us (shadow 193, glass 1110, content 815, light 173, occlusion 0, extra 0, scan 0, setup 330), chrome 400 us per frame, paths animated 0 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 250382 px in 287348 px
+[    8.030376] INFO  desktop: chrome: panel 247 us, dock 51+58+19+16 us (shadow/glass/items/light), overlays 0 us, drag 0 us, cursor 1 us per frame
+[    8.033298] INFO  desktop: input: 7 pointer event(s), 0 grabbed move(s), 0 frame(s) presented carrying one, pointer->geometry p50 0 us pointer->geometry p95 0 us pointer->geometry max 0 us, geometry->present p50 0 us geometry->present p95 0 us geometry->present max 0 us
+[    8.040354] INFO  desktop: log: 0 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 61826 us max
+[    8.209541] INFO  desktop: taskbar hover None
+[    8.244644] INFO  desktop: paint budget settled regions=20 allocations=0 backdrop=0 windows=0 chrome=0 taskbar=0 overlays=0
+[    8.325103] INFO  desktop: taskbar hover Some(Window(1))
+[    8.341306] INFO  desktop: pointer button event ButtonDown(Left) at (692, 764)
+[    8.343499] INFO  wm: focus window 1
+[    8.345121] INFO  desktop: task window=1 rect=668,742,48,44
+[    8.346832] INFO  desktop: task window=2 rect=722,742,48,44
+[    8.359923] INFO  glass-body: built frame=150,70,762,477 backdrop=116,36,830,545 read=0,0,830,545 clip=0,0,1280,800
+[    8.402279] INFO  desktop: pointer button event ButtonUp(Left) at (692, 764)
+[    9.058810] INFO  desktop: compose: 27 frame(s), mean 3089 us, max 18137 us, paint max 17875 us, present max 261 us, 261256 px/frame, glass grid 445 KiB, Balanced Glass
+[    9.062005] INFO  desktop: glass cache: 187 piece(s) reused, 59502426 px since boot, 4 rebuilt
+[    9.065014] INFO  desktop: liquid: 37 surface(s), per surface grid 271 us, lens 439 us, write 217 us, all 929 us
+[    9.067946] INFO  desktop: paint: backdrop 110 us, windows 2369 us (shadow 167, glass 951, content 808, light 144, occlusion 0, extra 0, scan 0, setup 296), chrome 429 us per frame, paths animated 0 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 261256 px in 339264 px
+[    9.076366] INFO  desktop: chrome: panel 165 us, dock 91+101+36+27 us (shadow/glass/items/light), overlays 0 us, drag 0 us, cursor 0 us per frame
+[    9.079735] INFO  desktop: input: 10 pointer event(s), 0 grabbed move(s), 0 frame(s) presented carrying one, pointer->geometry p50 0 us pointer->geometry p95 0 us pointer->geometry max 0 us, geometry->present p50 0 us geometry->present p95 0 us geometry->present max 0 us
+[    9.086605] INFO  desktop: log: 0 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 61826 us max
+[    9.372014] INFO  user: pid=10 tid=14 stoat-terminal: terminal: exec: open browser
+[    9.402840] WARN  gui: cannot launch Browser: Browser isn't installed. Install the Browser package from Apps.
+[    9.405475] INFO  desktop: notice: Couldn't open Browser: Browser isn't installed. Install the Browser package from Apps.
+[   10.265644] INFO  desktop: compose: 11 frame(s), mean 1997 us, max 11312 us, paint max 11094 us, present max 218 us, 277912 px/frame, glass grid 445 KiB, Balanced Glass
+[   10.269188] INFO  desktop: glass cache: 198 piece(s) reused, 62225368 px since boot, 4 rebuilt
+[   10.272271] INFO  desktop: liquid: 7 surface(s), per surface grid 279 us, lens 475 us, write 178 us, all 933 us
+[   10.275656] INFO  desktop: paint: backdrop 46 us, windows 1550 us (shadow 128, glass 494, content 791, light 135, occlusion 0, extra 0, scan 0, setup 1), chrome 326 us per frame, paths animated 0 maximized 0, rects 0 per frame, overlays dock 0 us ghosts 0 us snap 0 us (calls 0/0/0, px 0/0/0), damage 1 rect(s) 277912 px in 277912 px
+[   10.283760] INFO  desktop: chrome: panel 75 us, dock 36+40+28+19 us (shadow/glass/items/light), overlays 122 us, drag 0 us, cursor 0 us per frame
+[   10.286731] INFO  desktop: log: 22 byte(s) queued, 0 record(s) dropped, 0 byte(s) lost, wire 61826 us max

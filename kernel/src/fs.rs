@@ -36,7 +36,14 @@ const MAX_INFLATED_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 
 /// Builds the root filesystem and mounts `/sys`. Requires the heap.
 /// Returns the number of files unpacked from the initramfs.
-pub fn init(initramfs: Option<&[u8]>) -> usize {
+///
+/// `browser_package` is the release's compressed Browser module, carried on
+/// the EFI system partition beside (not inside) the initramfs. It is staged on
+/// the persistent volume here, before the bootloader's memory is reclaimed; the
+/// provisioning pass then installs it through StoatPKG on volumes that predate
+/// Browser becoming a disk package. A failure to stage is logged and leaves the
+/// next boot to retry: it must not make the desktop unbootable.
+pub fn init(initramfs: Option<&[u8]>, browser_package: Option<&[u8]>) -> usize {
     let mut root = RamFs::new();
     let mut files = 0;
     if let Some(archive) = initramfs {
@@ -74,6 +81,7 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
         vfs.create_dir_all(dir).expect("creating standard directories");
     }
 
+    let mut persistent_home = false;
     if let Some(mut device) = crate::drivers::virtio_blk::discover_data() {
         // Exercise the common block-device read path on the virtio data disk
         // before the COW filesystem claims it.
@@ -101,12 +109,17 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
                 let kind = String::from(diskfs.name());
                 let capacity = diskfs.space().expect("mounted disk capacity").total_bytes;
                 vfs.mount("/home", diskfs).expect("mounting persistent /home");
+                persistent_home = true;
                 crate::log::info!("storage", "persistent /home mounted ({kind}, {capacity} bytes); synchronous flush on mutation");
             }
             Err(e) => crate::log::error!("storage", "persistent /home mount failed: {e}; home is VOLATILE this boot"),
         }
     } else {
         crate::log::warn!("storage", "STOATDATA disk unavailable; home is VOLATILE this boot");
+    }
+
+    if persistent_home {
+        stage_browser_package(&mut vfs, browser_package);
     }
 
     // These mount snapshots avoid recursively acquiring VFS from a generated
@@ -345,6 +358,48 @@ pub fn metadata(path: &str) -> stoat_vfs::Result<Metadata> {
         metadata.size = size;
     }
     Ok(metadata)
+}
+
+/// Largest decompressed package the release module may stage. The Browser
+/// package is a few MiB; the bound rejects a corrupt or hostile module before
+/// it can allocate without limit.
+const MAX_BROWSER_PACKAGE_BYTES: usize = 16 * 1024 * 1024;
+const BROWSER_PACKAGE_FILE: &str = "/home/.stoatos/packages/stoat-browser-1.0.0.sapp";
+const BROWSER_PROVISIONED: &str = "/home/.stoatos/browser-provisioned";
+
+/// Copies the release's signed Browser package from the compressed Limine
+/// module into the persistent StoatPKG staging directory. The module is on the
+/// ESP, so this is a disk-to-disk install input; it is never added to the
+/// initramfs. Replays are cheap: once the volume has recorded the Browser
+/// provisioning pass, the module is not decompressed or written again.
+fn stage_browser_package(vfs: &mut Vfs, archive: Option<&[u8]>) {
+    let Some(archive) = archive else { return };
+    if vfs.metadata(BROWSER_PROVISIONED).is_ok() {
+        return;
+    }
+    if vfs.metadata(BROWSER_PACKAGE_FILE).is_ok() {
+        return;
+    }
+    let package = match tar::inflate_zlib(archive, MAX_BROWSER_PACKAGE_BYTES) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            crate::log::error!("provision", "release Browser package module is corrupt ({error}); it will not be staged");
+            return;
+        }
+    };
+    if let Err(error) = vfs.create_dir_all("/home/.stoatos/packages") {
+        crate::log::warn!("provision", "cannot create the package staging directory: {error}");
+        return;
+    }
+    match vfs.write_file(BROWSER_PACKAGE_FILE, &package) {
+        Ok(()) => crate::log::info!(
+            "provision",
+            "staged release Browser package on persistent storage ({} bytes from a {}-byte disk module)",
+            package.len(),
+            archive.len()
+        ),
+        Err(error) => crate::log::warn!("provision", "cannot stage the release Browser package: {error}"),
+    }
 }
 
 /// Loads a regular file into the page cache for a shared mapping. The whole

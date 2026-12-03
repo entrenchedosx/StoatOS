@@ -3419,3 +3419,82 @@ All commands, raw gate logs, serials, screenshots and the per-member initramfs l
 with QEMU TCG; no concurrency or memory settings were raised. The source change is limited to the package composition,
 the Browser package identity, the app-store gate, and the Security-edition count update; no kernel size limit was
 raised and no application was deleted.
+
+## Phase 65 Pre-upgrade Browser delivery (3 December 2026)
+
+The Phase 64 composition put Browser in the signed desktop package set, but a
+data volume created before that change had no `stoat-browser*.sapp`. Because
+its `/home/.stoatos/desktop-provisioned` marker was already present, the
+first-boot pass skipped the volume entirely and left a Browser launcher entry
+that could never install. `cargo xtask upgrade-proof` now reproduces and
+verifies the repair on one fixture volume.
+
+### Reproduction before the fix
+
+The fixture is created by `image::create_preupgrade_data_volume` from the same
+signed packages and COWFS format the guest uses: 128 MiB, Help/Calculator/About
+staged, no Browser package, Code 1.0.0 installed, a document under
+`/home/stoat/Documents/legacy-notes.txt`, and desktop settings with
+`accent=4`, `light=true` and `reduce_motion=true`.
+
+`STOAT_UPGRADE_EXPECT_MISSING=1 cargo xtask upgrade-proof` booted it at 128 MiB
+and reported **16 checks, 0 failed**. The transcript contains
+`cannot launch Browser: Browser isn't installed. Install the Browser package
+from Apps.`, no `provision: installed stoat-browser`, and the document,
+settings and Code application survived both boots. This is the prior release's
+behavior, not yet the repaired tree.
+
+### Delivery path
+
+* The product image builds the signed Browser package and compresses it with
+  zlib into the separate Limine module `/boot/stoat-browser.sapp.z`. It is on
+  the ESP, not in `initramfs.tar`; `MODULE_BUDGET_KIB` stays 2,856 KiB and the
+  product initramfs stays 1,478 KiB.
+* `BootInfo` exposes the module, and `fs::init` verifies/inflates it within a
+  16 MiB bound, stages it in `/home/.stoatos/packages` on the persistent
+  volume, and logs the disk-to-disk copy. This happens before Limine's memory
+  is reclaimed.
+* `provision::browser_upgrade` runs after the ordinary desktop pass. It checks
+  its own `/home/.stoatos/browser-provisioned` marker, verifies the package
+  with StoatPKG and the trusted-publisher list, and installs it. The marker is
+  written after success or when Browser is already installed; failures leave
+  it absent for the next boot. Replay logs
+  `browser package already provisioned; nothing to do`.
+* Installed packages continue to integrate through the existing dynamic
+  launcher and application-centre paths; Browser declares no file
+  associations, so no association was added or invented.
+
+### End-to-end result
+
+`cargo xtask upgrade-proof` on the same tree and the same fixture image reports
+**25 checks, 0 failed**:
+
+* the shipped initramfs has no `/bin/stoat-browser.elf`;
+* the first boot stages and installs `stoat-browser 1.0.0` through StoatPKG;
+* Browser launches as an isolated process, attaches and paints a window, and
+  `apps` lists `stoat-browser 1.0.0`;
+* the user document, light/reduced-motion settings and the previously
+  installed Code 1.0.0 all survive;
+* the second boot installs nothing, keeps the launcher and application-centre
+  entries, and launches Browser again;
+* the boot image hash is identical after the upgrade and power cycle, and the
+  initramfs remains 1,478 KiB.
+
+### Gates on the resulting tree
+
+| Gate | Result | Evidence |
+| --- | --- | --- |
+| Pre-upgrade volume | **25 checks, 0 failed** at 128 MiB; pre-fix reproduction was 16/16 with Browser absent | `cargo xtask upgrade-proof`; `docs/evidence/phase65-browser-upgrade/` |
+| Boot limit | **8 checks, 0 failed**; shipped product reaches desktop at 128 MiB with the package module; 2,856 KiB budget unchanged | `cargo xtask bootlimit`; `docs/evidence/phase65-browser-upgrade/bootlimit/` |
+| Apps | **68 checks, 0 failed** over two boots | `cargo xtask apps`; `docs/evidence/phase65-browser-upgrade/apps/` |
+| Package flow | **84 checks, 0 failed**; Code install/update/remove/reinstall and byte-identical boot inputs | `cargo xtask pkgflow`; `docs/evidence/phase65-browser-upgrade/pkgflow/` |
+| App store | **46 checks, 0 failed** over three boots of one unchanged volume | `cargo xtask app-store`; `docs/evidence/phase65-browser-upgrade/app-store/` |
+| Visual | **5 checks, 0 failed**, real 1280x800 composition | `cargo xtask visual`; `docs/evidence/phase65-browser-upgrade/visual/` |
+| UX | **389 checks, 0 failed** over two boots | `cargo xtask ux`; `docs/evidence/phase65-browser-upgrade/ux/` |
+| Host | **804 passed, 0 failed across 29 suites** | `cargo xtask test`; `docs/evidence/phase65-browser-upgrade/host-tests.txt` |
+| Adversarial | **PASS** (host fuzz, guest sandbox and stress suites) | `cargo xtask adversarial`; `docs/evidence/phase65-browser-upgrade/adversarial.txt` |
+| Browser | **BLOCKED, external environment** | Missing SpiderMonkey shell `build/ext/gecko-build/dist/bin/js`; unchanged and not weakened |
+
+All QEMU runs were sequential on the normal validation lock; no host
+parallelism or memory limits were raised. The browser gate remains blocked by
+the missing external SpiderMonkey shell, exactly as before this phase.
