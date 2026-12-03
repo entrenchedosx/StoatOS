@@ -79,6 +79,14 @@ struct CachedInstalledProgram {
     path: String,
     size: u64,
     program: Program,
+    /// First-launch materialisation of `program`, built by the boot prewarm.
+    /// It is consumed by the first spawn and never reused as a process image;
+    /// later launches load normally into their own address space.
+    loaded: Option<LoadedImage>,
+    /// Initial stack words the preloaded image was built with. A launch whose
+    /// arguments or environment differ falls back to the normal loader.
+    warm_argv: Vec<Vec<u8>>,
+    warm_env: Vec<Vec<u8>>,
 }
 
 /// The cache is bounded by bytes as well as entries: an installed executable
@@ -1132,6 +1140,22 @@ impl Scheduler {
         identity: Option<(u32, u32)>,
         options: SpawnOptions,
     ) -> Result<u64, &'static str> {
+        self.spawn_with_loaded(name, bytes, interp, parent, identity, options, None)
+    }
+
+    /// [`spawn`](Self::spawn), optionally taking a boot-prewarmed image instead
+    /// of copying it into a fresh address space on the launch path. The
+    /// prewarmed space is consumed once; a later launch loads normally.
+    fn spawn_with_loaded(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        interp: Option<&[u8]>,
+        parent: u64,
+        identity: Option<(u32, u32)>,
+        options: SpawnOptions,
+        preloaded: Option<LoadedImage>,
+    ) -> Result<u64, &'static str> {
         let leader_slot = self.tasks.iter().position(|t| {
             t.leader
                 && t.pid != 0
@@ -1147,7 +1171,10 @@ impl Scheduler {
         if slot.is_none() && (active >= MAX_PROCESSES || self.tasks.len() >= MAX_TASKS) {
             return Err("process table full");
         }
-        let image = self.load_image(bytes, interp, &options.argv, &options.env).map_err(loader_text)?;
+        let image = match preloaded {
+            Some(image) => image,
+            None => self.load_image(bytes, interp, &options.argv, &options.env).map_err(loader_text)?,
+        };
         let space = image.space;
         let (entry, initial_rsp) = (image.entry, image.rsp);
         let (tls, fs_base) = (image.tls, image.fs_base);
@@ -2216,7 +2243,25 @@ pub fn prewarm_installed_program(id: &str) {
     if let Some(argv) = program.argv.clone() {
         options.argv = argv;
     }
-    let entry = CachedInstalledProgram { id: id.to_string(), version: app.manifest.version.to_string(), path, size: meta.size, program };
+    // Materialise the first launch's address space here, at provisioning time.
+    // The cached bytes alone still make the first user launch copy the image
+    // into fresh pages and apply its relocations; doing that now removes the
+    // first-touch work from the interactive launch. The space is consumed by
+    // the first spawn and is never shared between processes.
+    let loaded = SCHEDULER.get().and_then(|scheduler| {
+        let s = scheduler.lock();
+        s.load_image(&program.image, program.interp.as_deref(), &options.argv, &options.env).ok()
+    });
+    let entry = CachedInstalledProgram {
+        id: id.to_string(),
+        version: app.manifest.version.to_string(),
+        path,
+        size: meta.size,
+        program,
+        loaded,
+        warm_argv: options.argv,
+        warm_env: options.env,
+    };
     let needed = cached_image_bytes(&entry);
     if needed > INSTALLED_PROGRAM_CACHE_BYTES {
         return;
@@ -2258,7 +2303,16 @@ fn spawn_installed_fresh(s: &mut Scheduler, id: &str, launch_arg: Option<&str>) 
     crate::log::info!("process", "launched installed app {id} {version} pid={pid} arg={arg} executable=disk");
     let mut cache = INSTALLED_PROGRAMS.lock();
     if !cache.iter().any(|entry| entry.id == id) {
-        let entry = CachedInstalledProgram { id: id.to_string(), version, path, size: meta.size, program };
+        let entry = CachedInstalledProgram {
+            id: id.to_string(),
+            version,
+            path,
+            size: meta.size,
+            program,
+            loaded: None,
+            warm_argv: Vec::new(),
+            warm_env: Vec::new(),
+        };
         let needed = cached_image_bytes(&entry);
         if needed <= INSTALLED_PROGRAM_CACHE_BYTES {
             let mut held: usize = cache.iter().map(cached_image_bytes).sum();
@@ -2293,14 +2347,16 @@ fn spawn_installed_cached(s: &mut Scheduler, id: &str, launch_arg: Option<&str>)
     if !crate::fs::with(|vfs| vfs.metadata(&entry.path).is_ok_and(|meta| meta.size == entry.size)) {
         return None;
     }
-    let CachedInstalledProgram { id: owned_id, version, path, size, program } = entry;
+    let CachedInstalledProgram { id: owned_id, version, path, size, program, loaded, warm_argv, warm_env } = entry;
     let mut options = SpawnOptions::plain(&path);
     if let Some(argv) = program.argv.clone() {
         options.argv = argv;
     }
     options.interp = program.interp.clone();
     let interp = options.interp.clone();
-    let spawned = s.spawn(&owned_id, &program.image, interp.as_deref(), 0, None, options);
+    let preloaded = loaded.filter(|_| warm_argv == options.argv && warm_env == options.env);
+    let preloaded_used = preloaded.is_some();
+    let spawned = s.spawn_with_loaded(&owned_id, &program.image, interp.as_deref(), 0, None, options, preloaded);
     let result = match spawned {
         Ok(pid) => {
             let task = s.tasks.iter_mut().find(|task| task.leader && task.pid == pid);
@@ -2308,7 +2364,11 @@ fn spawn_installed_cached(s: &mut Scheduler, id: &str, launch_arg: Option<&str>)
                 Some(task) => {
                     task.launch_arg = launch_arg.unwrap_or_default().to_string();
                     let arg = task.launch_arg.clone();
-                    crate::log::info!("process", "launched installed app {owned_id} {version} pid={pid} arg={arg} executable=cached");
+                    crate::log::info!(
+                        "process",
+                        "launched installed app {owned_id} {version} pid={pid} arg={arg} executable={}",
+                        if preloaded_used { "preloaded" } else { "cached" }
+                    );
                     Ok(pid)
                 }
                 None => Err(String::from("the spawned task disappeared")),
@@ -2316,7 +2376,16 @@ fn spawn_installed_cached(s: &mut Scheduler, id: &str, launch_arg: Option<&str>)
         }
         Err(error) => Err(String::from(error)),
     };
-    INSTALLED_PROGRAMS.lock().push(CachedInstalledProgram { id: owned_id, version, path, size, program });
+    INSTALLED_PROGRAMS.lock().push(CachedInstalledProgram {
+        id: owned_id,
+        version,
+        path,
+        size,
+        program,
+        loaded: None,
+        warm_argv: Vec::new(),
+        warm_env: Vec::new(),
+    });
     Some(result)
 }
 
@@ -2353,8 +2422,8 @@ pub fn spawn_installed(id: &str, launch_arg: Option<&str>) -> Result<u64, String
     // take the filesystem lock first and then invalidate this cache.
     let cached = cached.filter(|entry| crate::fs::with(|vfs| vfs.metadata(&entry.path)).is_ok_and(|meta| meta.size == entry.size));
     let cached_hit = cached.is_some();
-    let (program, version, path, size) = match cached {
-        Some(entry) => (entry.program, entry.version, entry.path, entry.size),
+    let (program, version, path, size, loaded, warm_argv, warm_env) = match cached {
+        Some(entry) => (entry.program, entry.version, entry.path, entry.size, entry.loaded, entry.warm_argv, entry.warm_env),
         None => {
             let app = crate::fs::with(|vfs| stoat_pkg::load(vfs, id))
                 .ok_or_else(|| String::from("not installed, or its installation is incomplete"))?;
@@ -2368,7 +2437,7 @@ pub fn spawn_installed(id: &str, launch_arg: Option<&str>) -> Result<u64, String
             if let Some(argv) = program.argv.clone() {
                 options.argv = argv;
             }
-            (program, app.manifest.version.to_string(), path, meta.size)
+            (program, app.manifest.version.to_string(), path, meta.size, None, Vec::new(), Vec::new())
         }
     };
     let mut options = SpawnOptions::plain(&path);
@@ -2377,8 +2446,10 @@ pub fn spawn_installed(id: &str, launch_arg: Option<&str>) -> Result<u64, String
     }
     options.interp = program.interp.clone();
     let interp = options.interp.clone();
+    let preloaded = loaded.filter(|_| warm_argv == options.argv && warm_env == options.env);
+    let preloaded_used = preloaded.is_some();
     let mut s = SCHEDULER.expect("scheduler").lock();
-    let pid = s.spawn(id, &program.image, interp.as_deref(), 0, None, options).map_err(String::from)?;
+    let pid = s.spawn_with_loaded(id, &program.image, interp.as_deref(), 0, None, options, preloaded).map_err(String::from)?;
     // The launcher hands an installed application the same argument a `/bin`
     // copy receives (`open help shortcuts` opens that topic either way).
     let task = s.tasks.iter_mut().find(|task| task.leader && task.pid == pid).ok_or("the spawned task disappeared")?;
@@ -2388,11 +2459,26 @@ pub fn spawn_installed(id: &str, launch_arg: Option<&str>) -> Result<u64, String
     crate::log::info!(
         "process",
         "launched installed app {id} {version} pid={pid} arg={arg} executable={}",
-        if cached_hit { "cached" } else { "disk" }
+        if preloaded_used {
+            "preloaded"
+        } else if cached_hit {
+            "cached"
+        } else {
+            "disk"
+        }
     );
     let mut cache = INSTALLED_PROGRAMS.lock();
     if !cache.iter().any(|entry| entry.id == id) {
-        let entry = CachedInstalledProgram { id: id.to_string(), version, path, size, program };
+        let entry = CachedInstalledProgram {
+            id: id.to_string(),
+            version,
+            path,
+            size,
+            program,
+            loaded: None,
+            warm_argv: Vec::new(),
+            warm_env: Vec::new(),
+        };
         let needed = cached_image_bytes(&entry);
         if needed <= INSTALLED_PROGRAM_CACHE_BYTES {
             let mut held: usize = cache.iter().map(cached_image_bytes).sum();
