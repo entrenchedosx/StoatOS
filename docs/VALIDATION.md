@@ -3834,15 +3834,20 @@ compositor turn. Client and compositor frame surfaces are returned to a bounded
 longer happens while the next window is starting. Package images remain cached
 and the launch log still proves `executable=cached` on the cold launch.
 
-All three consecutive exact-tree runs pass (**p50 37.3 / 17.2 / 28.6 ms**,
-**p95 43.0 / 46.5 / 43.7 ms**; targets 38.6 / 68.4 ms). The first launch costs
-43.0-46.5 ms against 12.3-37.3 ms for later launches: it is no longer the 65 ms
-outlier, but first-touch loader page work still makes it slower than a warm
-launch. That gap and all runs, including the 37.3 ms p50, are recorded rather
-than hidden. The third run measured idle 254.1 us, drag 30.1 us, scroll 100.5 us and
-launch-window mean 595.9 us, all inside their recorded
-targets; the 595.9 us launch-window mean is higher than Phase 70's 109.0 us
-and no improvement is claimed for it.
+Before the evidence commit, three consecutive exact-tree runs passed (**p50
+37.3 / 17.2 / 28.6 ms**, **p95 43.0 / 46.5 / 43.7 ms**; targets 38.6 / 68.4
+ms). After committing the implementation, five more standalone runs were taken
+on that tree and all are recorded: run 4 passed (12.2 / 23.0 ms), run 5 missed
+p50 at 42.0 ms with all three launches 35.0-46.2 ms (p95 46.2 ms), and runs 6, 7 and 8
+are the three consecutive committed-tree passes (36.1 / 42.6, 31.3 / 32.9 and
+30.8 / 50.0 ms). The first launch ranged from 23.0 to 50.0 ms across those
+committed runs and was occasionally as fast as steady state; it is no longer
+the 65 ms blocking outlier, but first-touch loader page work still makes it
+slower than a warm launch on other runs. That gap, the run 5 miss and all runs
+are recorded rather than hidden. The last pass measured idle 193.1 us, drag
+50.1 us, scroll 136.8 us and launch-window mean 456.2 us, all inside their
+recorded targets; the launch-window mean is higher than Phase 70's 109.0 us and
+no improvement is claimed for it.
 
 UX passed **389 checks, 0 failed** with `20=0` and `40=0` settled allocations;
 apps **68/0**; visual **5/0**; app store **46/0**; package flow **102/0** with

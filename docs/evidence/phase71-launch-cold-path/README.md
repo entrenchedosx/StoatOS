@@ -68,21 +68,50 @@ second_pass_us=22287 bytes=8388608`. The pool cannot help the first launch
 because no window has been closed yet. This is recorded as a limit rather than
 hidden by a quiet-host run.
 
+### Runs on the committed tree (`8ee04ed0`)
+
+The three runs above were taken before the evidence commit. After committing
+the implementation, five more standalone runs were taken on the committed
+tree; every one is recorded, including the failure:
+
+| Run | Launch p50 | Launch p95 | Per-launch | Result |
+| --- | ---: | ---: | --- | --- |
+| `committed-run4.log` | 12.2 ms | 23.0 ms | 23.0, 12.2, 11.9 | pass (drag/scroll host-contended) |
+| `committed-run5.log` | **42.0 ms** | 46.2 ms | 46.2, 42.0, 35.0 | **p50 miss** |
+| `committed-run6.log` | 36.1 ms | 42.6 ms | 42.6, 36.1, 25.3 | pass |
+| `committed-run7.log` | 31.3 ms | 32.9 ms | 28.5, 32.9, 31.3 | pass |
+| `committed-run8.log` | 30.8 ms | 50.0 ms | 50.0, 30.8, 30.4 | pass |
+
+Runs 6, 7 and 8 are three consecutive passes on the committed tree. Run 5 is
+kept as an outlier: all three launches took 35.0-46.2 ms and it missed p50 by
+3.4 ms without missing p95. The first
+launch ranged from 23.0 to 50.0 ms across the committed runs and was
+occasionally as fast as a steady launch (run 4: 23.0 ms first, 12.2/11.9 ms
+later; run 7: 28.5 ms first, 32.9/31.3 ms later). It is not consistently equal
+to steady state, so no such claim is made.
+
+The committed-tree runs also show host contention outside launch: run 4
+recorded drag 10.1 ms and scroll 6.3 ms while its launch was 12.2 ms; run 5
+recorded drag 866.5 us. They are retained rather than filtered. The three
+consecutive passes' third run (`committed-run8-result.txt`) measured idle
+193.1 us, drag 50.1 us, scroll 136.8 us and launch-window mean 456.2 us.
+
 ## Before / after
 
-Phase 70 final is the last standalone run before this change; Phase 71 is
-`bench-run3.log`, the third consecutive pass. The targets are those already
-recorded in `docs/VALIDATION.md`.
+Phase 70 final is the last standalone run before this change; Phase 71 is the
+last of the three consecutive committed-tree passes
+(`committed-run8-result.txt`). The targets are those already recorded in
+`docs/VALIDATION.md`.
 
-| Metric | Phase 70 final (`f2e8ed08`) | Phase 71 final | Target |
+| Metric | Phase 70 final (`f2e8ed08`) | Phase 71 committed | Target |
 | --- | ---: | ---: | ---: |
-| Launch p50 | 38.8 ms | **28.6 ms** | 38.6 ms |
-| Launch p95 | 88.5 ms | **43.7 ms** | 68.4 ms |
-| First launch | ~65 ms | **43.7 ms** (43.0-46.5 over three runs) | within p95 |
-| Launch-window mean frame | 109.0 us | **595.9 us** | 1,043.5 us |
-| Idle mean frame | 238.6 us | **254.1 us** | 466.2 us |
-| Drag mean frame | 30.8 us | **30.1 us** | no target |
-| Scroll mean frame | 129.0 us | **100.5 us** | no target |
+| Launch p50 | 38.8 ms | **30.8 ms** | 38.6 ms |
+| Launch p95 | 88.5 ms | **50.0 ms** | 68.4 ms |
+| First launch | ~65 ms | **50.0 ms** (23.0-50.0 over five committed runs) | within p95 |
+| Launch-window mean frame | 109.0 us | **456.2 us** | 1,043.5 us |
+| Idle mean frame | 238.6 us | **193.1 us** | 466.2 us |
+| Drag mean frame | 30.8 us | **50.1 us** | no target |
+| Scroll mean frame | 129.0 us | **136.8 us** | no target |
 
 The launch-window mean is higher than the Phase 70 run while remaining below
 its 1,043.5 us target; the all-frame launch mean is ~30.3 ms in both. The three
@@ -99,6 +128,10 @@ added to the ELF:
 - initramfs 1,515,520 bytes (1,480 KiB), SHA-256 `d23fefc0f7d55b331d1efa542079d2943ffa25c4dc773f2e160c7661b1af6397`
 - 2,856 KiB budget unchanged; the 2,855 KiB budget image boots at 128 MiB
 - product payload 4,622 KiB; budget payload 5,998 KiB; 128 MiB low-memory boot preserved
+The benchmark build's own banner reports a 3,147 KiB boot ELF and a 4,627 KiB
+payload, while the boot-limit product fixture reports 3,142 KiB / 4,622 KiB;
+both are under the unchanged budget and this is a build-profile difference, not
+a second code path. No boot-size limit was raised.
 
 `pkgflow` installed, launched, updated and removed packages on a persistent
 guest and reported the boot ELF and initramfs byte-identical throughout
