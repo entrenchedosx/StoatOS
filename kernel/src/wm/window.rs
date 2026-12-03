@@ -335,6 +335,16 @@ impl Window {
         self.surface.pixels().len() * 4 + self.shadow.profile_bytes() + self.contact.profile_bytes() + self.glass_cache_bytes()
     }
 
+    /// Returns this window's backing surface to the zeroed reuse pool when the
+    /// window goes away. The next same-size window can then skip clearing a
+    /// fresh allocation on its launch path.
+    pub fn release_surfaces(&mut self) {
+        if let Ok(empty) = Surface::try_new(0, 0) {
+            let surface = core::mem::replace(&mut self.surface, empty);
+            crate::gui::recycle_surface(surface);
+        }
+    }
+
     pub fn new(id: WindowId, kind: AppKind, app: Box<dyn App>, frame: Rect) -> Result<Self, alloc::collections::TryReserveError> {
         let min = kind.min_size();
         let title = app.title();
@@ -352,7 +362,7 @@ impl Window {
             hover_button: None,
             pressed_button: None,
             min_frame: Size::new(min.w + 2, min.h + TITLE_HEIGHT + 1),
-            surface: Surface::try_new(frame.w, frame.h)?,
+            surface: crate::gui::alloc_surface(frame.w, frame.h)?,
             shadow: BoxShadow::try_new(frame.w, frame.h, SHADOW_BLUR)?,
             contact: BoxShadow::try_new(frame.w, frame.h, CONTACT_BLUR)?,
             glass_cache: None,
@@ -467,7 +477,7 @@ impl Window {
     pub fn set_frame(&mut self, frame: Rect) -> bool {
         let resized = frame.size() != self.frame.size();
         if resized {
-            let Ok(surface) = Surface::try_new(frame.w, frame.h) else {
+            let Ok(surface) = crate::gui::alloc_surface(frame.w, frame.h) else {
                 crate::log::warn!("wm", "resize window {} refused: surface allocation failed", self.id);
                 return false;
             };
@@ -479,7 +489,8 @@ impl Window {
                 crate::log::warn!("wm", "resize window {} refused: shadow allocation failed", self.id);
                 return false;
             };
-            self.surface = surface;
+            let old_surface = core::mem::replace(&mut self.surface, surface);
+            crate::gui::recycle_surface(old_surface);
             self.shadow = shadow;
             self.contact = contact;
             // A body built for the old size refracts the wrong backdrop. The new

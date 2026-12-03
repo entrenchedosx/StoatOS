@@ -3819,3 +3819,40 @@ SpiderMonkey shell at `build/ext/gecko-build/dist/bin/js` and was not weakened.
 All QEMU runs were sequential with `CARGO_BUILD_JOBS=4`.
 
 Evidence and raw logs: `docs/evidence/phase70-launch-responsiveness/`.
+
+## Phase 71: cold launch path and reusable surfaces (3 December 2026)
+
+The first cached launch after boot paid for work that did not belong in the
+launch path. `external_plan` enumerated installed packages and searched PATH
+before deciding that an unpiped Terminal builtin runs in-process; that scan
+cost about 55 ms before the first launch syscall. Unpiped builtins now bypass
+the external lookup. The launching syscall hands the CPU to the new leader at
+its boundary, and a successful `Window::create` hands it to the desktop so the
+window is attached and presented in the launch path rather than a later
+compositor turn. Client and compositor frame surfaces are returned to a bounded
+6 MiB / 8-entry exact-size zeroed pool at close and resize, so their clear no
+longer happens while the next window is starting. Package images remain cached
+and the launch log still proves `executable=cached` on the cold launch.
+
+All three consecutive exact-tree runs pass (**p50 37.3 / 17.2 / 28.6 ms**,
+**p95 43.0 / 46.5 / 43.7 ms**; targets 38.6 / 68.4 ms). The first launch costs
+43.0-46.5 ms against 12.3-37.3 ms for later launches: it is no longer the 65 ms
+outlier, but first-touch loader page work still makes it slower than a warm
+launch. That gap and all runs, including the 37.3 ms p50, are recorded rather
+than hidden. The third run measured idle 254.1 us, drag 30.1 us, scroll 100.5 us and
+launch-window mean 595.9 us, all inside their recorded
+targets; the 595.9 us launch-window mean is higher than Phase 70's 109.0 us
+and no improvement is claimed for it.
+
+UX passed **389 checks, 0 failed** with `20=0` and `40=0` settled allocations;
+apps **68/0**; visual **5/0**; app store **46/0**; package flow **102/0** with
+byte-identical boot ELF and initramfs through install, update, removal and
+reboot; host **804 passed across 29 suites**; adversarial **PASS** (30 guest
+checks); boot limit **8/0** at 128 MiB. The boot ELF is 3,218,424 bytes
+`76f0809...`, the initramfs is 1,515,520 bytes (1,480 KiB) `d23fefc...`; the
+2,856 KiB budget and 128 MiB low-memory configuration are unchanged (the 2,855
+KiB budget image boots). All QEMU runs were sequential with
+`CARGO_BUILD_JOBS=4`. The browser gate remains blocked by the missing external
+SpiderMonkey shell at `build/ext/gecko-build/dist/bin/js` and was not weakened.
+
+Evidence and raw logs: `docs/evidence/phase71-launch-cold-path/`.

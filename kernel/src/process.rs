@@ -3605,6 +3605,13 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                     for task in s.tasks.iter_mut().filter(|task| task.pid == pid) {
                         task.pinned_cpu = Some(0);
                     }
+                    // The window is only visible after the desktop attaches
+                    // the validated surface. Let the desktop do that now: the
+                    // launching process can continue with its title and first
+                    // paint once the window exists, instead of making the
+                    // user wait for a later compositor turn.
+                    s.prefer = Some(0);
+                    reschedule = true;
                 }
                 result
             }
@@ -3778,7 +3785,17 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                 // safe.
                 if let Some(result) = spawn_app_cached(&mut s, kind, arg.as_deref()) {
                     match result {
-                        Ok(_) => return Ok(0),
+                        Ok(pid) => {
+                            // The new process is ready and the user is waiting
+                            // for its first frame. Hand it the CPU at this
+                            // syscall boundary instead of leaving it behind a
+                            // compositor frame or another round-robin turn.
+                            if let Some(slot) = s.tasks.iter().position(|task| task.leader && task.pid == pid) {
+                                s.prefer = Some(slot);
+                            }
+                            reschedule = true;
+                            return Ok(0);
+                        }
                         // The direct path deliberately reports the same refusal
                         // through the desktop, which owns the visible notice.
                         Err(_) => {}

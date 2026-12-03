@@ -511,11 +511,12 @@ impl WindowManager {
         if closes_source || closes_target {
             self.cancel_external_drag(env);
         }
-        let window = self.windows.remove(index);
+        let mut window = self.windows.remove(index);
         self.invalidate_glass();
         self.tasks_changed = true;
         crate::log::info!("wm", "close window {id} \"{}\"", window.title);
         let extent = window.paint_extent();
+        window.release_surfaces();
         self.damage(extent);
         if self.grab.is_some_and(|g| grab_window(g) == id) {
             // The pointer was captured by a window that no longer exists:

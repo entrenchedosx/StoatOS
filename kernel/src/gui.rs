@@ -91,6 +91,51 @@ struct Server {
     closed_evicted: u64,
 }
 
+/// Retired client and compositor surfaces kept zeroed for the next window.
+/// Reusing them moves the clear out of the launch path and into the close,
+/// where no user-visible startup is waiting on it. The pool is bounded by
+/// bytes and entries, and only exact-size surfaces are reused.
+struct SurfacePool {
+    surfaces: Vec<Surface>,
+    bytes: usize,
+}
+
+static SURFACE_POOL: SpinLock<SurfacePool> = SpinLock::new("surface-pool", SurfacePool { surfaces: Vec::new(), bytes: 0 });
+const SURFACE_POOL_BYTES: usize = 6 * 1024 * 1024;
+const SURFACE_POOL_ENTRIES: usize = 8;
+
+/// Allocates a client or compositor surface, reusing a zeroed one of the same
+/// size when one was retired at window close.
+pub fn alloc_surface(width: i32, height: i32) -> Result<Surface, alloc::collections::TryReserveError> {
+    if width > 0 && height > 0 {
+        let mut pool = SURFACE_POOL.lock();
+        if let Some(index) = pool.surfaces.iter().position(|surface| surface.width() == width && surface.height() == height) {
+            let surface = pool.surfaces.remove(index);
+            pool.bytes = pool.bytes.saturating_sub(surface.pixels().len() * 4);
+            return Ok(surface);
+        }
+    }
+    Surface::try_new(width, height)
+}
+
+/// Retires a surface after its window is gone. The pixels are cleared here,
+/// before the surface can be handed to a different window.
+pub fn recycle_surface(mut surface: Surface) {
+    let bytes = surface.pixels().len() * 4;
+    if bytes == 0 || bytes > SURFACE_POOL_BYTES {
+        return;
+    }
+    surface.pixels_mut().fill(0);
+    let mut pool = SURFACE_POOL.lock();
+    if pool.surfaces.len() >= SURFACE_POOL_ENTRIES || pool.bytes + bytes > SURFACE_POOL_BYTES {
+        return;
+    }
+    if pool.surfaces.try_reserve(1).is_ok() {
+        pool.surfaces.push(surface);
+        pool.bytes += bytes;
+    }
+}
+
 static SERVER: SpinLock<Server> = SpinLock::new(
     "gui",
     Server {
@@ -199,7 +244,7 @@ pub fn syscall(pid: u64, space: &mut AddressSpace, number: u64, a: u64, b: u64, 
             server.windows.try_reserve(1).map_err(|_| ENOMEM)?;
             let mut events = VecDeque::new();
             events.try_reserve_exact(EVENT_CAPACITY).map_err(|_| ENOMEM)?;
-            let surface = Surface::try_new(width as i32, height as i32).map_err(|_| ENOMEM)?;
+            let surface = alloc_surface(width as i32, height as i32).map_err(|_| ENOMEM)?;
             let handle = server.next_handle;
             server.next_handle = server.next_handle.checked_add(1).ok_or(-28)?;
             server.surface_bytes += bytes;
@@ -427,6 +472,10 @@ fn remove(server: &mut Server, handle: u64) -> Option<crate::memory::shared::Run
         let mut w = server.windows.remove(index);
         server.surface_bytes -= w.bytes;
         mapped = shared::release(&mut w);
+        if let Ok(empty) = Surface::try_new(0, 0) {
+            let surface = core::mem::replace(&mut w.surface, empty);
+            recycle_surface(surface);
+        }
         // Queue the handle for the desktop, which closes the native window. A
         // full queue drops the oldest entry: the Tick cleanup remains a
         // fallback, so no window can survive a destroyed surface.
@@ -663,7 +712,8 @@ pub fn resize(handle: u64, requested: Size) {
             if let Some((bytes, surface)) = replacement {
                 server.surface_bytes = server.surface_bytes - old_bytes + bytes;
                 let w = &mut server.windows[index];
-                w.surface = surface;
+                let old_surface = core::mem::replace(&mut w.surface, surface);
+                recycle_surface(old_surface);
                 w.size = requested;
                 w.bytes = bytes;
                 w.revision = w.revision.wrapping_add(1);

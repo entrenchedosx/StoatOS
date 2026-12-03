@@ -338,6 +338,14 @@ pub struct ExternalPlan {
 pub fn external_plan(command: &stoat_util::cmdline::Command, cwd: &str) -> Option<Result<ExternalPlan, String>> {
     let first = command.args.first()?;
     let piped = !command.pipe.is_empty() || command.input.is_some();
+    // An unpiped builtin runs in this process; it must not pay for a PATH
+    // search or an installed-package scan first. Besides being wasted work,
+    // that scan reads package metadata from persistent storage the first time
+    // a Terminal command runs, which delays a launch while the desktop is
+    // animating. Pipelines still resolve because a builtin can be a stage.
+    if !piped && is_builtin(first) {
+        return None;
+    }
     let first_program = program_path(cwd, first);
     let windows_program = if first_program.is_none() && !is_builtin(first) { windows_program_path(cwd, first) } else { None };
     if !piped && (is_builtin(first) || (first_program.is_none() && windows_program.is_none())) {
