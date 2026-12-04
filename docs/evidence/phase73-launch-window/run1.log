@@ -1,0 +1,184 @@
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_pkg-3rn66kwzrdu2j\s-hopwl06s09-0i1zs5q-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_protocol-17b0ztab9ehf8\s-hoq917h7wy-075y90n-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\xtask-2ea4cvrcbvz0a\s-hoqzgj84d0-0jl5pbq-working`
+
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+   Compiling stoat-client-apps v3.1.0 (D:\TigerOS_main\crates\stoat-client-apps)
+   Compiling stoat-userspace v3.1.0 (D:\TigerOS_main\userspace)
+    Finished `dev` profile [optimized] target(s) in 1m 06s
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_input-12oz18740flc0\s-hoqr9vt5tt-1eodo5b-working`
+
+warning: `stoat-input` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_protocol-0blfcor7getta\s-hoqr9wizby-0kgf7qo-working`
+
+warning: `stoat-protocol` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_vfs-2sqt9nyv2bct5\s-hoqr9y09ob-09eegxt-working`
+
+warning: `stoat-vfs` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\build_script_build-3umclhg6jnr9e\s-hopstmpx0k-0akn3wp-working`
+
+warning: `stoat-kernel` (build script) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_elf-0t6perosih6qa\s-hoqr9zn58h-0nfpakc-working`
+
+warning: `stoat-elf` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_pkg-3bwgsnnfc5mqv\s-hoqra0bnqo-1w8njkq-working`
+
+   Compiling stoat-kernel v3.1.0 (D:\TigerOS_main\kernel)
+warning: `stoat-pkg` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_gfx-01mxes7ub2y14\s-hoqxq9whu8-12vcebp-working`
+
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_fd-1ynfvocgx1ati\s-hoqra46f4h-1n45v75-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_util-2cqdxbs6sxg5p\s-hoqra46f43-1936vhd-working`
+
+warning: `stoat-gfx` (lib) generated 2 warnings (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+warning: `stoat-fd` (lib) generated 1 warning
+warning: `stoat-util` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_kernel-2diy77mbjpqb1\s-hoqzk79ta0-1r7wj9m-working`
+
+warning: constant `REPOSITORY_DIR` is never used
+  --> kernel\src\apps\terminal\pkg.rs:36:11
+   |
+36 | pub const REPOSITORY_DIR: &str = "/home/.stoatos/repository";
+   |           ^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `EDITION` is never used
+  --> kernel\src\provision.rs:26:7
+   |
+26 | const EDITION: &str = "/etc/edition";
+   |       ^^^^^^^
+
+warning: constant `PACKAGES` is never used
+  --> kernel\src\provision.rs:27:7
+   |
+27 | const PACKAGES: &str = "/usr/share/packages";
+   |       ^^^^^^^^
+
+warning: constant `MARKER` is never used
+  --> kernel\src\provision.rs:28:7
+   |
+28 | const MARKER: &str = "/home/stoat/.security-provisioned";
+   |       ^^^^^^
+
+warning: `stoat-kernel` (bin "stoat-kernel") generated 5 warnings
+    Finished `dev` profile [optimized + debuginfo] target(s) in 1m 00s
+libc: rebuilt 0 object(s) into D:\TigerOS_main\build\c\libc.a
+libcxx: rebuilt 0 object(s) into D:\TigerOS_main\build\c\libcxx.a
+libc++: rebuilt stock archive without cxxrt into D:\TigerOS_main\build\c\libc++.a
+desktop packages: signed by the in-tree development publisher; set STOATOS_PACKAGE_KEY=<publisher.key> for a release image
+kernel 9595 KiB (boot ELF 3151 KiB, saved 6444 KiB), initramfs 1480 KiB, package module 0 KiB, boot payload 4631 KiB, image 66 MiB
+created 128 MiB writable disk D:\TigerOS_main\build\bench\data.img
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+   Compiling stoat-client-apps v3.1.0 (D:\TigerOS_main\crates\stoat-client-apps)
+   Compiling stoat-userspace v3.1.0 (D:\TigerOS_main\userspace)
+    Finished `dev` profile [optimized] target(s) in 33.89s
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-browser-1.0.0.sapp (2536 KiB, id stoat-browser, exec bin/stoat-browser.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-help-1.0.0.sapp (204 KiB, id stoat-help, exec bin/stoat-help.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-calculator-1.0.0.sapp (204 KiB, id stoat-calculator, exec bin/stoat-calculator.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-about-1.0.0.sapp (232 KiB, id stoat-about, exec bin/stoat-about.elf)
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+   Compiling stoat-userspace v3.1.0 (D:\TigerOS_main\userspace)
+    Finished `dev` profile [optimized] target(s) in 6.60s
+desktop package: D:\TigerOS_main\build\packages\desktop\stoatcode-1.0.0.sapp (253 KiB, id stoatcode, exec bin/stoat-code.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoatcode-1.0.1.sapp (253 KiB, id stoatcode, exec bin/stoat-code.elf)
+persistent repository: 2 package(s), signed by StoatOS Desktop Publisher; 506 KiB
+seeded 4 optional application package(s) and a 3-file persistent repository onto D:\TigerOS_main\build\bench\data.img
+
+benchmark configuration: debug build, 128 MiB RAM, TCG, 1280x800, 128 MiB data disk
+
+all presented frames, preempted ones included:
+idle           frames   18  frame mean     6309 us  worst p95    10019 us  max    10019 us  allocs/frame  0.00  regions/frame 1.00  cpu  5.8%
+drag           frames  151  frame mean    58099 us  worst p95   117507 us  max   117507 us  allocs/frame  0.24  regions/frame 1.08  cpu 95.7%
+scroll         frames   69  frame mean    15583 us  worst p95   107529 us  max   107529 us  allocs/frame  0.03  regions/frame 1.04  cpu 32.7%
+launch window  frames  156  frame mean    33593 us  worst p95   153856 us  max   153856 us  allocs/frame  0.33  regions/frame 1.04  cpu 68.4%
+
+paint/present/damage split (guest-clock):
+idle           paint     272 us  present     26 us  damage   170620 px/frame  full-screen frames    0
+drag           paint      18 us  present      3 us  damage   353920 px/frame  full-screen frames    0
+scroll         paint      77 us  present     13 us  damage   286135 px/frame  full-screen frames    0
+launch window  paint     612 us  present     19 us  damage   410460 px/frame  full-screen frames   38
+
+Terminal paint attribution (mean of every 16th paint sample):
+idle           samples   1  layout     737 us  draw     453 us  allocs   14.0
+drag           samples   0  layout       0 us  draw       0 us  allocs    0.0
+scroll         samples   5  layout     691 us  draw    1179 us  allocs   14.0
+launch window  samples   7  layout     707 us  draw     644 us  allocs   17.0
+
+sampled frames only (no context switch during the frame; historical metric):
+idle           frames    6  frame mean      299 us  worst p95      790 us  max      790 us  cpu  5.8%
+drag           frames    9  frame mean       21 us  worst p95      190 us  max      190 us  cpu 95.7%
+scroll         frames    4  frame mean       90 us  worst p95      195 us  max      195 us  cpu 32.7%
+launch window  frames    9  frame mean      631 us  worst p95     4615 us  max     4615 us  cpu 68.4%
+launch latency  n=3  p50 29.2 ms  p95 39.3 ms; launcher startup 8.5 ms; drag pointer->geometry p50 14800 us, geometry->present p50 52100 us
+
+sampled metric (only frames that were not preempted; historical baseline and p95 capped at 20 ms):
+metric                       b0fc90b5    this tree     change
+idle frame mean (us)          18411.5        299.0     -98.4%
+idle frame p95 (us)           20000.0        790.0     -96.0%
+idle allocs/frame                 2.0          0.0    -100.0%
+idle cpu busy %                   5.9          5.8      -2.2%
+drag frame mean (us)           3060.6         21.1     -99.3%
+drag frame p95 (us)           20000.0        190.0     -99.1%
+drag allocs/frame                 2.2          0.2     -89.2%
+drag regions/frame                1.1          1.1      -1.9%
+scroll frame mean (us)        23542.5         90.2     -99.6%
+scroll frame p95 (us)         20000.0        195.0     -99.0%
+scroll allocs/frame               2.1          0.0     -98.6%
+launch frame mean (us)        18632.9        631.0     -96.6%
+launch allocs/frame               2.5          0.3     -86.7%
+launch p50 (ms)                 186.8         29.2     -84.4%
+launch p95 (ms)                 187.7         39.3     -79.1%
+
+all-frame metric                 075d3ee2    this tree     change
+idle frame mean all (us)           1786.0       6309.0     253.2%
+idle frame p95 all (us)            4159.0      10019.0     140.9%
+idle allocs/frame                     0.0          0.0       0.0%
+idle cpu busy %                       1.6          5.8     260.7%
+drag frame mean all (us)          54319.0      58098.8       7.0%
+drag frame p95 all (us)           83714.0     117507.0      40.4%
+drag allocs/frame                     0.2          0.2      19.2%
+scroll frame mean all (us)        29512.0      15582.6     -47.2%
+scroll frame p95 all (us)        100772.0     107529.0       6.7%
+scroll allocs/frame                   0.1          0.0     -71.0%
+launch frame mean all (us)        30114.7      33593.5      11.6%
+launch allocs/frame                   0.4          0.3     -16.7%
+launch p50 (ms)                     169.0         29.2     -82.7%
+launch p95 (ms)                     186.2         39.3     -78.9%
+
+report: D:\TigerOS_main\build\bench\result.txt

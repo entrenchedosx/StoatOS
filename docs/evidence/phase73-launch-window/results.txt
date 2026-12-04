@@ -1,0 +1,103 @@
+StoatOS persistent package-flow gate: 102 checks, 0 failed
+[PASS] the product initramfs does not contain Code 1480 KiB initramfs
+[PASS] StoatPKG sees the persistent catalogue 
+[PASS] the catalogue command reads the persistent catalogue 
+[PASS] StoatPKG installs Code 1.0.0 from the persistent repository 
+[PASS] the launcher opens 
+[PASS] the installed Code row is listed 
+[PASS] searching the launcher finds Code 
+[PASS] the launcher starts the installed package 
+[PASS] the installed Code process runs 
+[PASS] Code attaches a window 
+[PASS] Code closes after its launcher check 
+[PASS] the Apps window opens 
+[PASS] the application centre lists the installed Code package 
+[PASS] the installed app is listed as Code 1.0.0 
+[PASS] Apps closes 
+[PASS] a .c file is created for the association 
+[PASS] Files opens for the association check 
+[PASS] code-association.c is routed by its signed association 
+[PASS] the installed application is started by id 
+[PASS] Code closes after the association check 
+[PASS] the association fixture installs from its signed package 
+[PASS] the association fixture file is created 
+[PASS] Files opens for the association check 
+[PASS] fileprobe.probe is routed by its signed association 
+[PASS] the installed application is started by id 
+[PASS] the association fixture closes after its check 
+[PASS] the application centre discovers the arbitrary package 
+[PASS] the app-data directory exists 
+[PASS] the setting is written 
+[PASS] StoatPKG installs Code 1.0.1 from the persistent repository 
+[PASS] the launcher opens 
+[PASS] the installed Code row is listed 
+[PASS] searching the launcher finds Code 
+[PASS] the launcher starts the installed package 
+[PASS] the installed Code process runs 
+[PASS] Code attaches a window 
+[PASS] the running Code reads the saved project setting 
+[PASS] Code closes after the settings check 
+[PASS] the Apps window opens 
+[PASS] the application centre lists the installed Code package 
+[PASS] the installed app is listed as Code 1.0.1 
+[PASS] Apps closes 
+[PASS] Code uninstalls 
+[PASS] the installed-apps command completes 
+[PASS] the removed package leaves no installed-apps entry 
+[PASS] the launcher opens after removal 
+[PASS] the launcher reports its installed entries 
+[PASS] the removed package leaves no launcher entry [   48.142829] INFO  desktop: launcher installed entries: About, Browser, Calculator, File Probe, Help
+[PASS] the Apps window opens 
+[PASS] the removed package leaves no application-centre row 
+[PASS] Apps closes after removal 
+[PASS] Files opens after the removal 
+[PASS] with Code removed the .c file returns to Notes 
+[PASS] Notes attaches after the fallback launch 
+[PASS] Notes closes 
+[PASS] StoatPKG installs Code 1.0.1 from the persistent repository 
+[PASS] the launcher opens 
+[PASS] the installed Code row is listed 
+[PASS] searching the launcher finds Code 
+[PASS] the launcher starts the installed package 
+[PASS] the installed Code process runs 
+[PASS] Code attaches a window 
+[PASS] the running Code reads the saved project setting 
+[PASS] Code closes after the settings check 
+[PASS] a truncated package is refused clearly 
+[PASS] the Apps window opens 
+[PASS] the application centre lists the installed Code package 
+[PASS] the installed app is listed as Code 1.0.1 
+[PASS] Apps closes 
+[PASS] the launcher opens 
+[PASS] the installed Code row is listed 
+[PASS] searching the launcher finds Code 
+[PASS] the launcher starts the installed package 
+[PASS] the installed Code process runs 
+[PASS] Code attaches a window 
+[PASS] the running Code reads the saved project setting 
+[PASS] Code closes after the settings check 
+[PASS] the Apps window opens 
+[PASS] the application centre lists the installed Code package 
+[PASS] the installed app is listed as Code 1.0.1 
+[PASS] Apps closes 
+[PASS] the launcher opens 
+[PASS] the installed Code row is listed 
+[PASS] searching the launcher finds Code 
+[PASS] the launcher starts the installed package 
+[PASS] the installed Code process runs 
+[PASS] Code attaches a window 
+[PASS] Code closes after the rebooted launcher check 
+[PASS] Files opens for the association check 
+[PASS] code-association.c is routed by its signed association 
+[PASS] the installed application is started by id 
+[PASS] Code closes after the association check 
+[PASS] Files opens for the association check 
+[PASS] fileprobe.probe is routed by its signed association 
+[PASS] the installed application is started by id 
+[PASS] the association fixture closes after its check 
+[PASS] the application centre discovers the arbitrary package 
+[PASS] the association fixture uninstalls 
+[PASS] Files opens for the association check 
+[PASS] fileprobe.probe is routed by its signed association 
+[PASS] Notes closes after the association fallback 
+[PASS] the boot ELF and initramfs stay byte-identical from install through removal boot ELF 3222520 bytes, initramfs 1515520 bytes

@@ -3905,3 +3905,51 @@ preempted, while Phase 71's 456.2 us sampled mostly small damaged frames. The
 launch p50/p95 target and first-launch goal are met; no improvement is claimed
 for the launch-window frame mean. No GPU acceleration is claimed. All QEMU runs
 were sequential with `CARGO_BUILD_JOBS=4`.
+
+## Phase 73: launch-window frame budget resolved by composition (4 December 2026)
+
+The Phase 72 launch-window mean was 7.4-8.1 ms against the historical
+1,043.5 us figure. The launch path still uses the preloaded first launch from
+Phase 72; this phase adds a client-local damage rectangle to `AppCtx` and
+`Window`, so trusted applications that request a partial invalidation repaint
+that rectangle instead of the whole client. The Terminal now uses it for focus
+changes and caret blinks: a focus change repaints the caret cell and leaves the
+window-frame/material animation to the compositor. The bench module records
+the damage composition of sampled frames; the protocol is unchanged.
+
+Three exact-protocol runs on the final tree (`4867e7e9`) recorded sampled
+launch-window means of **631.0 / 122.9 / 88.5 us**, launch p50 **29.2 / 29.5 /
+28.5 ms** and p95 **39.3 / 39.8 / 33.4 ms**. The first launch was 27.1 / 29.5 /
+28.5 ms against warm launches 29.2/39.3, 29.3/39.8 and 18.7/33.4 ms, so it
+remains in the warm range. All runs are retained, including their host
+contention.
+
+The frame-time verdict is not a full-window pass. Only 7-9 of 148-160 launch
+frames were sampled; 94-95% were preempted. The samples' largest damage was
+6,840 px and none was full-screen, while the runs still painted 31-39
+full-screen frames and their all-frame launch means were 30.1-33.6 ms. The
+1,043.5 us target itself came from a 10-frame sampled population whose
+all-frame launch mean was 28,026.9 us (`phase69-bench-before.log`). The
+documented sampled threshold is therefore **PASS** in these three runs, but it
+is a different, preemption-selected population from the full launch animation
+frames; the full-window frame-time item remains **FAIL** and no threshold or
+sampling rule was changed. The partial-client repaint is a real focus/caret
+reduction, not a claim that window open/close frames meet 1 ms. This records the
+composition proof permitted by the mission instead of claiming a genuine
+full-window pass.
+
+Build, host, UX, apps, visual, app store, package, adversarial and boot-limit
+gates passed on the same tree: host **804/29 suites**, UX **389/0** with
+`20=0` and `40=0`, apps **68/0**, visual **5/0**, app store **46/0**, package
+**102/0** with byte-identical boot ELF/initramfs through install, update,
+removal and reboot, adversarial **PASS**, boot limit **8/0** at 128 MiB. The
+boot ELF is 3,222,520 bytes `87edcf62...`; the initramfs is 1,515,520 bytes
+(1,480 KiB) `5ed85af9...`; the budget initramfs is 2,855 KiB and the unchanged
+budget is 2,856 KiB. Product payload is 4,627 KiB and budget payload 6,002 KiB.
+The identity migration, shared design system, motion vocabulary and
+reduced-motion behavior were not changed; UX covers the settled checks. The
+browser gate remains blocked by the pre-existing missing
+`build/ext/gecko-build/dist/bin/js` and was not weakened. All QEMU runs were
+sequential with `CARGO_BUILD_JOBS=4`.
+
+Evidence and all raw runs: `docs/evidence/phase73-launch-window/`.
