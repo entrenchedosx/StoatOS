@@ -1,0 +1,2354 @@
+Diff in \\?\D:\TigerOS_main\crates\stoat-client-apps\src\apps\jpeg.rs:8:
+ //! 12-bit samples and files over the viewer's image limits are refused with a
+ //! short reason instead of guessed at.
+ 
+[32m+use alloc::string::String;
+[0m use alloc::vec;
+ use alloc::vec::Vec;
+[31m-use alloc::string::String;
+[0m 
+ use stoat_gfx::canvas::Surface;
+ 
+Diff in \\?\D:\TigerOS_main\crates\stoat-client-apps\src\apps\jpeg.rs:19:
+ pub const MAX_JPEG_PIXELS: u32 = 2_000_000;
+ 
+ const ZIGZAG: [usize; 64] = [
+[31m-    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35,
+[0m[31m-    42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+[0m[32m+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56,
+[0m[32m+    57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+[0m ];
+ 
+ pub struct DecodedJpeg {
+Diff in \\?\D:\TigerOS_main\crates\stoat-client-apps\src\apps\jpeg.rs:304:
+         }
+         max_h = max_h.max(h);
+         max_v = max_v.max(v);
+[31m-        components.push(Component {
+[0m[31m-            id,
+[0m[31m-            h,
+[0m[31m-            v,
+[0m[31m-            quant,
+[0m[31m-            dc: 0,
+[0m[31m-            ac: 0,
+[0m[31m-            plane: Vec::new(),
+[0m[31m-            width: 0,
+[0m[31m-            height: 0,
+[0m[31m-        });
+[0m[32m+        components.push(Component { id, h, v, quant, dc: 0, ac: 0, plane: Vec::new(), width: 0, height: 0 });
+[0m     }
+     // Allocate each component plane now, with the exact block-padded size the
+     // decoder will fill. This is the only large allocation besides the result.
+Diff in \\?\D:\TigerOS_main\crates\stoat-client-apps\src\apps\jpeg.rs:593:
+                 component.plane[sy * component.width as usize + sx]
+             };
+             let pixel = if color {
+[31m-                let (r, g, b) = if transform == 0 {
+[0m[31m-                    (sample(0), sample(1), sample(2))
+[0m[31m-                } else {
+[0m[31m-                    ycbcr_to_rgb(sample(0), sample(1), sample(2))
+[0m[31m-                };
+[0m[32m+                let (r, g, b) =
+[0m[32m+                    if transform == 0 { (sample(0), sample(1), sample(2)) } else { ycbcr_to_rgb(sample(0), sample(1), sample(2)) };
+[0m                 (0xFFu32 << 24) | (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)
+             } else {
+                 let v = u32::from(sample(0));
+Diff in \\?\D:\TigerOS_main\crates\stoat-client-apps\src\apps\pdf.rs:189:
+             }
+         }
+         renderer.run(&content)?;
+[31m-        Ok(RenderedPage {
+[0m[31m-            surface: renderer.surface,
+[0m[31m-            width,
+[0m[31m-            height,
+[0m[31m-            warnings: renderer.warnings,
+[0m[31m-        })
+[0m[32m+        Ok(RenderedPage { surface: renderer.surface, width, height, warnings: renderer.warnings })
+[0m     }
+ 
+     fn resolve(&self, object: &Obj) -> Obj {
+Diff in \\?\D:\TigerOS_main\crates\stoat-client-apps\src\apps\pdf.rs:224:
+ 
+     fn encrypted(&self) -> bool {
+         self.objects.values().any(|object| {
+[31m-            object
+[0m[31m-                .get("Encrypt")
+[0m[31m-                .is_some()
+[0m[31m-                || object.get("Type").is_some_and(|kind| matches!(kind, Obj::Name(name) if name == "Encrypt"))
+[0m[32m+            object.get("Encrypt").is_some() || object.get("Type").is_some_and(|kind| matches!(kind, Obj::Name(name) if name == "Encrypt"))
+[0m         })
+     }
+ 
+Diff in \\?\D:\TigerOS_main\crates\stoat-client-apps\src\apps\pdf.rs:237:
+         }
+         let node = self.resolve(&node);
+         let Some(dict) = node.dict() else { return Ok(()) };
+[31m-        let media = dict
+[0m[31m-            .iter()
+[0m[31m-            .find(|(key, _)| key == "MediaBox")
+[0m[31m-            .and_then(|(_, value)| self.number_array(value))
+[0m[31m-            .or(inherited_media);
+[0m[31m-        let resources = dict.iter().find(|(key, _)| key == "Resources").map(|(_, value)| self.resolve(value)).unwrap_or(inherited_resources);
+[0m[31m-        let kind = dict
+[0m[31m-            .iter()
+[0m[31m-            .find(|(key, _)| key == "Type")
+[0m[31m-            .and_then(|(_, value)| match self.resolve(value) {
+[0m[31m-                Obj::Name(name) => Some(name),
+[0m[31m-                _ => None,
+[0m[31m-            });
+[0m[32m+        let media = dict.iter().find(|(key, _)| key == "MediaBox").and_then(|(_, value)| self.number_array(value)).or(inherited_media);
+[0m[32m+        let resources =
+[0m[32m+            dict.iter().find(|(key, _)| key == "Resources").map(|(_, value)| self.resolve(value)).unwrap_or(inherited_resources);
+[0m[32m+        let kind = dict.iter().find(|(key, _)| key == "Type").and_then(|(_, value)| match self.resolve(value) {
+[0m[32m+            Obj::Name(name) => Some(name),
+[0m[32m+            _ => None,
+[0m[32m+        });
+[0m         if kind.as_deref() == Some("Pages") {
+             if let Some(kids) = dict.iter().find(|(key, _)| key == "Kids").map(|(_, value)| self.resolve(value)) {
+                 if let Obj::Array(kids) = kids {
+Diff in \\?\D:\TigerOS_main\crates\stoat-client-apps\src\apps\pdf.rs:284:
+         ids.sort_unstable();
+         for id in ids {
+             let object = self.objects.get(&id).cloned().unwrap_or(Obj::Null);
+[31m-            if object
+[0m[31m-                .get("Type")
+[0m[31m-                .is_some_and(|kind| matches!(kind, Obj::Name(name) if name == "Page"))
+[0m[31m-            {
+[0m[32m+            if object.get("Type").is_some_and(|kind| matches!(kind, Obj::Name(name) if name == "Page")) {
+[0m                 let resources = object.get("Resources").cloned().unwrap_or(Obj::Null);
+                 let media = object.get("MediaBox").and_then(|value| self.number_array(value)).unwrap_or([0.0, 0.0, 612.0, 792.0]);
+                 let contents = match object.get("Contents").map(|value| self.resolve(value)) {
+Diff in \\?\D:\TigerOS_main\crates\stoat-client-apps\src\apps\pdf.rs:308:
+         if self.pages.is_empty() {
+             return Err(String::from("PDF has no pages"));
+         }
+[31m-        let document = Self { objects: core::mem::take(&mut self.objects), pages: core::mem::take(&mut self.pages), warnings: core::mem::take(&mut self.warnings) };
+[0m[32m+        let document = Self {
+[0m[32m+            objects: core::mem::take(&mut self.objects),
+[0m[32m+            pages: core::mem::take(&mut self.pages),
+[0m[32m+            warnings: core::mem::take(&mut self.warnings),
+[0m[32m+        };
+[0m         Ok(document)
+     }
+ 
+Diff in \\?\D:\TigerOS_main\crates\stoat-client-apps\src\apps\pdf.rs:329:
+     }
+ 
+     fn decode_stream(&self, stream: &Stream, max: usize) -> Result<Vec<u8>, String> {
+[31m-        let filter = stream
+[0m[31m-            .dict
+[0m[31m-            .iter()
+[0m[31m-            .find(|(key, _)| key == "Filter")
+[0m[31m-            .map(|(_, value)| self.resolve(value));
+[0m[32m+        let filter = stream.dict.iter().find(|(key, _)| key == "Filter").map(|(_, value)| self.resolve(value));
+[0m         let filters: Vec<String> = match filter {
+             Some(Obj::Name(name)) => vec![name],
+             Some(Obj::Array(items)) => items
+Diff in \\?\D:\TigerOS_main\crates\stoat-client-apps\src\apps\pdf.rs:437:
+             .objects
+             .iter()
+             .filter_map(|(id, object)| {
+[31m-                object
+[0m[31m-                    .get("Type")
+[0m[31m-                    .is_some_and(|kind| matches!(kind, Obj::Name(name) if name == "ObjStm"))
+[0m[31m-                    .then_some(*id)
+[0m[32m+                object.get("Type").is_some_and(|kind| matches!(kind, Obj::Name(name) if name == "ObjStm")).then_some(*id)
+[0m             })
+             .collect();
+         for id in ids {
+Diff in \\?\D:\TigerOS_main\crates\stoat-client-apps\src\apps\pdf.rs:550:
+                     if data_start < data.len() && data[data_start] == b'\n' {
+                         data_start += 1;
+                     }
+[31m-                    let length = dict
+[0m[31m-                        .iter()
+[0m[31m-                        .find(|(key, _)| key == "Length")
+[0m[31m-                        .and_then(|(_, value)| match value {
+[0m[31m-                            Obj::Num(value) if *value >= 0.0 => Some(*value as usize),
+[0m[31m-                            _ => None,
+[0m[31m-                        });
+[0m[32m+                    let length = dict.iter().find(|(key, _)| key == "Length").and_then(|(_, value)| match value {
+[0m[32m+                        Obj::Num(value) if *value >= 0.0 => Some(*value as usize),
+[0m[32m+                        _ => None,
+[0m[32m+                    });
+[0m                     let (body, next) = if let Some(length) = length.filter(|length| data_start + *length <= data.len()) {
+                         (data[data_start..data_start + length].to_vec(), data_start + length)
+                     } else if let Some(rel) = find(&data[data_start..], b"endstream") {
+Diff in \\?\D:\TigerOS_main\crates\stoat-client-apps\src\apps\pdf.rs:917:
+         Self { e: x, f: y, ..Self::IDENTITY }
+     }
+     fn page(media: &[f32; 4], scale: f32) -> Self {
+[31m-        Mat {
+[0m[31m-            a: scale,
+[0m[31m-            b: 0.0,
+[0m[31m-            c: 0.0,
+[0m[31m-            d: -scale,
+[0m[31m-            e: -media[0] * scale,
+[0m[31m-            f: media[3] * scale,
+[0m[31m-        }
+[0m[32m+        Mat { a: scale, b: 0.0, c: 0.0, d: -scale, e: -media[0] * scale, f: media[3] * scale }
+[0m     }
+ }
+ 
+Diff in \\?\D:\TigerOS_main\crates\stoat-client-apps\src\apps\pdf.rs:1015:
+                 break;
+             }
+             let byte = content[lexer.at];
+[31m-            if byte == b'/' || byte == b'(' || byte == b'[' || byte == b'<' || byte == b'.' || byte == b'+' || byte == b'-' || byte.is_ascii_digit() {
+[0m[32m+            if byte == b'/'
+[0m[32m+                || byte == b'('
+[0m[32m+                || byte == b'['
+[0m[32m+                || byte == b'<'
+[0m[32m+                || byte == b'.'
+[0m[32m+                || byte == b'+'
+[0m[32m+                || byte == b'-'
+[0m[32m+                || byte.is_ascii_digit()
+[0m[32m+            {
+[0m                 if let Some(value) = lexer.value(0) {
+                     operands.push(value);
+                     continue;
+Diff in \\?\D:\TigerOS_main\crates\stoat-client-apps\src\apps\pdf.rs:1104:
+                     }
+                 }
+                 "v" | "y" => {
+[31m-                    if let (Some(x2), Some(y2), Some(x3), Some(y3)) = (self.num(&operands, 0), self.num(&operands, 1), self.num(&operands, 2), self.num(&operands, 3)) {
+[0m[32m+                    if let (Some(x2), Some(y2), Some(x3), Some(y3)) =
+[0m[32m+                        (self.num(&operands, 0), self.num(&operands, 1), self.num(&operands, 2), self.num(&operands, 3))
+[0m[32m+                    {
+[0m                         let p0 = current.last().copied().unwrap_or((x2, y2));
+                         for step in 1..=8 {
+                             let t = step as f32 / 8.0;
+Diff in \\?\D:\TigerOS_main\crates\stoat-client-apps\src\apps\pdf.rs:1116:
+                     }
+                 }
+                 "re" => {
+[31m-                    if let (Some(x), Some(y), Some(w), Some(h)) = (self.num(&operands, 0), self.num(&operands, 1), self.num(&operands, 2), self.num(&operands, 3)) {
+[0m[32m+                    if let (Some(x), Some(y), Some(w), Some(h)) =
+[0m[32m+                        (self.num(&operands, 0), self.num(&operands, 1), self.num(&operands, 2), self.num(&operands, 3))
+[0m[32m+                    {
+[0m                         self.finish_subpath(&mut subpaths, &mut current, &mut closed, false);
+                         current = vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)];
+                         closed.push(true);
+Diff in \\?\D:\TigerOS_main\crates\stoat-client-apps\src\apps\pdf.rs:1285:
+             for pair in path.windows(2) {
+                 let (x0, y0) = self.ctm.apply(pair[0].0, pair[0].1);
+                 let (x1, y1) = self.ctm.apply(pair[1].0, pair[1].1);
+[31m-                canvas.stroke_line(stoat_gfx::geom::Point::new(x0.round() as i32, y0.round() as i32), stoat_gfx::geom::Point::new(x1.round() as i32, y1.round() as i32), width, self.stroke);
+[0m[32m+                canvas.stroke_line(
+[0m[32m+                    stoat_gfx::geom::Point::new(x0.round() as i32, y0.round() as i32),
+[0m[32m+                    stoat_gfx::geom::Point::new(x1.round() as i32, y1.round() as i32),
+[0m[32m+                    width,
+[0m[32m+                    self.stroke,
+[0m[32m+                );
+[0m             }
+         }
+     }
+Diff in \\?\D:\TigerOS_main\crates\stoat-client-apps\src\apps\pdf.rs:1383:
+             let text = ch.encode_utf8(&mut buffer);
+             let mut canvas = self.surface.canvas();
+             canvas.draw_text_baseline(face, x.round() as i32, y.round() as i32 - 1, text, color);
+[31m-            self.text_x += (font.width(code) * self.font_size + self.char_spacing + if byte == b' ' { self.word_spacing } else { 0.0 }) * self.hscale;
+[0m[32m+            self.text_x +=
+[0m[32m+                (font.width(code) * self.font_size + self.char_spacing + if byte == b' ' { self.word_spacing } else { 0.0 }) * self.hscale;
+[0m         }
+     }
+ 
+Diff in \\?\D:\TigerOS_main\crates\stoat-client-apps\src\apps\pdf.rs:1419:
+                 if let Some(resources) = stream.dict.iter().find(|(key, _)| key == "Resources").map(|(_, value)| value.clone()) {
+                     self.resources = resources;
+                 }
+[31m-                let matrix = stream
+[0m[31m-                    .dict
+[0m[31m-                    .iter()
+[0m[31m-                    .find(|(key, _)| key == "Matrix")
+[0m[31m-                    .and_then(|(_, value)| match self.doc.resolve(value) {
+[0m[31m-                        Obj::Array(items) => {
+[0m[31m-                            let values: Vec<f32> = items
+[0m[31m-                                .iter()
+[0m[31m-                                .filter_map(|item| match self.doc.resolve(item) {
+[0m[31m-                                    Obj::Num(value) => Some(value),
+[0m[31m-                                    _ => None,
+[0m[31m-                                })
+[0m[31m-                                .collect();
+[0m[31m-                            (values.len() >= 6).then(|| Mat::new(&values))
+[0m[31m-                        }
+[0m[31m-                        _ => None,
+[0m[31m-                    });
+[0m[32m+                let matrix = stream.dict.iter().find(|(key, _)| key == "Matrix").and_then(|(_, value)| match self.doc.resolve(value) {
+[0m[32m+                    Obj::Array(items) => {
+[0m[32m+                        let values: Vec<f32> = items
+[0m[32m+                            .iter()
+[0m[32m+                            .filter_map(|item| match self.doc.resolve(item) {
+[0m[32m+                                Obj::Num(value) => Some(value),
+[0m[32m+                                _ => None,
+[0m[32m+                            })
+[0m[32m+                            .collect();
+[0m[32m+                        (values.len() >= 6).then(|| Mat::new(&values))
+[0m[32m+                    }
+[0m[32m+                    _ => None,
+[0m[32m+                });
+[0m                 let old_ctm = self.ctm;
+                 if let Some(matrix) = matrix {
+                     self.ctm = matrix.mul(self.ctm);
+Diff in \\?\D:\TigerOS_main\crates\stoat-client-apps\src\apps\pdf.rs:1517:
+             if raw.len() < needed {
+                 return Err(String::from("truncated PDF image samples"));
+             }
+[31m-            let mut surface = Surface::try_new(width as i32, height as i32).map_err(|_| String::from("out of memory decoding PDF image"))?;
+[0m[32m+            let mut surface =
+[0m[32m+                Surface::try_new(width as i32, height as i32).map_err(|_| String::from("out of memory decoding PDF image"))?;
+[0m             let pixels = surface.pixels_mut();
+             for i in 0..width as usize * height as usize {
+                 let value = match channels {
+Diff in \\?\D:\TigerOS_main\crates\stoat-client-apps\src\apps\pdf.rs:1591:
+ }
+ fn win_ansi(byte: u8) -> char {
+     match byte {
+[31m-        0x80 => '€', 0x82 => '‚', 0x83 => 'ƒ', 0x84 => '„', 0x85 => '…', 0x86 => '†', 0x87 => '‡', 0x88 => 'ˆ',
+[0m[31m-        0x89 => '‰', 0x8A => 'Š', 0x8B => '‹', 0x8C => 'Œ', 0x8E => 'Ž', 0x91 => '‘', 0x92 => '’', 0x93 => '“',
+[0m[31m-        0x94 => '”', 0x95 => '•', 0x96 => '–', 0x97 => '—', 0x98 => '˜', 0x99 => '™', 0x9A => 'š', 0x9B => '›',
+[0m[31m-        0x9C => 'œ', 0x9E => 'ž', 0x9F => 'Ÿ', _ => byte as char,
+[0m[32m+        0x80 => '€',
+[0m[32m+        0x82 => '‚',
+[0m[32m+        0x83 => 'ƒ',
+[0m[32m+        0x84 => '„',
+[0m[32m+        0x85 => '…',
+[0m[32m+        0x86 => '†',
+[0m[32m+        0x87 => '‡',
+[0m[32m+        0x88 => 'ˆ',
+[0m[32m+        0x89 => '‰',
+[0m[32m+        0x8A => 'Š',
+[0m[32m+        0x8B => '‹',
+[0m[32m+        0x8C => 'Œ',
+[0m[32m+        0x8E => 'Ž',
+[0m[32m+        0x91 => '‘',
+[0m[32m+        0x92 => '’',
+[0m[32m+        0x93 => '“',
+[0m[32m+        0x94 => '”',
+[0m[32m+        0x95 => '•',
+[0m[32m+        0x96 => '–',
+[0m[32m+        0x97 => '—',
+[0m[32m+        0x98 => '˜',
+[0m[32m+        0x99 => '™',
+[0m[32m+        0x9A => 'š',
+[0m[32m+        0x9B => '›',
+[0m[32m+        0x9C => 'œ',
+[0m[32m+        0x9E => 'ž',
+[0m[32m+        0x9F => 'Ÿ',
+[0m[32m+        _ => byte as char,
+[0m     }
+ }
+ 
+Incorrect newline style in \\?\D:\TigerOS_main\crates\stoat-client-apps\src\fs.rs
+Incorrect newline style in \\?\D:\TigerOS_main\crates\stoat-client-apps\src\lib.rs
+Diff in \\?\D:\TigerOS_main\crates\stoat-gfx\src\glass.rs:362:
+     use super::*;
+     use crate::canvas::Surface;
+ 
+[31m-    const PARAMS: GlassParams =
+[0m[31m-        GlassParams { shift: 2, radius: 2, passes: 2, tint: Color::rgba(0, 0, 0, 0), adapt: 0, max_tint: 0, saturation: 256, contrast: 256 };
+[0m[32m+    const PARAMS: GlassParams = GlassParams {
+[0m[32m+        shift: 2,
+[0m[32m+        radius: 2,
+[0m[32m+        passes: 2,
+[0m[32m+        tint: Color::rgba(0, 0, 0, 0),
+[0m[32m+        adapt: 0,
+[0m[32m+        max_tint: 0,
+[0m[32m+        saturation: 256,
+[0m[32m+        contrast: 256,
+[0m[32m+    };
+[0m 
+     fn checker(w: i32, h: i32) -> Surface {
+         let mut s = Surface::new(w, h);
+Diff in \\?\D:\TigerOS_main\crates\stoat-protocol\src\lib.rs:216:
+     if text.len() > MAX_FILE_TRANSFER_BYTES {
+         return Err(FileTransferError::TooLarge);
+     }
+[31m-    let rest = text.strip_prefix(FILE_TRANSFER_PREFIX).or_else(|| text.strip_prefix(LEGACY_FILE_TRANSFER_PREFIX)).ok_or(FileTransferError::Prefix)?;
+[0m[32m+    let rest = text
+[0m[32m+        .strip_prefix(FILE_TRANSFER_PREFIX)
+[0m[32m+        .or_else(|| text.strip_prefix(LEGACY_FILE_TRANSFER_PREFIX))
+[0m[32m+        .ok_or(FileTransferError::Prefix)?;
+[0m     let (operation, paths) = rest.split_once('\n').ok_or(FileTransferError::Count)?;
+     let operation = match operation {
+         "move" => TRANSFER_MOVE,
+Diff in \\?\D:\TigerOS_main\crates\stoat-util\src\assoc.rs:29:
+ 
+ /// Extensions (lowercase, no dot) of plain-text formats.
+ const TEXT: &[&str] = &[
+[31m-    "txt", "md", "markdown", "log", "conf", "cfg", "ini", "toml", "json", "yaml", "yml", "tsv", "rs", "c", "h", "py", "sh", "js",
+[0m[31m-    "html", "css", "xml", "rst", "tex", "diff", "patch",
+[0m[32m+    "txt", "md", "markdown", "log", "conf", "cfg", "ini", "toml", "json", "yaml", "yml", "tsv", "rs", "c", "h", "py", "sh", "js", "html",
+[0m[32m+    "css", "xml", "rst", "tex", "diff", "patch",
+[0m ];
+ 
+ /// Extensions of formats that are not text and have no viewer yet.
+Diff in \\?\D:\TigerOS_main\crates\stoat-util\src\assoc.rs:37:
+ const BINARY: &[&str] = &[
+[31m-    "gif", "ico", "webp", "gz", "tar", "xz", "7z", "bin", "img", "iso", "o", "a", "so", "dll", "ttf", "otf", "wav",
+[0m[31m-    "mp3", "mp4", "ogg", "ppm",
+[0m[32m+    "gif", "ico", "webp", "gz", "tar", "xz", "7z", "bin", "img", "iso", "o", "a", "so", "dll", "ttf", "otf", "wav", "mp3", "mp4", "ogg",
+[0m[32m+    "ppm",
+[0m ];
+ 
+ /// Whether the name has an extension the Image Viewer decodes. The viewer and
+Diff in \\?\D:\TigerOS_main\crates\stoat-util\src\assoc.rs:67:
+         Some(Handler::WindowsProgram)
+     } else if extension.eq_ignore_ascii_case("zip") {
+         Some(Handler::Archive)
+[31m-    } else if extension.eq_ignore_ascii_case("png") || extension.eq_ignore_ascii_case("bmp") || extension.eq_ignore_ascii_case("jpg") || extension.eq_ignore_ascii_case("jpeg") {
+[0m[32m+    } else if extension.eq_ignore_ascii_case("png")
+[0m[32m+        || extension.eq_ignore_ascii_case("bmp")
+[0m[32m+        || extension.eq_ignore_ascii_case("jpg")
+[0m[32m+        || extension.eq_ignore_ascii_case("jpeg")
+[0m[32m+    {
+[0m         Some(Handler::ImageViewer)
+     } else if extension.eq_ignore_ascii_case("pdf") {
+         Some(Handler::PdfViewer)
+Diff in \\?\D:\TigerOS_main\kernel\src\drivers\bounds.rs:17:
+ /// always request at least one register.
+ pub fn checked_window(start: u64, len: u64, limit: u64) -> Option<Range<u64>> {
+     let end = start.checked_add(len)?;
+[31m-    if end <= limit {
+[0m[31m-        Some(start..end)
+[0m[31m-    } else {
+[0m[31m-        None
+[0m[31m-    }
+[0m[32m+    if end <= limit { Some(start..end) } else { None }
+[0m }
+ 
+ /// NVMe doorbell offset for queue `qid`.
+Diff in \\?\D:\TigerOS_main\kernel\src\drivers\bounds.rs:62:
+ /// and the doorbell window covers slot 0 plus every slot the controller
+ /// advertises. All windows must be dword-aligned, start after the capability
+ /// window, lie inside `bar_bytes`, and not overlap one another.
+[31m-pub fn xhci_layout_ok(
+[0m[31m-    caplength: u64,
+[0m[31m-    max_slots: u8,
+[0m[31m-    max_ports: u8,
+[0m[31m-    rtsoff: u64,
+[0m[31m-    dboff: u64,
+[0m[31m-    bar_bytes: u64,
+[0m[31m-) -> bool {
+[0m[32m+pub fn xhci_layout_ok(caplength: u64, max_slots: u8, max_ports: u8, rtsoff: u64, dboff: u64, bar_bytes: u64) -> bool {
+[0m     if caplength < 0x40 || caplength % 4 != 0 || max_slots == 0 || rtsoff % 4 != 0 || dboff % 4 != 0 {
+         return false;
+     }
+Diff in \\?\D:\TigerOS_main\kernel\src\drivers\bounds.rs:141:
+         assert!(selftest());
+     }
+ }
+[31m-
+[0m 
+Diff in \\?\D:\TigerOS_main\crates\stoat-vfs\src\zip.rs:303:
+             let local_offset = u32_at(&bytes, pos + 42)? as usize;
+             let name_start = pos + CENTRAL_HEADER;
+             let name_end = name_start.checked_add(name_len).ok_or(ZipError::Truncated)?;
+[31m-            let next = name_end
+[0m[31m-                .checked_add(extra_len)
+[0m[31m-                .and_then(|p| p.checked_add(comment_len))
+[0m[31m-                .ok_or(ZipError::Truncated)?;
+[0m[32m+            let next = name_end.checked_add(extra_len).and_then(|p| p.checked_add(comment_len)).ok_or(ZipError::Truncated)?;
+[0m             if next > cd_end {
+                 return Err(ZipError::Truncated);
+             }
+Diff in \\?\D:\TigerOS_main\crates\stoat-vfs\src\zip.rs:458:
+ /// compression and CRCs. Only after that succeeds is the destination created
+ /// and files written, so an unsafe or corrupt archive leaves no partial tree.
+ /// Existing files are never replaced.
+[31m-pub fn extract_to<F: FileSystem>(
+[0m[31m-    archive: &Zip,
+[0m[31m-    fs: &mut F,
+[0m[31m-    destination: &str,
+[0m[31m-    limits: ExtractLimits,
+[0m[31m-) -> Result<ExtractStats, ZipError> {
+[0m[32m+pub fn extract_to<F: FileSystem>(archive: &Zip, fs: &mut F, destination: &str, limits: ExtractLimits) -> Result<ExtractStats, ZipError> {
+[0m     if destination.is_empty() || !destination.starts_with('/') {
+         return Err(ZipError::NotWritable);
+     }
+Diff in \\?\D:\TigerOS_main\crates\stoat-vfs\src\zip.rs:703:
+         if offset > u32::MAX as usize {
+             return Err(ZipError::TooLarge);
+         }
+[31m-        let local_len = LOCAL_HEADER
+[0m[31m-            .checked_add(name.len())
+[0m[31m-            .and_then(|n| n.checked_add(body.len()))
+[0m[31m-            .ok_or(ZipError::TooLarge)?;
+[0m[32m+        let local_len = LOCAL_HEADER.checked_add(name.len()).and_then(|n| n.checked_add(body.len())).ok_or(ZipError::TooLarge)?;
+[0m         self.reserve(local_len)?;
+         push_u32(&mut self.out, LOCAL_SIGNATURE);
+         push_u16(&mut self.out, 20);
+Diff in \\?\D:\TigerOS_main\crates\stoat-vfs\src\zip.rs:722:
+         self.out.extend_from_slice(name.as_bytes());
+         self.out.extend_from_slice(body);
+ 
+[31m-        let central_len = CENTRAL_HEADER
+[0m[31m-            .checked_add(name.len())
+[0m[31m-            .ok_or(ZipError::TooLarge)?;
+[0m[32m+        let central_len = CENTRAL_HEADER.checked_add(name.len()).ok_or(ZipError::TooLarge)?;
+[0m         let total = self.central.len().checked_add(central_len).ok_or(ZipError::TooLarge)?;
+         if total > self.limit {
+             return Err(ZipError::TooLarge);
+Incorrect newline style in \\?\D:\TigerOS_main\kernel\src\bench.rs
+Diff in \\?\D:\TigerOS_main\kernel\src\boot\mod.rs:301:
+     });
+ 
+     let initramfs = MODULES.response().and_then(|resp| resp.modules().find(|m| m.path().ends_with("initramfs.tar")).map(|m| m.data()));
+[31m-    let browser_package = MODULES
+[0m[31m-        .response()
+[0m[31m-        .and_then(|resp| resp.modules().find(|m| m.path().ends_with("stoat-browser.sapp.z")).map(|m| m.data()));
+[0m[32m+    let browser_package =
+[0m[32m+        MODULES.response().and_then(|resp| resp.modules().find(|m| m.path().ends_with("stoat-browser.sapp.z")).map(|m| m.data()));
+[0m     #[cfg(feature = "installer-target")]
+     let install_image = MODULES.response().and_then(|resp| resp.modules().find(|m| m.path().ends_with("install.img")).map(|m| m.data()));
+     #[cfg(feature = "installer-target")]
+Diff in \\?\D:\TigerOS_main\kernel\src\desktop\glass_lab.rs:88:
+     /// The union of the moving tile's old and new positions, plus the glass
+     /// reach needed to repaint the frosted group over it exactly.
+     pub fn motion_extent(&self, screen: Rect) -> Rect {
+[31m-        Rect::new(
+[0m[31m-            screen.x + screen.w * 350 / 1280,
+[0m[31m-            screen.y + screen.h * 175 / 800,
+[0m[31m-            screen.w * 128 / 1280,
+[0m[31m-            screen.h * 118 / 800,
+[0m[31m-        )
+[0m[31m-        .outset(36)
+[0m[32m+        Rect::new(screen.x + screen.w * 350 / 1280, screen.y + screen.h * 175 / 800, screen.w * 128 / 1280, screen.h * 118 / 800).outset(36)
+[0m     }
+ 
+     /// A ping-pong offset in [-18, 18] x [-10, 10].
+Diff in \\?\D:\TigerOS_main\kernel\src\desktop\glass_lab.rs:114:
+         let h = screen.h;
+         let ink = if self.light { Color::hex(0x111827) } else { Color::hex(0xF5F7FB) };
+         let dim = if self.light { Color::hex(0x4A5568) } else { Color::hex(0xC1C9D8) };
+[31m-        let (top, bottom) = if self.light {
+[0m[31m-            (Color::hex(0xF7F3EC), Color::hex(0xDCE7F2))
+[0m[31m-        } else {
+[0m[31m-            (Color::hex(0x070B16), Color::hex(0x10192C))
+[0m[31m-        };
+[0m[32m+        let (top, bottom) =
+[0m[32m+            if self.light { (Color::hex(0xF7F3EC), Color::hex(0xDCE7F2)) } else { (Color::hex(0x070B16), Color::hex(0x10192C)) };
+[0m         canvas.fill_rect_paint(screen, Paint::Vertical(top, bottom));
+ 
+         // Broad colour wells, deliberately saturated: the body blur turns them
+Diff in \\?\D:\TigerOS_main\kernel\src\desktop\glass_lab.rs:161:
+         for i in 0..7 {
+             canvas.fill_circle(mx + 6 + i, my + 6 + i, 1, search_ink);
+         }
+[31m-        canvas.draw_text_in(Fonts::BODY, Rect::new(search.x + 64, search.y, search.w - 96, search.h), Align::Left, "Search apps, files and actions", Color::WHITE.with_alpha(186));
+[0m[32m+        canvas.draw_text_in(
+[0m[32m+            Fonts::BODY,
+[0m[32m+            Rect::new(search.x + 64, search.y, search.w - 96, search.h),
+[0m[32m+            Align::Left,
+[0m[32m+            "Search apps, files and actions",
+[0m[32m+            Color::WHITE.with_alpha(186),
+[0m[32m+        );
+[0m         glass::light(
+             canvas,
+             search,
+Diff in \\?\D:\TigerOS_main\kernel\src\desktop\glass_lab.rs:186:
+         let note = Rect::new(w / 2 - 220, card_y + card_h + 34, 440, 42);
+         glass::shadow(canvas, note, 21, Material::Smoked, 190);
+         glass::frost(canvas, note, 21, Material::Smoked);
+[31m-        canvas.draw_text_in(Fonts::SMALL, note, Align::Center, "Drag a window across the glass to see it refract", Color::WHITE.with_alpha(190));
+[0m[32m+        canvas.draw_text_in(
+[0m[32m+            Fonts::SMALL,
+[0m[32m+            note,
+[0m[32m+            Align::Center,
+[0m[32m+            "Drag a window across the glass to see it refract",
+[0m[32m+            Color::WHITE.with_alpha(190),
+[0m[32m+        );
+[0m         glass::light(canvas, note, 21, Material::Smoked, Touch::default());
+ 
+         // A faint wash keeps the reference's dark field from looking flat while
+Diff in \\?\D:\TigerOS_main\kernel\src\desktop\glass_lab.rs:216:
+         glass::frost(canvas, rect, 30, material);
+         let header = Rect::new(rect.x + 28, rect.y + 18, rect.w - 56, 36);
+         canvas.draw_text_in(Fonts::HEADING, header, Align::Left, title, ink);
+[31m-        canvas.draw_text_in(
+[0m[31m-            Fonts::CAPTION,
+[0m[31m-            Rect::new(header.x + 2, header.y + 28, header.w, 20),
+[0m[31m-            Align::Left,
+[0m[31m-            material_name,
+[0m[31m-            dim,
+[0m[31m-        );
+[0m[32m+        canvas.draw_text_in(Fonts::CAPTION, Rect::new(header.x + 2, header.y + 28, header.w, 20), Align::Left, material_name, dim);
+[0m         let columns = 3;
+         let cell_w = (rect.w - 56) / columns;
+         let start_y = rect.y + 84;
+Diff in \\?\D:\TigerOS_main\kernel\src\desktop\glass_lab.rs:237:
+         glass::light(canvas, rect, 30, material, Touch::default());
+     }
+ }
+[32m+
+[0mDiff in \\?\D:\TigerOS_main\kernel\src\desktop\mod.rs:1742:
+     /// client surface alone. Only true while no overlay or moving UI can be
+     /// intersecting the region, so the shortcut never has to draw chrome.
+     fn content_only(&self, rect: Rect) -> bool {
+[31m-        self.wm.cached_content(rect)
+[0m[31m-            && !self.taskbar.panel().intersects(&rect)
+[0m[31m-            && self.panel_tick_clear(rect)
+[0m[32m+        self.wm.cached_content(rect) && !self.taskbar.panel().intersects(&rect) && self.panel_tick_clear(rect)
+[0m     }
+ 
+     /// Signature of everything baked into the panel body: window geometry,
+Diff in \\?\D:\TigerOS_main\kernel\src\desktop\mod.rs:1937:
+             }
+         }
+         let chrome_ended = crate::time::tsc_now();
+[31m-        self.last_chrome_alloc = crate::memory::heap::desktop_allocations().saturating_sub(alloc_windows_desktop).saturating_sub(self.last_window_alloc);
+[0m[32m+        self.last_chrome_alloc =
+[0m[32m+            crate::memory::heap::desktop_allocations().saturating_sub(alloc_windows_desktop).saturating_sub(self.last_window_alloc);
+[0m         crate::latency::note_paint(crate::latency::PAINT_CHROME_CURSOR, chrome_ended.saturating_sub(cursor_started) / per_us);
+         crate::latency::note_paint(crate::latency::PAINT_CHROME, chrome_ended.saturating_sub(chrome_started) / per_us);
+     }
+Diff in \\?\D:\TigerOS_main\kernel\src\drivers\bounds.rs:17:
+ /// always request at least one register.
+ pub fn checked_window(start: u64, len: u64, limit: u64) -> Option<Range<u64>> {
+     let end = start.checked_add(len)?;
+[31m-    if end <= limit {
+[0m[31m-        Some(start..end)
+[0m[31m-    } else {
+[0m[31m-        None
+[0m[31m-    }
+[0m[32m+    if end <= limit { Some(start..end) } else { None }
+[0m }
+ 
+ /// NVMe doorbell offset for queue `qid`.
+Diff in \\?\D:\TigerOS_main\kernel\src\drivers\bounds.rs:62:
+ /// and the doorbell window covers slot 0 plus every slot the controller
+ /// advertises. All windows must be dword-aligned, start after the capability
+ /// window, lie inside `bar_bytes`, and not overlap one another.
+[31m-pub fn xhci_layout_ok(
+[0m[31m-    caplength: u64,
+[0m[31m-    max_slots: u8,
+[0m[31m-    max_ports: u8,
+[0m[31m-    rtsoff: u64,
+[0m[31m-    dboff: u64,
+[0m[31m-    bar_bytes: u64,
+[0m[31m-) -> bool {
+[0m[32m+pub fn xhci_layout_ok(caplength: u64, max_slots: u8, max_ports: u8, rtsoff: u64, dboff: u64, bar_bytes: u64) -> bool {
+[0m     if caplength < 0x40 || caplength % 4 != 0 || max_slots == 0 || rtsoff % 4 != 0 || dboff % 4 != 0 {
+         return false;
+     }
+Diff in \\?\D:\TigerOS_main\kernel\src\drivers\bounds.rs:141:
+         assert!(selftest());
+     }
+ }
+[31m-
+[0m 
+Diff in \\?\D:\TigerOS_main\kernel\src\drivers\xhci.rs:21:
+ use stoat_input::mouse::{Buttons, Pointer, PointerKind, RawMouse};
+ use stoat_input::{InputEvent, KeyEvent, Modifiers};
+ 
+[32m+use crate::drivers::bounds;
+[0m use crate::drivers::dma::DmaBuffer;
+ use crate::input;
+[31m-use crate::drivers::bounds;
+[0m use crate::pci::{self, Bar, Claim as PciClaim};
+ use crate::sync::SpinLock;
+ 
+Diff in \\?\D:\TigerOS_main\kernel\src\drivers\xhci.rs:573:
+         let code = event[2] >> 24;
+         let slot = (event[3] >> 24) as u8;
+         if code != COMPLETION_SUCCESS || slot == 0 || slot > self.max_slots {
+[31m-            crate::log::warn!(
+[0m[31m-                "xhci",
+[0m[31m-                "Enable Slot failed: completion={code} slot={slot} max_slots={}",
+[0m[31m-                self.max_slots
+[0m[31m-            );
+[0m[32m+            crate::log::warn!("xhci", "Enable Slot failed: completion={code} slot={slot} max_slots={}", self.max_slots);
+[0m             return None;
+         }
+         Some(slot)
+Diff in \\?\D:\TigerOS_main\kernel\src\main.rs:345:
+             let frame_started = time::tsc_now();
+             let switches_before = process::context_switches();
+             let damage_px = damage.iter().map(|r| r.area() as u64).sum::<u64>();
+[31m-            latency::note_damage(
+[0m[31m-                damage.len() as u64,
+[0m[31m-                damage_px,
+[0m[31m-                damage.iter().fold(Rect::default(), |acc, r| acc.union(r)).area() as u64,
+[0m[31m-            );
+[0m[32m+            latency::note_damage(damage.len() as u64, damage_px, damage.iter().fold(Rect::default(), |acc, r| acc.union(r)).area() as u64);
+[0m             {
+                 desktop.paint_regions(damage, &mut regions_scratch);
+                 let mut canvas = display.canvas();
+Diff in \\?\D:\TigerOS_main\kernel\src\process\debug.rs:180:
+         self.tasks[index].frame = Some(*frame);
+         self.tasks[index].state = State::DebugStop;
+         let pid = self.tasks[index].pid;
+[31m-        crate::log::info!("trace", "stop pid={pid} event={} rip={:#x} vector={} fault={:#x}", stop.event, stop.rip, stop.vector, stop.fault_addr);
+[0m[32m+        crate::log::info!(
+[0m[32m+            "trace",
+[0m[32m+            "stop pid={pid} event={} rip={:#x} vector={} fault={:#x}",
+[0m[32m+            stop.event,
+[0m[32m+            stop.rip,
+[0m[32m+            stop.vector,
+[0m[32m+            stop.fault_addr
+[0m[32m+        );
+[0m         self.trace_wake(pid);
+     }
+ 
+Diff in \\?\D:\TigerOS_main\kernel\src\process\debug.rs:389:
+             trace.stop = None;
+             trace.reported = false;
+         }
+[31m-        crate::log::info!(
+[0m[31m-            "trace",
+[0m[31m-            "resume pid={} step={} from_rip={:#x} stop_event={}",
+[0m[31m-            pid,
+[0m[31m-            step,
+[0m[31m-            rip,
+[0m[31m-            stop.event
+[0m[31m-        );
+[0m[32m+        crate::log::info!("trace", "resume pid={} step={} from_rip={:#x} stop_event={}", pid, step, rip, stop.event);
+[0m         self.tasks[target].state = State::Runnable;
+         self.prefer = Some(target);
+         super::ksched::request_switch();
+Diff in \\?\D:\TigerOS_main\kernel\src\process\debug.rs:426:
+             error: 0,
+         });
+         let words = [
+[31m-            frame.r15, frame.r14, frame.r13, frame.r12, frame.r11, frame.r10, frame.r9, frame.r8, frame.rdi, frame.rsi, frame.rbp,
+[0m[31m-            frame.rbx, frame.rdx, frame.rcx, frame.rax, frame.rip, frame.rflags, frame.rsp, frame.cs, frame.ss, stop.vector,
+[0m[31m-            frame.error_code, stop.fault_addr, self.tasks[target].fs_base,
+[0m[32m+            frame.r15,
+[0m[32m+            frame.r14,
+[0m[32m+            frame.r13,
+[0m[32m+            frame.r12,
+[0m[32m+            frame.r11,
+[0m[32m+            frame.r10,
+[0m[32m+            frame.r9,
+[0m[32m+            frame.r8,
+[0m[32m+            frame.rdi,
+[0m[32m+            frame.rsi,
+[0m[32m+            frame.rbp,
+[0m[32m+            frame.rbx,
+[0m[32m+            frame.rdx,
+[0m[32m+            frame.rcx,
+[0m[32m+            frame.rax,
+[0m[32m+            frame.rip,
+[0m[32m+            frame.rflags,
+[0m[32m+            frame.rsp,
+[0m[32m+            frame.cs,
+[0m[32m+            frame.ss,
+[0m[32m+            stop.vector,
+[0m[32m+            frame.error_code,
+[0m[32m+            stop.fault_addr,
+[0m[32m+            self.tasks[target].fs_base,
+[0m         ];
+         let mut record = [0u8; debug::REGS_BYTES];
+         for (index, value) in words.into_iter().enumerate() {
+Diff in \\?\D:\TigerOS_main\kernel\src\process\debug.rs:440:
+ 
+     /// `TRACE_READ_MEM(pid, address, buffer, length)`. Reads only while the
+     /// target is stopped, only present pages, and never commits a lazy page.
+[31m-    pub(super) fn trace_read_mem(
+[0m[31m-        &mut self,
+[0m[31m-        tracer_pid: u64,
+[0m[31m-        pid: u64,
+[0m[31m-        address: u64,
+[0m[31m-        buffer: u64,
+[0m[31m-        length: u64,
+[0m[31m-    ) -> Result<i64, i64> {
+[0m[32m+    pub(super) fn trace_read_mem(&mut self, tracer_pid: u64, pid: u64, address: u64, buffer: u64, length: u64) -> Result<i64, i64> {
+[0m         if length == 0 || length > debug::MAX_READ as u64 || buffer == 0 {
+             return Err(-22);
+         }
+Diff in \\?\D:\TigerOS_main\kernel\src\process\debug.rs:496:
+                     return Err(-22);
+                 }
+                 if address != stopped_at {
+[31m-                    if self.tasks[target]
+[0m[31m-                        .space
+[0m[31m-                        .as_mut()
+[0m[31m-                        .ok_or(-14i64)?
+[0m[31m-                        .debug_patch_code(address, &[debug::INT3])
+[0m[31m-                        .is_err()
+[0m[31m-                    {
+[0m[32m+                    if self.tasks[target].space.as_mut().ok_or(-14i64)?.debug_patch_code(address, &[debug::INT3]).is_err() {
+[0m                         crate::log::warn!("trace", "break rejected pid={pid} addr={address:#x}: not executable user code");
+                         return Err(-22);
+                     }
+Diff in \\?\D:\TigerOS_main\kernel\src\process\debug.rs:509:
+                 }
+                 let trace = self.tasks[target].trace.as_mut().ok_or(-1i64)?;
+                 trace.breakpoints.push(Breakpoint { addr: address, original: original[0], armed: address != stopped_at });
+[31m-                crate::log::info!(
+[0m[31m-                    "trace",
+[0m[31m-                    "break set pid={pid} addr={address:#x} original={:#x} stopped_at={stopped_at:#x}",
+[0m[31m-                    original[0]
+[0m[31m-                );
+[0m[32m+                crate::log::info!("trace", "break set pid={pid} addr={address:#x} original={:#x} stopped_at={stopped_at:#x}", original[0]);
+[0m                 Ok(0)
+             }
+             debug::breakpoint::CLEAR => {
+Diff in \\?\D:\TigerOS_main\kernel\src\process\debug.rs:585:
+         }
+         // Exit records of already-terminal children are no longer collectable.
+         for task in &mut self.tasks {
+[31m-            if task.leader && task.trace.as_ref().is_some_and(|trace| trace.tracer_pid == tracer_pid) && matches!(task.state, State::Terminated(_)) {
+[0m[32m+            if task.leader
+[0m[32m+                && task.trace.as_ref().is_some_and(|trace| trace.tracer_pid == tracer_pid)
+[0m[32m+                && matches!(task.state, State::Terminated(_))
+[0m[32m+            {
+[0m                 task.waited = true;
+             }
+         }
+Diff in \\?\D:\TigerOS_main\kernel\src\process\posix.rs:871:
+     let SpawnRequest { path, name, argv, env, fds, .. } = request;
+     let frame_limit = super::sandbox::default_frame_limit(crate::memory::frames::stats().total_frames);
+     let policy = super::sandbox::Policy::restricted(&root, frame_limit);
+[31m-    let mut options = SpawnOptions { argv, env, cwd: root.clone(), interp: None, fds, console_defaults: false, unpinned: false, trace: false };
+[0m[32m+    let mut options =
+[0m[32m+        SpawnOptions { argv, env, cwd: root.clone(), interp: None, fds, console_defaults: false, unpinned: false, trace: false };
+[0m     s.defer_fs(
+         i,
+         Box::new(move || {
+Diff in \\?\D:\TigerOS_main\kernel\src\process.rs:4560:
+ /// Whether the single desktop task is executing on each CPU. The allocator
+ /// reads this without the scheduler lock to tell a desktop repaint's own
+ /// allocations from another task allocating while it was preempted.
+[31m-static DESKTOP_ACTIVE: [AtomicBool; crate::arch::smp::MAX_CPUS] =
+[0m[31m-    [const { AtomicBool::new(false) }; crate::arch::smp::MAX_CPUS];
+[0m[32m+static DESKTOP_ACTIVE: [AtomicBool; crate::arch::smp::MAX_CPUS] = [const { AtomicBool::new(false) }; crate::arch::smp::MAX_CPUS];
+[0m 
+ pub fn context_switches() -> u64 {
+     CONTEXT_SWITCHES.load(Ordering::Relaxed)
+Diff in \\?\D:\TigerOS_main\userspace\src\stoat_files.rs:4:
+ stoat_rt::entry!(main);
+ extern "C" fn main() -> ! {
+     stoat_client_apps::runner::run_app_with(stoat_client_apps::apps::AppKind::Files, |argument| match argument {
+[31m-        Some(value) if value.starts_with("archive:") => {
+[0m[31m-            alloc::boxed::Box::new(stoat_client_apps::apps::archive::Archive::new(Some(value)))
+[0m[31m-        }
+[0m[32m+        Some(value) if value.starts_with("archive:") => alloc::boxed::Box::new(stoat_client_apps::apps::archive::Archive::new(Some(value))),
+[0m         _ => alloc::boxed::Box::new(stoat_client_apps::apps::files::Files::new(argument)),
+     })
+ }
+Diff in \\?\D:\TigerOS_main\userspace\src\stoat_image.rs:4:
+ stoat_rt::entry!(main);
+ extern "C" fn main() -> ! {
+     use alloc::boxed::Box;
+[31m-    use stoat_client_apps::apps::{image_viewer::ImageViewer, AppKind};
+[0m[32m+    use stoat_client_apps::apps::{AppKind, image_viewer::ImageViewer};
+[0m 
+     stoat_client_apps::runner::run_app_choice(|argument| {
+         if let Some(path) = argument.and_then(|value| value.strip_prefix("pdf:")) {
+Diff in \\?\D:\TigerOS_main\userspace\src\stoat_notes.rs:3:
+ extern crate alloc;
+ 
+ use alloc::boxed::Box;
+[31m-use stoat_client_apps::apps::{notes::Notes, sheet::Sheet, AppKind};
+[0m[32m+use stoat_client_apps::apps::{AppKind, notes::Notes, sheet::Sheet};
+[0m 
+ stoat_rt::entry!(main);
+ extern "C" fn main() -> ! {
+Diff in \\?\D:\TigerOS_main\xtask\src\appstore.rs:163:
+         d.expect(
+             "every staged package is accounted for",
+             mark,
+[31m-            &format!(
+[0m[31m-                "provision: desktop applications provisioning finished: {} installed, 0 refused",
+[0m[31m-                crate::desktoppkgs::APPS.len()
+[0m[31m-            ),
+[0m[32m+            &format!("provision: desktop applications provisioning finished: {} installed, 0 refused", crate::desktoppkgs::APPS.len()),
+[0m         );
+         terminal(&mut d)?;
+         open_and_check(&mut d, BROWSER, "01-browser")?;
+Diff in \\?\D:\TigerOS_main\xtask\src\bench.rs:173:
+             phase.present_us_weighted += sample.present_mean_us.saturating_mul(sample.sampled);
+             phase.damage_px_weighted += sample.damage_px.saturating_mul(sample.frames);
+             phase.full_screen_frames += sample.full_screen_frames;
+[31m-            phase.sampled_damage_px_weighted +=
+[0m[31m-                sample.sampled_damage_mean_px.saturating_mul(sample.sampled);
+[0m[32m+            phase.sampled_damage_px_weighted += sample.sampled_damage_mean_px.saturating_mul(sample.sampled);
+[0m             phase.sampled_damage_max_px = phase.sampled_damage_max_px.max(sample.sampled_damage_max_px);
+             phase.sampled_full_screen_frames += sample.sampled_full_screen_frames;
+         }
+Diff in \\?\D:\TigerOS_main\xtask\src\debugflow.rs:134:
+     )?;
+     let target = cbuild::link_unstripped(&toolchain, &libc, &cbuild::LinkSpec { name: "debugtarget", objects: &[object], stack_kib: 64 })?;
+     apps.push((String::from("c-debugtarget"), target));
+[31m-    let image = crate::build_image_with_apps(
+[0m[31m-        opts.release,
+[0m[31m-        &[],
+[0m[31m-        None,
+[0m[31m-        &apps,
+[0m[31m-        &["c-debugtest".to_string()],
+[0m[31m-        Some("stoatos-debugflow.img"),
+[0m[31m-    )?;
+[0m[32m+    let image = crate::build_image_with_apps(opts.release, &[], None, &apps, &["c-debugtest".to_string()], Some("stoatos-debugflow.img"))?;
+[0m 
+     let evidence = evidence_dir();
+     let _ = std::fs::remove_dir_all(&evidence);
+Diff in \\?\D:\TigerOS_main\xtask\src\desktoppkgs.rs:40:
+ }
+ 
+ pub const APPS: &[App] = &[
+[31m-    App {
+[0m[31m-        binary: "stoat-browser",
+[0m[31m-        id: "stoat-browser",
+[0m[31m-        name: "Browser",
+[0m[31m-        description: "Browse the web",
+[0m[31m-        associations: &[],
+[0m[31m-    },
+[0m[32m+    App { binary: "stoat-browser", id: "stoat-browser", name: "Browser", description: "Browse the web", associations: &[] },
+[0m     App {
+         binary: "stoat-help",
+         id: "stoat-help",
+Diff in \\?\D:\TigerOS_main\xtask\src\devflow.rs:52:
+     "source-persisted",
+ ];
+ 
+[31m-const SECOND_BOOT: &[&str] = &[
+[0m[31m-    "source-survived-reboot",
+[0m[31m-    "source-modified",
+[0m[31m-    "recompile-after-reboot",
+[0m[31m-    "new-binary-executed",
+[0m[31m-    "new-behaviour",
+[0m[31m-    "old-binary-retained",
+[0m[31m-];
+[0m[32m+const SECOND_BOOT: &[&str] =
+[0m[32m+    &["source-survived-reboot", "source-modified", "recompile-after-reboot", "new-binary-executed", "new-behaviour", "old-binary-retained"];
+[0m 
+ fn evidence_dir() -> PathBuf {
+     util::build_dir().join("devflow")
+Diff in \\?\D:\TigerOS_main\xtask\src\devflow.rs:178:
+     // A power cut, not an orderly shutdown: boot 2 must rely on persisted bytes.
+     qmp.quit();
+     let _ = child.wait();
+[31m-    report.check(
+[0m[31m-        "boot 1 completed",
+[0m[31m-        first.is_ok(),
+[0m[31m-        first.err().map(|error| error.to_string()).unwrap_or_default(),
+[0m[31m-    );
+[0m[32m+    report.check("boot 1 completed", first.is_ok(), first.err().map(|error| error.to_string()).unwrap_or_default());
+[0m     check_boot(&mut report, &log1, FIRST_BOOT, "boot 1");
+[31m-    report.check(
+[0m[31m-        "boot 1: no kernel exception or panic",
+[0m[31m-        !log1.contains("KERNEL EXCEPTION") && !log1.contains("KERNEL PANIC"),
+[0m[31m-        "",
+[0m[31m-    );
+[0m[32m+    report.check("boot 1: no kernel exception or panic", !log1.contains("KERNEL EXCEPTION") && !log1.contains("KERNEL PANIC"), "");
+[0m 
+     println!("boot 2: reopen, modify and recompile after a hard restart...");
+     let serial2 = evidence.join("boot2-serial.log");
+Diff in \\?\D:\TigerOS_main\xtask\src\devflow.rs:199:
+     let log2 = read_log(&serial2);
+     qmp.quit();
+     let _ = child.wait();
+[31m-    report.check(
+[0m[31m-        "boot 2 completed",
+[0m[31m-        second.is_ok(),
+[0m[31m-        second.err().map(|error| error.to_string()).unwrap_or_default(),
+[0m[31m-    );
+[0m[32m+    report.check("boot 2 completed", second.is_ok(), second.err().map(|error| error.to_string()).unwrap_or_default());
+[0m     check_boot(&mut report, &log2, SECOND_BOOT, "boot 2");
+[31m-    report.check(
+[0m[31m-        "boot 2: no kernel exception or panic",
+[0m[31m-        !log2.contains("KERNEL EXCEPTION") && !log2.contains("KERNEL PANIC"),
+[0m[31m-        "",
+[0m[31m-    );
+[0m[32m+    report.check("boot 2: no kernel exception or panic", !log2.contains("KERNEL EXCEPTION") && !log2.contains("KERNEL PANIC"), "");
+[0m 
+     let failures = report.failures();
+     let verdict = format!(
+Diff in \\?\D:\TigerOS_main\xtask\src\gatelog.rs:80:
+ pub fn parse(log: &str, expectation: &Expectation<'_>) -> Report {
+     let expected: BTreeMap<&str, ()> = expectation.names.iter().map(|name| (*name, ())).collect();
+     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+[31m-    let mut report = Report {
+[0m[31m-        expected: expectation.names.len(),
+[0m[31m-        require_mem: expectation.require_mem,
+[0m[31m-        ..Report::default()
+[0m[31m-    };
+[0m[32m+    let mut report = Report { expected: expectation.names.len(), require_mem: expectation.require_mem, ..Report::default() };
+[0m     let mut done_line = None;
+ 
+     for (index, line) in log.lines().enumerate() {
+Diff in \\?\D:\TigerOS_main\xtask\src\gatelog.rs:129:
+             report.done_count += 1;
+             let fields: Vec<&str> = values.split_whitespace().collect();
+             if fields.len() == 2
+[31m-                && let (Some(pass), Some(fail)) =
+[0m[31m-                    (key_value(fields[0], "pass="), key_value(fields[1], "fail="))
+[0m[32m+                && let (Some(pass), Some(fail)) = (key_value(fields[0], "pass="), key_value(fields[1], "fail="))
+[0m             {
+                 report.done_totals = Some((pass, fail));
+             } else {
+Diff in \\?\D:\TigerOS_main\xtask\src\gatelog.rs:264:
+ 
+     #[test]
+     fn ignores_prose_that_contains_the_prefix() {
+[31m-        let log = complete().replace(
+[0m[31m-            "XPCOM-TEST-PASS alpha",
+[0m[31m-            "suite: Mozilla XPCOM-TEST string layer\nXPCOM-TEST-PASS alpha",
+[0m[31m-        );
+[0m[32m+        let log = complete().replace("XPCOM-TEST-PASS alpha", "suite: Mozilla XPCOM-TEST string layer\nXPCOM-TEST-PASS alpha");
+[0m         assert!(parse(&log, &expectation()).accepted());
+     }
+ 
+Diff in \\?\D:\TigerOS_main\xtask\src\gatelog.rs:284:
+     fn only_a_kernel_process_exit_counts_as_the_app_exit() {
+         assert_eq!(app_status("suite xpcom-test status=0\n", "xpcom-test"), None);
+         assert_eq!(app_status("INFO process: exit pid=7 xpcom-test status=0\n", "xpcom-test"), None);
+[31m-        assert_eq!(
+[0m[31m-            app_status("[ 1.0] INFO  process: exit pid=7 xpcom-test status=0\n", "xpcom-test"),
+[0m[31m-            Some(0)
+[0m[31m-        );
+[0m[31m-        assert_eq!(
+[0m[31m-            app_status("[ 1.0] INFO  process: exit pid=7 xpcom-test status=7\n", "xpcom-test"),
+[0m[31m-            Some(7)
+[0m[31m-        );
+[0m[31m-        assert_eq!(
+[0m[31m-            app_status("[ 1.0] INFO  process: exit pid=7 xpcom-test status=oops\n", "xpcom-test"),
+[0m[31m-            None
+[0m[31m-        );
+[0m[32m+        assert_eq!(app_status("[ 1.0] INFO  process: exit pid=7 xpcom-test status=0\n", "xpcom-test"), Some(0));
+[0m[32m+        assert_eq!(app_status("[ 1.0] INFO  process: exit pid=7 xpcom-test status=7\n", "xpcom-test"), Some(7));
+[0m[32m+        assert_eq!(app_status("[ 1.0] INFO  process: exit pid=7 xpcom-test status=oops\n", "xpcom-test"), None);
+[0m     }
+ }
+ 
+Diff in \\?\D:\TigerOS_main\xtask\src\glasslab.rs:28:
+ 
+ pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
+     let _lock = util::ValidationLock::acquire()?;
+[31m-    let image = crate::build_image_with_resources(
+[0m[31m-        release,
+[0m[31m-        &[],
+[0m[31m-        None,
+[0m[31m-        &[],
+[0m[31m-        &[],
+[0m[31m-        Some("stoatos-glasslab.img"),
+[0m[31m-        &[],
+[0m[31m-    )?;
+[0m[32m+    let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("stoatos-glasslab.img"), &[])?;
+[0m     let evidence = util::build_dir().join("validation").join("glasslab");
+     let _ = std::fs::remove_dir_all(&evidence);
+     std::fs::create_dir_all(evidence.join("screenshots"))?;
+Diff in \\?\D:\TigerOS_main\xtask\src\glasslab.rs:134:
+     );
+     std::fs::write(evidence.join("results.txt"), &summary)?;
+     println!("\n{summary}evidence: {}", evidence.display());
+[31m-    if d.report.rows.iter().all(|row| row.1) {
+[0m[31m-        Ok(())
+[0m[31m-    } else {
+[0m[31m-        util::err("the glass lab comparison scene failed")
+[0m[31m-    }
+[0m[32m+    if d.report.rows.iter().all(|row| row.1) { Ok(()) } else { util::err("the glass lab comparison scene failed") }
+[0m }
+[32m+
+[0mDiff in \\?\D:\TigerOS_main\xtask\src\image.rs:190:
+     // provisioning pass. A current boot must not mistake it for a fresh volume
+     // and merge the current seed or rerun that pass; it has to notice the one
+     // missing package instead.
+[31m-    seed.write_file(
+[0m[31m-        "/.stoatos/desktop-provisioned",
+[0m[31m-        b"# StoatOS desktop applications provisioning\ninstalled=3 failed=0\n",
+[0m[31m-    )
+[0m[31m-    .map_err(|error| format!("seeding the pre-upgrade marker: {error}"))?;
+[0m[32m+    seed.write_file("/.stoatos/desktop-provisioned", b"# StoatOS desktop applications provisioning\ninstalled=3 failed=0\n")
+[0m[32m+        .map_err(|error| format!("seeding the pre-upgrade marker: {error}"))?;
+[0m 
+     let repository = crate::desktoppkgs::repository(crate::desktoppkgs::profile_release())?;
+     seed_dir(&mut seed, "/.stoatos/repository")?;
+Diff in \\?\D:\TigerOS_main\xtask\src\image.rs:226:
+     let file = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+     let disk = stoat_vfs::cowfs::mount(FileDisk { file }, seed).map_err(|error| format!("preparing {}: {error}", path.display()))?;
+     let mut vfs = stoat_vfs::Vfs::new();
+[31m-    vfs.mount("/", Box::new(stoat_vfs::ramfs::RamFs::new()))
+[0m[31m-        .map_err(|error| format!("mounting the fixture root: {error}"))?;
+[0m[32m+    vfs.mount("/", Box::new(stoat_vfs::ramfs::RamFs::new())).map_err(|error| format!("mounting the fixture root: {error}"))?;
+[0m     vfs.create_dir_all("/home").map_err(|error| format!("creating the fixture mount point: {error}"))?;
+     vfs.mount("/home", disk).map_err(|error| format!("mounting {}: {error}", path.display()))?;
+     let trust = stoat_pkg::TrustedPublishers::parse(&String::from_utf8_lossy(&crate::desktoppkgs::trust_resource()?.1))
+Diff in \\?\D:\TigerOS_main\xtask\src\main.rs:37:
+ mod nssstack;
+ mod pkgflow;
+ mod pkgrepo;
+[31m-mod upgrade;
+[0m mod prune;
+ mod qemu;
+ mod rtsuite;
+Diff in \\?\D:\TigerOS_main\xtask\src\main.rs:59:
+ mod scenario15;
+ mod scenario16;
+ mod sdk;
+[31m-mod security;
+[0m mod secsuite;
+[32m+mod security;
+[0m mod smoke;
+[32m+mod stoatdev;
+[0m[32m+mod stoatforge;
+[0m[32m+mod stoatwin;
+[0m mod stress;
+ mod tcc;
+ mod textnotes;
+Diff in \\?\D:\TigerOS_main\xtask\src\main.rs:68:
+ mod textsuite;
+[31m-mod stoatdev;
+[0m[31m-mod stoatforge;
+[0m[31m-mod stoatwin;
+[0m mod toolchain_build;
+ mod trust;
+ mod typography;
+Diff in \\?\D:\TigerOS_main\xtask\src\main.rs:75:
+[32m+mod upgrade;
+[0m[32m+mod util;
+[0m mod xpcom_build;
+ mod xpcomcore;
+ mod xpcomstring;
+Diff in \\?\D:\TigerOS_main\xtask\src\main.rs:78:
+[31m-mod util;
+[0m mod yara;
+ 
+ use std::path::{Path, PathBuf};
+Diff in \\?\D:\TigerOS_main\xtask\src\main.rs:409:
+             memory_mib: opts.memory_mib.unwrap_or(512),
+             data_mib: opts.data_mib.unwrap_or(128),
+         }),
+[31m-        "debugflow" => debugflow::run(&debugflow::Options {
+[0m[31m-            release: opts.release,
+[0m[31m-            tcg: opts.tcg,
+[0m[31m-            memory_mib: opts.memory_mib.unwrap_or(512),
+[0m[31m-        }),
+[0m[32m+        "debugflow" => {
+[0m[32m+            debugflow::run(&debugflow::Options { release: opts.release, tcg: opts.tcg, memory_mib: opts.memory_mib.unwrap_or(512) })
+[0m[32m+        }
+[0m         "firefox-foundation" => ffoundation::run(&ffoundation::Options {
+             release: opts.release,
+             tcg: opts.tcg,
+Diff in \\?\D:\TigerOS_main\xtask\src\main.rs:501:
+         "apps" => scenario07::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
+         "sdk" => scenario09::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
+         "perf" => scenario11::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
+[31m-        "bench" => bench::run(&bench::Options {
+[0m[31m-            release: opts.release,
+[0m[31m-            tcg: opts.tcg,
+[0m[31m-            memory_mib: opts.memory_mib.unwrap_or(512),
+[0m[31m-        }),
+[0m[32m+        "bench" => bench::run(&bench::Options { release: opts.release, tcg: opts.tcg, memory_mib: opts.memory_mib.unwrap_or(512) }),
+[0m         "glassmulti" => glassmulti::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(1024)),
+         "glasslab" => glasslab::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(1024)),
+         "glasscheck" => {
+Diff in \\?\D:\TigerOS_main\xtask\src\main.rs:546:
+         "app-run" => sdk::app_run(&opts),
+         "stoatdev" => stoatdev::package(opts.release),
+         "stoatforge" => stoatforge::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
+[31m-        "stoatwin" => stoatwin::run(&stoatwin::Options {
+[0m[31m-            release: opts.release,
+[0m[31m-            tcg: opts.tcg,
+[0m[31m-            memory_mib: opts.memory_mib.unwrap_or(512),
+[0m[31m-        }),
+[0m[32m+        "stoatwin" => {
+[0m[32m+            stoatwin::run(&stoatwin::Options { release: opts.release, tcg: opts.tcg, memory_mib: opts.memory_mib.unwrap_or(512) })
+[0m[32m+        }
+[0m         "stoatmc" => native::stoatmc(&opts),
+         "data-image" => {
+             let path = opts.data_image.unwrap_or_else(|| util::build_dir().join("data.img"));
+Diff in \\?\D:\TigerOS_main\xtask\src\main.rs:1306:
+ static IMAGE_PROFILE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+ 
+ pub fn set_image_profile(profile: ImageProfile) {
+[31m-    IMAGE_PROFILE.store(match profile {
+[0m[31m-        ImageProfile::All => 0,
+[0m[31m-        ImageProfile::Product => 1,
+[0m[31m-        ImageProfile::Ux => 2,
+[0m[31m-        ImageProfile::Smp => 3,
+[0m[31m-    }, std::sync::atomic::Ordering::Relaxed);
+[0m[32m+    IMAGE_PROFILE.store(
+[0m[32m+        match profile {
+[0m[32m+            ImageProfile::All => 0,
+[0m[32m+            ImageProfile::Product => 1,
+[0m[32m+            ImageProfile::Ux => 2,
+[0m[32m+            ImageProfile::Smp => 3,
+[0m[32m+        },
+[0m[32m+        std::sync::atomic::Ordering::Relaxed,
+[0m[32m+    );
+[0m }
+ 
+ fn image_profile() -> ImageProfile {
+Diff in \\?\D:\TigerOS_main\xtask\src\main.rs:1330:
+ /// absent: they ship as signed packages on the data volume (`desktoppkgs`) and
+ /// are installed on first boot, so they no longer consume boot-module budget.
+ const PRODUCT_APPS: &[&str] = &[
+[31m-    "stoat-status", "stoat-terminal", "stoat-files", "stoat-notes", "stoat-code", "stoat-image", "stoat-installer", "stoat-settings",
+[0m[32m+    "stoat-status",
+[0m[32m+    "stoat-terminal",
+[0m[32m+    "stoat-files",
+[0m[32m+    "stoat-notes",
+[0m[32m+    "stoat-code",
+[0m[32m+    "stoat-image",
+[0m[32m+    "stoat-installer",
+[0m[32m+    "stoat-settings",
+[0m     "stoat-processes",
+ ];
+ const BOOT_SELFTEST_APPS: &[&str] = &[
+Diff in \\?\D:\TigerOS_main\xtask\src\main.rs:1721:
+             .env("CARGO_TARGET_DIR", &xtask_tests)
+             .args(["test", "-p", "xtask", "--bin", "xtask"]),
+     )?;
+[31m-    util::run(
+[0m[31m-        Command::new(util::cargo())
+[0m[31m-            .current_dir(&root)
+[0m[31m-            .env("CARGO_TARGET_DIR", &xtask_tests)
+[0m[31m-            .args(["test", "-p", "xtask", "--test", "dispatch_guard"]),
+[0m[31m-    )
+[0m[32m+    util::run(Command::new(util::cargo()).current_dir(&root).env("CARGO_TARGET_DIR", &xtask_tests).args([
+[0m[32m+        "test",
+[0m[32m+        "-p",
+[0m[32m+        "xtask",
+[0m[32m+        "--test",
+[0m[32m+        "dispatch_guard",
+[0m[32m+    ]))
+[0m }
+ 
+ fn clean() -> Result<()> {
+Diff in \\?\D:\TigerOS_main\xtask\src\qemu.rs:385:
+ 
+     /// Presses and releases keys together (a chord such as `["ctrl", "a"]`).
+     pub fn send_key(&mut self, qcodes: &[&str], hold_ms: u32) -> Result<()> {
+[31m-        let keys: Vec<String> = qcodes
+[0m[31m-            .iter()
+[0m[31m-            .map(|k| Ok(format!(r#"{{"type":"qcode","data":{}}}"#, json_string(k)?)))
+[0m[31m-            .collect::<Result<_>>()?;
+[0m[32m+        let keys: Vec<String> =
+[0m[32m+            qcodes.iter().map(|k| Ok(format!(r#"{{"type":"qcode","data":{}}}"#, json_string(k)?))).collect::<Result<_>>()?;
+[0m         self.execute(&format!(r#"{{"execute":"send-key","arguments":{{"keys":[{}],"hold-time":{hold_ms}}}}}"#, keys.join(",")))?;
+         // QMP acknowledges before the timed key releases occur. Waiting for
+         // those releases prevents the following chord inheriting Ctrl/Shift
+Diff in \\?\D:\TigerOS_main\xtask\src\qemu.rs:586:
+         Ok(qmp) => Ok(qmp),
+         Err(error) => match terminate(child, Duration::from_secs(10)) {
+             Ok(()) => Err(error),
+[31m-            Err(cleanup) => err(format!(
+[0m[31m-                "QMP initialization failed: {error}; QEMU cleanup also failed: {cleanup}"
+[0m[31m-            )),
+[0m[32m+            Err(cleanup) => err(format!("QMP initialization failed: {error}; QEMU cleanup also failed: {cleanup}")),
+[0m         },
+     }
+ }
+Diff in \\?\D:\TigerOS_main\xtask\src\qemu.rs:633:
+             return Ok(());
+         }
+         if started.elapsed() >= timeout {
+[31m-            let detail = kill_error
+[0m[31m-                .map(|error| format!("; kill failed: {error}"))
+[0m[31m-                .unwrap_or_default();
+[0m[32m+            let detail = kill_error.map(|error| format!("; kill failed: {error}")).unwrap_or_default();
+[0m             return err(format!("QEMU did not exit after termination{detail}"));
+         }
+         std::thread::sleep(Duration::from_millis(25));
+Diff in \\?\D:\TigerOS_main\xtask\src\scenario02.rs:811:
+ 
+     let mark = d.mark();
+     d.click_at((client.0 + client_w - 28 - 44 + 22, client.1 + 14 + 12))?;
+[31m-    d.expect("choosing light appearance updates the desktop", mark, "desktop: appearance changed: accent Mist, wallpaper Midnight, mode light");
+[0m[32m+    d.expect(
+[0m[32m+        "choosing light appearance updates the desktop",
+[0m[32m+        mark,
+[0m[32m+        "desktop: appearance changed: accent Mist, wallpaper Midnight, mode light",
+[0m[32m+    );
+[0m 
+     // The clock-format switch on the right of the Desktop section. Clicking a
+     // control also sets the app's keyboard focus, so the mouse is used here
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:364:
+ fn build_xxhsum(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
+     let source = fetch(&XXHASH)?;
+     let out = util::build_dir().join("secsuite/xxhsum");
+[31m-    let files: Vec<PathBuf> = [
+[0m[31m-        "xxhash.c",
+[0m[31m-        "cli/xxhsum.c",
+[0m[31m-        "cli/xsum_os_specific.c",
+[0m[31m-        "cli/xsum_output.c",
+[0m[31m-        "cli/xsum_sanity_check.c",
+[0m[31m-        "cli/xsum_bench.c",
+[0m[31m-    ]
+[0m[31m-    .iter()
+[0m[31m-    .map(|file| source.join(file))
+[0m[31m-    .collect();
+[0m[32m+    let files: Vec<PathBuf> =
+[0m[32m+        ["xxhash.c", "cli/xxhsum.c", "cli/xsum_os_specific.c", "cli/xsum_output.c", "cli/xsum_sanity_check.c", "cli/xsum_bench.c"]
+[0m[32m+            .iter()
+[0m[32m+            .map(|file| source.join(file))
+[0m[32m+            .collect();
+[0m     for file in &files {
+         if !file.is_file() {
+             return util::err(format!("the xxHash archive is missing {}", file.display()));
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:390:
+ fn build_jhead(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
+     let source = fetch(&JHEAD)?;
+     let out = util::build_dir().join("secsuite/jhead");
+[31m-    let files: Vec<PathBuf> = sources(&source, &["c"])?
+[0m[31m-        .into_iter()
+[0m[31m-        .filter(|path| path.file_name().is_some_and(|name| name != "myglob.c"))
+[0m[31m-        .collect();
+[0m[32m+    let files: Vec<PathBuf> =
+[0m[32m+        sources(&source, &["c"])?.into_iter().filter(|path| path.file_name().is_some_and(|name| name != "myglob.c")).collect();
+[0m     if files.is_empty() {
+         return util::err("the jhead archive holds no sources");
+     }
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:409:
+     let out = util::build_dir().join("secsuite/rhash");
+     let mut files: Vec<PathBuf> = sources(&source.join("librhash"), &["c"])?
+         .into_iter()
+[31m-        .filter(|path| {
+[0m[31m-            path.file_name().is_some_and(|name| name != "test_lib.c" && name != "test_utils.c")
+[0m[31m-        })
+[0m[32m+        .filter(|path| path.file_name().is_some_and(|name| name != "test_lib.c" && name != "test_utils.c"))
+[0m         .collect();
+     for file in [
+         "calc_sums.c",
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:447:
+     let source = fetch(&PE_PARSE)?;
+     let out = util::build_dir().join("secsuite/pe-parse");
+     let library = source.join("pe-parser-library/src");
+[31m-    let files: Vec<PathBuf> = sources(&library, &["cpp"])?
+[0m[31m-        .into_iter()
+[0m[31m-        .filter(|path| path.file_name().is_some_and(|name| name != "unicode_winapi.cpp"))
+[0m[31m-        .collect();
+[0m[32m+    let files: Vec<PathBuf> =
+[0m[32m+        sources(&library, &["cpp"])?.into_iter().filter(|path| path.file_name().is_some_and(|name| name != "unicode_winapi.cpp")).collect();
+[0m     let entry = source.join("dump-pe/main.cpp");
+     if files.is_empty() || !entry.is_file() {
+         return util::err("the pe-parse archive holds no parser sources");
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:473:
+     let mut files = sources(&source, &["c"])?;
+     files.extend(sources(&source.join("arch/X86"), &["c"])?);
+     files.extend(
+[31m-        sources(&source.join("cstool"), &["c"])?
+[0m[31m-            .into_iter()
+[0m[31m-            .filter(|path| path.file_name().is_some_and(|name| name != "getopt.c")),
+[0m[32m+        sources(&source.join("cstool"), &["c"])?.into_iter().filter(|path| path.file_name().is_some_and(|name| name != "getopt.c")),
+[0m     );
+     if files.is_empty() {
+         return util::err("the Capstone archive holds no sources");
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:563:
+ 
+ /// Every `.c` file under `dir`, sorted, with its path relative to `root`.
+ fn tree_sources(dir: &Path, root: &Path, found: &mut Vec<PathBuf>) -> Result<()> {
+[31m-    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?.into_iter().map(|entry| entry.path()).collect();
+[0m[32m+    let mut entries: Vec<PathBuf> =
+[0m[32m+        std::fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?.into_iter().map(|entry| entry.path()).collect();
+[0m     entries.sort();
+     for path in entries {
+         if path.is_dir() {
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:618:
+     // network commands from the dispatcher and its help text. No other line of
+     // BearSSL is edited.
+     let mut dispatcher = std::fs::read_to_string(source.join("tools/brssl.c"))?;
+[31m-    for line in [
+[0m[31m-        "\tfprintf(stderr, \"   client       run SSL client\\n\");\n",
+[0m[31m-        "\tfprintf(stderr, \"   server       run SSL server\\n\");\n",
+[0m[31m-    ] {
+[0m[32m+    for line in
+[0m[32m+        ["\tfprintf(stderr, \"   client       run SSL client\\n\");\n", "\tfprintf(stderr, \"   server       run SSL server\\n\");\n"]
+[0m[32m+    {
+[0m         dispatcher = dispatcher.replace(line, "");
+     }
+     let start = dispatcher.find("\tif (eqstr(cmd, \"client\")) {").ok_or("brssl client dispatch changed upstream")?;
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:629:
+     if verify < start {
+         return util::err("unexpected brssl command order");
+     }
+[31m-    dispatcher = format!("{}\tif (eqstr(cmd, \"verify\")) {{\n{}", &dispatcher[..start], &dispatcher[verify + "\t} else if (eqstr(cmd, \"verify\")) {\n".len()..]);
+[0m[32m+    dispatcher = format!(
+[0m[32m+        "{}\tif (eqstr(cmd, \"verify\")) {{\n{}",
+[0m[32m+        &dispatcher[..start],
+[0m[32m+        &dispatcher[verify + "\t} else if (eqstr(cmd, \"verify\")) {\n".len()..]
+[0m[32m+    );
+[0m     std::fs::create_dir_all(&out)?;
+     let patched = out.join("brssl.c");
+     std::fs::write(&patched, dispatcher)?;
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:1017:
+ const HASHME: &[u8] = b"The quick brown fox jumps over the lazy dog\n";
+ const HASHME_XXH64: &str = "c955cf3287bca7e4";
+ const HASHME_SHA256: &str = "c03905fcdab297513a620ec81ed46ca44ddb62d41cbbd83eb4a5a3592be26a69";
+[31m-const HASHME_SHA512: &str = "a12ac6bdd854ac30c5cc5b576e1ee2c060c0d8c2bec8797423d7119aa2b962f7f30ce2e39879cbff0109c8f0a3fd9389a369daae45df7d7b286d7d98272dc5b1";
+[0m[32m+const HASHME_SHA512: &str =
+[0m[32m+    "a12ac6bdd854ac30c5cc5b576e1ee2c060c0d8c2bec8797423d7119aa2b962f7f30ce2e39879cbff0109c8f0a3fd9389a369daae45df7d7b286d7d98272dc5b1";
+[0m 
+ /// A 2x2 JPEG whose APP1 segment carries an EXIF IFD0 with Make, Model and
+ /// DateTime. Generated once with Pillow from a controlled image; no camera or
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:1189:
+         (format!("{FIXTURES}/hashme.sha256"), format!("{HASHME_SHA256}  {FIXTURES}/hashme.txt\n").into_bytes()),
+         (format!("{FIXTURES}/exif.jpg"), EXIF_JPEG.to_vec()),
+         (format!("{FIXTURES}/sample.exe"), pe_bytes()),
+[31m-        (format!("{FIXTURES}/audit.pcap"), pcap_capture(&[
+[0m[31m-            (ipv4_frame([10, 0, 0, 5], [93, 184, 216, 34], 6, &tcp_segment(40000, 80, b"GET /audit HTTP/1.1\r\nHost: probe.stoatos.test\r\n\r\n")), 0),
+[0m[31m-            (ipv4_frame([10, 0, 0, 5], [10, 0, 0, 1], 17, &udp_segment(53000, 53, &dns_question("example.org"))), 0),
+[0m[31m-            (ipv4_frame([10, 0, 0, 5], [93, 184, 216, 34], 6, &tcp_segment(40001, 443, &tls_client_hello("probe.stoatos.test"))), 0),
+[0m[31m-        ].map(|(frame, _)| { let length = frame.len() as u32; (frame, length) }))),
+[0m[32m+        (
+[0m[32m+            format!("{FIXTURES}/audit.pcap"),
+[0m[32m+            pcap_capture(
+[0m[32m+                &[
+[0m[32m+                    (
+[0m[32m+                        ipv4_frame(
+[0m[32m+                            [10, 0, 0, 5],
+[0m[32m+                            [93, 184, 216, 34],
+[0m[32m+                            6,
+[0m[32m+                            &tcp_segment(40000, 80, b"GET /audit HTTP/1.1\r\nHost: probe.stoatos.test\r\n\r\n"),
+[0m[32m+                        ),
+[0m[32m+                        0,
+[0m[32m+                    ),
+[0m[32m+                    (ipv4_frame([10, 0, 0, 5], [10, 0, 0, 1], 17, &udp_segment(53000, 53, &dns_question("example.org"))), 0),
+[0m[32m+                    (
+[0m[32m+                        ipv4_frame([10, 0, 0, 5], [93, 184, 216, 34], 6, &tcp_segment(40001, 443, &tls_client_hello("probe.stoatos.test"))),
+[0m[32m+                        0,
+[0m[32m+                    ),
+[0m[32m+                ]
+[0m[32m+                .map(|(frame, _)| {
+[0m[32m+                    let length = frame.len() as u32;
+[0m[32m+                    (frame, length)
+[0m[32m+                }),
+[0m[32m+            ),
+[0m[32m+        ),
+[0m         (format!("{FIXTURES}/bad-checksum.pcap"), {
+             let mut frame = ipv4_frame([10, 0, 0, 5], [93, 184, 216, 34], 6, &tcp_segment(40000, 80, b"GET /tampered HTTP/1.1\r\n\r\n"));
+             frame[24] ^= 0xff; // IPv4 header checksum, after the 14-byte Ethernet header
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:1256:
+     }
+     println!("\n{} checks, {} failed", report.rows.len(), report.failures());
+     println!("evidence: {}", evidence.display());
+[31m-    if report.failures() > 0 {
+[0m[31m-        util::err("the security suite scenario failed")
+[0m[31m-    } else {
+[0m[31m-        Ok(())
+[0m[31m-    }
+[0m[32m+    if report.failures() > 0 { util::err("the security suite scenario failed") } else { Ok(()) }
+[0m }
+ 
+ fn first_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate::smoke::Report) -> Result<()> {
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:1274:
+     let mut d = crate::scenario::Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
+     std::thread::sleep(Duration::from_millis(1500));
+ 
+[31m-    type_command(&mut d, terminal, "install help", "the signed catalogue lists all fifteen tools", "install help: 15 package(s), 0 installed")?;
+[0m[31m-    for id in ["ssdeep", "foremost", "pngcheck", "argon2", "xorsearch", "xxhsum", "jhead", "rhash", "dump-pe", "cstool", "passwdqc", "stoat-pcap", "brssl", "stoat-hash", "stoat-fuzz"] {
+[0m[32m+    type_command(
+[0m[32m+        &mut d,
+[0m[32m+        terminal,
+[0m[32m+        "install help",
+[0m[32m+        "the signed catalogue lists all fifteen tools",
+[0m[32m+        "install help: 15 package(s), 0 installed",
+[0m[32m+    )?;
+[0m[32m+    for id in [
+[0m[32m+        "ssdeep",
+[0m[32m+        "foremost",
+[0m[32m+        "pngcheck",
+[0m[32m+        "argon2",
+[0m[32m+        "xorsearch",
+[0m[32m+        "xxhsum",
+[0m[32m+        "jhead",
+[0m[32m+        "rhash",
+[0m[32m+        "dump-pe",
+[0m[32m+        "cstool",
+[0m[32m+        "passwdqc",
+[0m[32m+        "stoat-pcap",
+[0m[32m+        "brssl",
+[0m[32m+        "stoat-hash",
+[0m[32m+        "stoat-fuzz",
+[0m[32m+    ] {
+[0m         let mark = d.mark();
+         d.type_line(&format!("install {id}"))?;
+         let installed = d.expect("install", mark, "signed by StoatOS Test Publisher");
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:1329:
+     d.type_line(&format!("xorsearch {FIXTURES}/obfuscated.bin StoatOS-XOR-MARKER"))?;
+     let found = d.expect("xorsearch", mark, "Found XOR");
+     d.report.check("XORSearch finds the XOR-obfuscated string", found, "");
+[32m+    type_command(&mut d, terminal, &format!("xxhsum {FIXTURES}/hashme.txt"), "xxhsum computes the pinned XXH64 digest", HASHME_XXH64)?;
+[0m     type_command(
+         &mut d,
+         terminal,
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:1335:
+[31m-        &format!("xxhsum {FIXTURES}/hashme.txt"),
+[0m[31m-        "xxhsum computes the pinned XXH64 digest",
+[0m[31m-        HASHME_XXH64,
+[0m[31m-    )?;
+[0m[31m-    type_command(
+[0m[31m-        &mut d,
+[0m[31m-        terminal,
+[0m         &format!("jhead -nofinfo {FIXTURES}/exif.jpg"),
+         "jhead reads the EXIF camera make",
+         "Camera make  : StoatOS",
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:1374:
+     type_command(
+         &mut d,
+         terminal,
+[31m-        &format!("cp {FIXTURES}/hashme.txt /home/stoat/integrity.txt; {APPS}/stoat-hash/bin/stoat-hash /home/stoat/integrity.txt > /home/stoat/integrity.sha256"),
+[0m[32m+        &format!(
+[0m[32m+            "cp {FIXTURES}/hashme.txt /home/stoat/integrity.txt; {APPS}/stoat-hash/bin/stoat-hash /home/stoat/integrity.txt > /home/stoat/integrity.sha256"
+[0m[32m+        ),
+[0m         "stoat-hash generates a manifest for the copied file",
+         "ran 1 program(s): exit status 0",
+     )?;
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:1407:
+     type_command(
+         &mut d,
+         terminal,
+[31m-        &format!("{APPS}/stoat-fuzz/bin/stoat-fuzz --seed {FIXTURES}/good.png --seed-number 42 --strategy crc --out /home/stoat/mutant1.png"),
+[0m[32m+        &format!(
+[0m[32m+            "{APPS}/stoat-fuzz/bin/stoat-fuzz --seed {FIXTURES}/good.png --seed-number 42 --strategy crc --out /home/stoat/mutant1.png"
+[0m[32m+        ),
+[0m         "stoat-fuzz mutates the PNG seed",
+         "stoat-fuzz: strategy=crc seed=42",
+     )?;
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:1414:
+     type_command(
+         &mut d,
+         terminal,
+[31m-        &format!("{APPS}/stoat-fuzz/bin/stoat-fuzz --seed {FIXTURES}/good.png --seed-number 42 --strategy crc --out /home/stoat/mutant2.png"),
+[0m[32m+        &format!(
+[0m[32m+            "{APPS}/stoat-fuzz/bin/stoat-fuzz --seed {FIXTURES}/good.png --seed-number 42 --strategy crc --out /home/stoat/mutant2.png"
+[0m[32m+        ),
+[0m         "the same seed produces a second mutant",
+         "stoat-fuzz: strategy=crc seed=42",
+     )?;
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:1432:
+         "the mutant differs from the valid seed",
+         "MISMATCH",
+     )?;
+[32m+    type_command(&mut d, terminal, "pngcheck /home/stoat/mutant1.png", "pngcheck rejects the mutated IDAT CRC", "CRC error in chunk IDAT")?;
+[0m     type_command(
+         &mut d,
+         terminal,
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:1438:
+[31m-        "pngcheck /home/stoat/mutant1.png",
+[0m[31m-        "pngcheck rejects the mutated IDAT CRC",
+[0m[31m-        "CRC error in chunk IDAT",
+[0m[31m-    )?;
+[0m[31m-    type_command(
+[0m[31m-        &mut d,
+[0m[31m-        terminal,
+[0m         &format!("dump-pe {FIXTURES}/sample.exe > /home/stoat/pe.txt"),
+         "dump-pe writes the parsed PE report",
+         "ran 1 program(s): exit status 0",
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:1448:
+     )?;
+[32m+    type_command(&mut d, terminal, "run /bin/c-cat.elf /home/stoat/pe.txt", "dump-pe lists the .text section", "Sec Name: .text")?;
+[0m[32m+    type_command(&mut d, terminal, "cstool x64 4831c0c3", "cstool disassembles the entry-point shellcode", "rax, rax")?;
+[0m     type_command(
+         &mut d,
+         terminal,
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:1452:
+[31m-        "run /bin/c-cat.elf /home/stoat/pe.txt",
+[0m[31m-        "dump-pe lists the .text section",
+[0m[31m-        "Sec Name: .text",
+[0m[31m-    )?;
+[0m[31m-    type_command(
+[0m[31m-        &mut d,
+[0m[31m-        terminal,
+[0m[31m-        "cstool x64 4831c0c3",
+[0m[31m-        "cstool disassembles the entry-point shellcode",
+[0m[31m-        "rax, rax",
+[0m[31m-    )?;
+[0m[31m-    type_command(
+[0m[31m-        &mut d,
+[0m[31m-        terminal,
+[0m         &format!("echo hunter2 | {APPS}/passwdqc/bin/pwqcheck -1 config={APPS}/passwdqc/share/passwdqc.conf"),
+         "passwdqc rejects a weak candidate",
+         "Bad passphrase (not enough different characters or classes for this length)",
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:1587:
+         "an installed tool runs again without reinstalling",
+         "OK: /usr/share/security/good.png",
+     )?;
+[32m+    type_command(&mut d, terminal, &format!("xxhsum {FIXTURES}/hashme.txt"), "xxhsum still runs after a reboot", HASHME_XXH64)?;
+[0m     type_command(
+         &mut d,
+         terminal,
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:1593:
+[31m-        &format!("xxhsum {FIXTURES}/hashme.txt"),
+[0m[31m-        "xxhsum still runs after a reboot",
+[0m[31m-        HASHME_XXH64,
+[0m[31m-    )?;
+[0m[31m-    type_command(
+[0m[31m-        &mut d,
+[0m[31m-        terminal,
+[0m         &format!("jhead -nofinfo {FIXTURES}/exif.jpg"),
+         "jhead still runs after a reboot",
+         "Camera make  : StoatOS",
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:1625:
+     type_command(
+         &mut d,
+         terminal,
+[31m-        &format!("{APPS}/stoat-fuzz/bin/stoat-fuzz --seed {FIXTURES}/good.png --seed-number 42 --strategy crc --out /home/stoat/mutant3.png"),
+[0m[32m+        &format!(
+[0m[32m+            "{APPS}/stoat-fuzz/bin/stoat-fuzz --seed {FIXTURES}/good.png --seed-number 42 --strategy crc --out /home/stoat/mutant3.png"
+[0m[32m+        ),
+[0m         "stoat-fuzz still runs after a reboot",
+         "stoat-fuzz: strategy=crc seed=42",
+     )?;
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:1650:
+         "dump-pe still lists the .text section after a reboot",
+         "Sec Name: .text",
+     )?;
+[32m+    type_command(&mut d, terminal, "cstool x64 4831c0c3", "cstool still disassembles after a reboot", "rax, rax")?;
+[0m     type_command(
+         &mut d,
+         terminal,
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:1656:
+[31m-        "cstool x64 4831c0c3",
+[0m[31m-        "cstool still disassembles after a reboot",
+[0m[31m-        "rax, rax",
+[0m[31m-    )?;
+[0m[31m-    type_command(
+[0m[31m-        &mut d,
+[0m[31m-        terminal,
+[0m         &format!("echo hunter2 | {APPS}/passwdqc/bin/pwqcheck -1 config={APPS}/passwdqc/share/passwdqc.conf"),
+         "passwdqc still enforces its policy after a reboot",
+         "Bad passphrase (not enough different characters or classes for this length)",
+Diff in \\?\D:\TigerOS_main\xtask\src\secsuite.rs:1685:
+         "brssl still verifies chains after a reboot",
+         "Validation success",
+     )?;
+[31m-    for id in ["ssdeep", "foremost", "pngcheck", "argon2", "xorsearch", "xxhsum", "jhead", "rhash", "dump-pe", "cstool", "passwdqc", "stoat-pcap", "brssl", "stoat-hash", "stoat-fuzz"] {
+[0m[32m+    for id in [
+[0m[32m+        "ssdeep",
+[0m[32m+        "foremost",
+[0m[32m+        "pngcheck",
+[0m[32m+        "argon2",
+[0m[32m+        "xorsearch",
+[0m[32m+        "xxhsum",
+[0m[32m+        "jhead",
+[0m[32m+        "rhash",
+[0m[32m+        "dump-pe",
+[0m[32m+        "cstool",
+[0m[32m+        "passwdqc",
+[0m[32m+        "stoat-pcap",
+[0m[32m+        "brssl",
+[0m[32m+        "stoat-hash",
+[0m[32m+        "stoat-fuzz",
+[0m[32m+    ] {
+[0m         type_command(&mut d, terminal, &format!("uninstall {id}"), "the tool uninstalls cleanly", &format!("uninstalled {id}"))?;
+     }
+     type_command(&mut d, terminal, "apps", "the registry is empty again", "apps: 0 installed, 0 incomplete")?;
+Diff in \\?\D:\TigerOS_main\xtask\src\stoatwin.rs:79:
+     }
+ }
+ 
+[31m-fn run_expect(
+[0m[31m-    guest: &mut Guest,
+[0m[31m-    qmp: &mut Qmp,
+[0m[31m-    report: &mut Report,
+[0m[31m-    label: &str,
+[0m[31m-    text: &str,
+[0m[31m-    output: &str,
+[0m[31m-    status: &str,
+[0m[31m-) -> Result<()> {
+[0m[32m+fn run_expect(guest: &mut Guest, qmp: &mut Qmp, report: &mut Report, label: &str, text: &str, output: &str, status: &str) -> Result<()> {
+[0m     let mark = command(guest, qmp, text)?;
+     expect(guest, report, &format!("{label}: Windows output"), mark, output, Duration::from_secs(45));
+     expect(guest, report, &format!("{label}: exit status"), mark, status, Duration::from_secs(45));
+Diff in \\?\D:\TigerOS_main\xtask\src\stoatwin.rs:105:
+     // Desktop product image.
+     let toolchain = crate::cbuild::Toolchain::find()?;
+     let libc = crate::cbuild::build_libc(&toolchain)?;
+[31m-    let stoatwin = crate::cbuild::build_named(&toolchain, &libc, &["stoatwin"])?
+[0m[31m-        .into_iter()
+[0m[31m-        .next()
+[0m[31m-        .ok_or("stoatwin runtime was not built")?;
+[0m[32m+    let stoatwin =
+[0m[32m+        crate::cbuild::build_named(&toolchain, &libc, &["stoatwin"])?.into_iter().next().ok_or("stoatwin runtime was not built")?;
+[0m     // Keep the compatibility runtime out of the constrained product initramfs;
+     // this fixture installs it as an extra application under its final name.
+     let extra_apps = vec![(String::from("stoatwin"), stoatwin.1)];
+Diff in \\?\D:\TigerOS_main\xtask\src\stoatwin.rs:115:
+     let resources = fixtures()?;
+[31m-    let image = crate::build_image_with_resources(
+[0m[31m-        opts.release,
+[0m[31m-        &[],
+[0m[31m-        None,
+[0m[31m-        &extra_apps,
+[0m[31m-        &[],
+[0m[31m-        Some("stoatos-stoatwin.img"),
+[0m[31m-        &resources,
+[0m[31m-    )?;
+[0m[32m+    let image = crate::build_image_with_resources(opts.release, &[], None, &extra_apps, &[], Some("stoatos-stoatwin.img"), &resources)?;
+[0m     let evidence = evidence_dir();
+     std::fs::create_dir_all(&evidence)?;
+     let data = evidence.join("data.img");
+Diff in \\?\D:\TigerOS_main\xtask\src\stoatwin.rs:308:
+         ("bad-reloc.exe", "unsupported relocation type 15"),
+     ] {
+         let mark = command(&mut guest, &mut qmp, &format!("stoatwin /opt/stoatwin/{name}"))?;
+[31m-        expect(
+[0m[31m-            &mut guest,
+[0m[31m-            &mut report,
+[0m[31m-            &format!("{name} is rejected"),
+[0m[31m-            mark,
+[0m[31m-            diagnostic,
+[0m[31m-            Duration::from_secs(30),
+[0m[31m-        );
+[0m[32m+        expect(&mut guest, &mut report, &format!("{name} is rejected"), mark, diagnostic, Duration::from_secs(30));
+[0m     }
+     let mark = command(&mut guest, &mut qmp, "stoatwin /opt/stoatwin/missing.exe")?;
+     expect(
+Diff in \\?\D:\TigerOS_main\xtask\src\stoatwin.rs:413:
+         opened.err().map(|error| error.to_string()).unwrap_or_default(),
+     );
+     let window_id = find_window(&guest.log(), "StoatWin GUI");
+[31m-    report.check(
+[0m[31m-        "the window carries the title requested by CreateWindowExW",
+[0m[31m-        window_id.is_some(),
+[0m[31m-        format!("window id: {window_id:?}"),
+[0m[31m-    );
+[0m[32m+    report.check("the window carries the title requested by CreateWindowExW", window_id.is_some(), format!("window id: {window_id:?}"));
+[0m     if let Some(window_id) = window_id {
+         let layout = parse_layout(&guest.log())?;
+[31m-        let mut d = Driver {
+[0m[31m-            guest: &mut guest,
+[0m[31m-            qmp,
+[0m[31m-            layout,
+[0m[31m-            shots: evidence.join("screenshots"),
+[0m[31m-            report: &mut report,
+[0m[31m-        };
+[0m[32m+        let mut d = Driver { guest: &mut guest, qmp, layout, shots: evidence.join("screenshots"), report: &mut report };
+[0m         std::thread::sleep(Duration::from_millis(700));
+         let painted = d.shot("p10-win32-gui-initial")?;
+         let (x, y, _, _) = d.frame(window_id)?;
+Diff in \\?\D:\TigerOS_main\xtask\src\stoatwin.rs:435:
+         std::thread::sleep(Duration::from_millis(600));
+         let clicked = d.shot("p10-win32-gui-click")?;
+         let changed = painted.diff_pixels(&clicked);
+[31m-        d.report.check(
+[0m[31m-            "a real left click changes the PE's GDI output",
+[0m[31m-            changed > 200,
+[0m[31m-            format!("{changed} pixels changed"),
+[0m[31m-        );
+[0m[32m+        d.report.check("a real left click changes the PE's GDI output", changed > 200, format!("{changed} pixels changed"));
+[0m         d.click_at((x + 120, client_y + 150))?;
+         d.qmp.type_text(" ")?;
+         std::thread::sleep(Duration::from_millis(600));
+Diff in \\?\D:\TigerOS_main\xtask\src\stoatwin.rs:446:
+         let keyed = d.shot("p10-win32-gui-key")?;
+         let key_changed = clicked.diff_pixels(&keyed);
+[31m-        d.report.check(
+[0m[31m-            "a real space keypress changes the PE's GDI output",
+[0m[31m-            key_changed > 50,
+[0m[31m-            format!("{key_changed} pixels changed"),
+[0m[31m-        );
+[0m[32m+        d.report.check("a real space keypress changes the PE's GDI output", key_changed > 50, format!("{key_changed} pixels changed"));
+[0m         let close = d.title_button(window_id, 0)?;
+         d.click_at(close)?;
+         let exited = d.guest.wait_after(mark, "terminal: ran 1 program(s): exit status 0", Duration::from_secs(30));
+Diff in \\?\D:\TigerOS_main\xtask\src\tcc.rs:55:
+     let digest = util::sha256_hex(&std::fs::read(&tarball)?);
+     if digest != TCC_SHA256 {
+         let _ = std::fs::remove_file(&tarball);
+[31m-        return err(format!(
+[0m[31m-            "TinyCC {TCC_VERSION}: SHA-256 is {digest}, expected {TCC_SHA256}; the download was removed"
+[0m[31m-        ));
+[0m[32m+        return err(format!("TinyCC {TCC_VERSION}: SHA-256 is {digest}, expected {TCC_SHA256}; the download was removed"));
+[0m     }
+     // Extract with the archive named relative to the destination. A
+     // drive-letter path would make GNU tar treat it as a remote host, while
+Diff in \\?\D:\TigerOS_main\xtask\src\tcc.rs:64:
+     // bsdtar (Windows) does not accept GNU's `--force-local`; a relative path
+     // is accepted by both.
+     let relative = format!("../tinycc-{TCC_VERSION}.tar.gz");
+[31m-    util::run(
+[0m[31m-        Command::new("tar")
+[0m[31m-            .current_dir(&root)
+[0m[31m-            .args(["-xzf", &relative, "--strip-components=1"]),
+[0m[31m-    )?;
+[0m[32m+    util::run(Command::new("tar").current_dir(&root).args(["-xzf", &relative, "--strip-components=1"]))?;
+[0m 
+     // The patch is the complete list of upstream modifications. `git apply`
+     // works outside a repository and fails loudly if the tree is not the
+Diff in \\?\D:\TigerOS_main\xtask\src\tcc.rs:156:
+     let mut objects = Vec::new();
+     for name in sources {
+         let source_path = source.join(name);
+[31m-        let object = objects_dir.join(format!(
+[0m[31m-            "{}.o",
+[0m[31m-            source_path.file_stem().and_then(|stem| stem.to_str()).ok_or("non-UTF-8 libtcc1 source")?
+[0m[31m-        ));
+[0m[32m+        let object =
+[0m[32m+            objects_dir.join(format!("{}.o", source_path.file_stem().and_then(|stem| stem.to_str()).ok_or("non-UTF-8 libtcc1 source")?));
+[0m         cbuild::compile_guest(
+             toolchain,
+             &Compile { source: &source_path, object: &object, include_dirs: &[], defines: &[], strict: false },
+Diff in \\?\D:\TigerOS_main\xtask\src\tcc.rs:183:
+         std::fs::write(&source, "/* StoatOS SDK: intentionally empty startup object. */\n")?;
+     }
+     let object = out.join(format!("{name}.o"));
+[31m-    cbuild::compile_guest(
+[0m[31m-        toolchain,
+[0m[31m-        &Compile { source: &source, object: &object, include_dirs: &[], defines: &[], strict: false },
+[0m[31m-    )?;
+[0m[32m+    cbuild::compile_guest(toolchain, &Compile { source: &source, object: &object, include_dirs: &[], defines: &[], strict: false })?;
+[0m     Ok(object)
+ }
+ 
+Diff in \\?\D:\TigerOS_main\xtask\src\tcc.rs:235:
+             ("/usr/lib/crt1.o".to_string(), std::fs::read(&self.crt1)?),
+             ("/usr/lib/crti.o".to_string(), std::fs::read(&self.crti)?),
+             ("/usr/lib/crtn.o".to_string(), std::fs::read(&self.crtn)?),
+[31m-            (
+[0m[31m-                "/usr/share/doc/stoatos-sdk/README.md".to_string(),
+[0m[31m-                std::fs::read(port_dir().join("README.md"))?,
+[0m[31m-            ),
+[0m[32m+            ("/usr/share/doc/stoatos-sdk/README.md".to_string(), std::fs::read(port_dir().join("README.md"))?),
+[0m         ];
+         collect(&util::repo_root().join("userland/libc/include"), "/usr/include", &mut out)?;
+         collect(&source_dir().join("include"), "/usr/lib/tcc/include", &mut out)?;
+Diff in \\?\D:\TigerOS_main\xtask\src\util.rs:186:
+         let token = format!(
+             "{}:{}",
+             std::process::id(),
+[31m-            std::time::SystemTime::now()
+[0m[31m-                .duration_since(std::time::UNIX_EPOCH)
+[0m[31m-                .map(|duration| duration.as_nanos())
+[0m[31m-                .unwrap_or_default()
+[0m[32m+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|duration| duration.as_nanos()).unwrap_or_default()
+[0m         );
+         let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
+             Ok(file) => file,
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcom_build.rs:41:
+ 
+ /// The double-conversion units `mozilla::Printf` uses for floating-point
+ /// formatting. The string-to-double parsers are not referenced.
+[31m-pub(crate) const DOUBLE_CONVERSION_SOURCES: &[&str] = &[
+[0m[31m-    "bignum-dtoa.cc",
+[0m[31m-    "bignum.cc",
+[0m[31m-    "cached-powers.cc",
+[0m[31m-    "double-to-string.cc",
+[0m[31m-    "fast-dtoa.cc",
+[0m[31m-    "fixed-dtoa.cc",
+[0m[31m-];
+[0m[32m+pub(crate) const DOUBLE_CONVERSION_SOURCES: &[&str] =
+[0m[32m+    &["bignum-dtoa.cc", "bignum.cc", "cached-powers.cc", "double-to-string.cc", "fast-dtoa.cc", "fixed-dtoa.cc"];
+[0m 
+ /// `memory/mozalloc/moz.build` (`MOZ_MEMORY` is off: no jemalloc, matching the
+ /// SpiderMonkey configure used for this tree).
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcom_build.rs:177:
+ 
+ impl Compiler {
+     /// Compile Mozilla code, whose own build config owns diagnostics.
+[31m-    pub(crate) fn compile_with(
+[0m[31m-        &self,
+[0m[31m-        source: &Path,
+[0m[31m-        object: &Path,
+[0m[31m-        defines: &[&str],
+[0m[31m-        extra_flags: &[&str],
+[0m[31m-        log_name: &str,
+[0m[31m-    ) -> Result<()> {
+[0m[32m+    pub(crate) fn compile_with(&self, source: &Path, object: &Path, defines: &[&str], extra_flags: &[&str], log_name: &str) -> Result<()> {
+[0m         self.compile_impl(source, object, defines, extra_flags, log_name, true)
+     }
+ 
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcom_build.rs:219:
+             // The StoatOS compiler wrapper adds link-time flags (`-L`,
+             // `-stdlib=libc++`) that clang reports as unused for `-c`; that
+             // is a wrapper detail, not a defect in the code under test.
+[31m-            command.args([
+[0m[31m-                "-Wall",
+[0m[31m-                "-Wextra",
+[0m[31m-                "-Werror",
+[0m[31m-                "-Wno-unused-parameter",
+[0m[31m-                "-Wno-unused-command-line-argument",
+[0m[31m-            ]);
+[0m[32m+            command.args(["-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-unused-command-line-argument"]);
+[0m         }
+         command.args(extra_flags);
+         for define in defines {
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcom_build.rs:279:
+ }
+ 
+ fn clear_cache_dirs(dir: &Path) -> Result<()> {
+[31m-    let root = std::fs::symlink_metadata(dir)
+[0m[31m-        .map_err(|e| format!("compiled source root is unavailable {}: {e}", dir.display()))?;
+[0m[32m+    let root = std::fs::symlink_metadata(dir).map_err(|e| format!("compiled source root is unavailable {}: {e}", dir.display()))?;
+[0m     if is_redirect(&root) || !root.is_dir() {
+         return err(format!("compiled source root is not a real directory: {}", dir.display()));
+     }
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcom_build.rs:287:
+[31m-    let entries = std::fs::read_dir(dir)
+[0m[31m-        .map_err(|e| format!("cannot read compiled source root {}: {e}", dir.display()))?;
+[0m[32m+    let entries = std::fs::read_dir(dir).map_err(|e| format!("cannot read compiled source root {}: {e}", dir.display()))?;
+[0m     let mut entries: Vec<_> = entries.collect::<std::io::Result<_>>()?;
+     entries.sort_by_key(|entry| entry.file_name());
+     for entry in entries {
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcom_build.rs:298:
+         }
+         if metadata.is_dir() {
+             if name == "__pycache__" {
+[31m-                std::fs::remove_dir_all(&path)
+[0m[31m-                    .map_err(|e| format!("cannot remove generated Python cache {}: {e}", path.display()))?;
+[0m[32m+                std::fs::remove_dir_all(&path).map_err(|e| format!("cannot remove generated Python cache {}: {e}", path.display()))?;
+[0m             } else {
+                 clear_cache_dirs(&path)?;
+             }
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcom_build.rs:332:
+         .args(["--no-replace-objects", "-C", &gecko.to_string_lossy()])
+         .args(["ls-tree", "-r", "-z", MOZILLA_REVISION, "--"])
+         .args(INTEGRITY_ROOTS.iter().copied());
+[31m-    let output = command
+[0m[31m-        .output()
+[0m[31m-        .map_err(|e| format!("cannot read the pinned Mozilla tree: {e}"))?;
+[0m[32m+    let output = command.output().map_err(|e| format!("cannot read the pinned Mozilla tree: {e}"))?;
+[0m     if !output.status.success() {
+[31m-        return err(format!(
+[0m[31m-            "cannot read the pinned Mozilla tree: {}",
+[0m[31m-            String::from_utf8_lossy(&output.stderr).trim()
+[0m[31m-        ));
+[0m[32m+        return err(format!("cannot read the pinned Mozilla tree: {}", String::from_utf8_lossy(&output.stderr).trim()));
+[0m     }
+     parse_tree(&output.stdout)
+ }
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcom_build.rs:354:
+             .iter()
+             .position(|byte| *byte == b'\t')
+             .ok_or_else(|| format!("unparsable tree record: {:?}", String::from_utf8_lossy(record)))?;
+[31m-        let path = std::str::from_utf8(&record[tab + 1..])
+[0m[31m-            .map_err(|_| "non-UTF-8 path in the pinned Mozilla tree".to_string())?;
+[0m[32m+        let path = std::str::from_utf8(&record[tab + 1..]).map_err(|_| "non-UTF-8 path in the pinned Mozilla tree".to_string())?;
+[0m         validate_integrity_path(path)?;
+         let mut fields = record[..tab].split(|byte| *byte == b' ').filter(|field| !field.is_empty());
+[31m-        let mode = fields
+[0m[31m-            .next()
+[0m[31m-            .ok_or_else(|| format!("tree record has no mode: {path}"))?;
+[0m[31m-        let kind = fields
+[0m[31m-            .next()
+[0m[31m-            .ok_or_else(|| format!("tree record has no type: {path}"))?;
+[0m[31m-        let oid = fields
+[0m[31m-            .next()
+[0m[31m-            .ok_or_else(|| format!("tree record has no object id: {path}"))?;
+[0m[32m+        let mode = fields.next().ok_or_else(|| format!("tree record has no mode: {path}"))?;
+[0m[32m+        let kind = fields.next().ok_or_else(|| format!("tree record has no type: {path}"))?;
+[0m[32m+        let oid = fields.next().ok_or_else(|| format!("tree record has no object id: {path}"))?;
+[0m         if fields.next().is_some() {
+             return err(format!("tree record has extra fields: {path}"));
+         }
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcom_build.rs:382:
+         if kind != b"blob" {
+             return err(format!("non-blob entry in the compiled Mozilla slice: {path}"));
+         }
+[31m-        let oid = std::str::from_utf8(oid)
+[0m[31m-            .map_err(|_| format!("non-UTF-8 object id for {path}"))?
+[0m[31m-            .to_string();
+[0m[32m+        let oid = std::str::from_utf8(oid).map_err(|_| format!("non-UTF-8 object id for {path}"))?.to_string();
+[0m         if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+             return err(format!("unexpected object id for {path}: {oid}"));
+         }
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcom_build.rs:397:
+ 
+ /// Walk the compiled roots, rejecting files that are not in the pinned tree
+ /// and returning every present non-patched file whose bytes must be checked.
+[31m-fn collect_present_files(
+[0m[31m-    gecko: &Path,
+[0m[31m-    tree: &BTreeMap<String, TreeEntry>,
+[0m[31m-    allowed: &BTreeSet<String>,
+[0m[31m-) -> Result<Vec<String>> {
+[0m[32m+fn collect_present_files(gecko: &Path, tree: &BTreeMap<String, TreeEntry>, allowed: &BTreeSet<String>) -> Result<Vec<String>> {
+[0m     let mut files = Vec::new();
+     for root in INTEGRITY_ROOTS.iter().copied() {
+         walk_source_dir(gecko, root, tree, allowed, &mut files)?;
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcom_build.rs:419:
+     files: &mut Vec<String>,
+ ) -> Result<()> {
+     let dir = gecko.join(relative);
+[31m-    let metadata = std::fs::symlink_metadata(&dir)
+[0m[31m-        .map_err(|e| format!("compiled source root is unavailable {}: {e}", dir.display()))?;
+[0m[32m+    let metadata = std::fs::symlink_metadata(&dir).map_err(|e| format!("compiled source root is unavailable {}: {e}", dir.display()))?;
+[0m     if is_redirect(&metadata) || !metadata.is_dir() {
+         return err(format!("compiled source root is not a real directory: {}", dir.display()));
+     }
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcom_build.rs:427:
+[31m-    let entries = std::fs::read_dir(&dir)
+[0m[31m-        .map_err(|e| format!("cannot read compiled source root {}: {e}", dir.display()))?;
+[0m[32m+    let entries = std::fs::read_dir(&dir).map_err(|e| format!("cannot read compiled source root {}: {e}", dir.display()))?;
+[0m     let mut entries: Vec<_> = entries.collect::<std::io::Result<_>>()?;
+     entries.sort_by_key(|entry| entry.file_name());
+     for entry in entries {
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcom_build.rs:442:
+             // A patch may replace a tracked file, but it must never turn one
+             // into a redirect. Following an allowed redirect would read bytes
+             // outside the verified checkout.
+[31m-            return err(format!(
+[0m[31m-                "redirect in the compiled Mozilla slice: {relative_child}"
+[0m[31m-            ));
+[0m[32m+            return err(format!("redirect in the compiled Mozilla slice: {relative_child}"));
+[0m         }
+         if metadata.is_dir() {
+             if tree.contains_key(&relative_child) && !allowed.contains(&relative_child) {
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcom_build.rs:451:
+[31m-                return err(format!(
+[0m[31m-                    "tracked source file was replaced by a directory: {relative_child}"
+[0m[31m-                ));
+[0m[32m+                return err(format!("tracked source file was replaced by a directory: {relative_child}"));
+[0m             }
+             walk_source_dir(gecko, &relative_child, tree, allowed, files)?;
+         } else if metadata.is_file() {
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcom_build.rs:457:
+             if !tree.contains_key(&relative_child) {
+                 if !allowed.contains(&relative_child) {
+[31m-                    return err(format!(
+[0m[31m-                        "untracked file in the compiled Mozilla slice: {relative_child}"
+[0m[31m-                    ));
+[0m[32m+                    return err(format!("untracked file in the compiled Mozilla slice: {relative_child}"));
+[0m                 }
+             } else if !allowed.contains(&relative_child) {
+                 files.push(relative_child);
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcom_build.rs:514:
+         .stdin(Stdio::piped())
+         .stdout(Stdio::piped())
+         .stderr(Stdio::piped());
+[31m-    let mut child = command
+[0m[31m-        .spawn()
+[0m[31m-        .map_err(|e| format!("cannot hash the pinned Mozilla files: {e}"))?;
+[0m[32m+    let mut child = command.spawn().map_err(|e| format!("cannot hash the pinned Mozilla files: {e}"))?;
+[0m     let write_result = {
+         let mut stdin = child.stdin.take().ok_or("git hash-object stdin was not available")?;
+         let result = paths.iter().try_for_each(|path| writeln!(stdin, "{path}"));
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcom_build.rs:523:
+         drop(stdin);
+         result
+     };
+[31m-    let output = child
+[0m[31m-        .wait_with_output()
+[0m[31m-        .map_err(|e| format!("cannot finish hashing the pinned Mozilla files: {e}"))?;
+[0m[32m+    let output = child.wait_with_output().map_err(|e| format!("cannot finish hashing the pinned Mozilla files: {e}"))?;
+[0m     write_result.map_err(|e| format!("cannot write paths to git hash-object: {e}"))?;
+     if !output.status.success() {
+[31m-        return err(format!(
+[0m[31m-            "cannot hash the pinned Mozilla files: {}",
+[0m[31m-            String::from_utf8_lossy(&output.stderr).trim()
+[0m[31m-        ));
+[0m[32m+        return err(format!("cannot hash the pinned Mozilla files: {}", String::from_utf8_lossy(&output.stderr).trim()));
+[0m     }
+     let hashes: Vec<&str> = std::str::from_utf8(&output.stdout)
+         .map_err(|_| "git hash-object produced non-UTF-8 output")?
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcom_build.rs:540:
+         .filter(|line| !line.is_empty())
+         .collect();
+     if hashes.len() != paths.len() {
+[31m-        return err(format!(
+[0m[31m-            "git hash-object returned {} hashes for {} files",
+[0m[31m-            hashes.len(),
+[0m[31m-            paths.len()
+[0m[31m-        ));
+[0m[32m+        return err(format!("git hash-object returned {} hashes for {} files", hashes.len(), paths.len()));
+[0m     }
+     for (path, hash) in paths.iter().zip(hashes) {
+[31m-        let expected = tree
+[0m[31m-            .get(path)
+[0m[31m-            .ok_or_else(|| format!("hashed a file that is not in the pinned tree: {path}"))?;
+[0m[32m+        let expected = tree.get(path).ok_or_else(|| format!("hashed a file that is not in the pinned tree: {path}"))?;
+[0m         if hash != expected.oid {
+             return err(format!(
+                 "pinned Mozilla checkout differs from {MOZILLA_REVISION} at {path}; only toolchain/mozilla/*.patch changes are allowed"
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcom_build.rs:617:
+         std::fs::create_dir_all(base.join("xpcom/base")).unwrap();
+         std::fs::write(base.join("xpcom/base/a.h"), b"expected").unwrap();
+         let mut tree = BTreeMap::new();
+[31m-        tree.insert(
+[0m[31m-            "xpcom/base/a.h".to_string(),
+[0m[31m-            TreeEntry { oid: "0000000000000000000000000000000000000000".to_string() },
+[0m[31m-        );
+[0m[32m+        tree.insert("xpcom/base/a.h".to_string(), TreeEntry { oid: "0000000000000000000000000000000000000000".to_string() });
+[0m         let allowed = BTreeSet::new();
+[31m-        assert_eq!(
+[0m[31m-            collect_present_files(&base, &tree, &allowed).unwrap(),
+[0m[31m-            vec!["xpcom/base/a.h".to_string()]
+[0m[31m-        );
+[0m[32m+        assert_eq!(collect_present_files(&base, &tree, &allowed).unwrap(), vec!["xpcom/base/a.h".to_string()]);
+[0m 
+         std::fs::write(base.join("xpcom/base/evil.idl"), b"untracked").unwrap();
+         assert!(collect_present_files(&base, &tree, &allowed).is_err());
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcom_build.rs:633:
+ 
+         std::fs::write(base.join("xpcom/base/patch-added.h"), b"allowed").unwrap();
+         let allowed = BTreeSet::from(["xpcom/base/patch-added.h".to_string()]);
+[31m-        assert_eq!(
+[0m[31m-            collect_present_files(&base, &tree, &allowed).unwrap(),
+[0m[31m-            vec!["xpcom/base/a.h".to_string()]
+[0m[31m-        );
+[0m[32m+        assert_eq!(collect_present_files(&base, &tree, &allowed).unwrap(), vec!["xpcom/base/a.h".to_string()]);
+[0m         let _ = std::fs::remove_dir_all(&base);
+     }
+ }
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcom_build.rs:705:
+         command.arg("-I").arg(dir);
+     }
+     command.args(idls);
+[31m-    run_logged(
+[0m[31m-        command,
+[0m[31m-        &stage.join(format!("logs/{log_name}.log")),
+[0m[31m-        "XPIDL header generation",
+[0m[31m-    )
+[0m[32m+    run_logged(command, &stage.join(format!("logs/{log_name}.log")), "XPIDL header generation")
+[0m }
+ 
+ /// Copy a source header to the include path Gecko's export step would use.
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcom_build.rs:742:
+     let mut built: Vec<PathBuf> = Vec::new();
+     for name in XPCOM_STRING_SOURCES {
+         let object = objects.join(format!("xpcom-{}", name.replace(".cpp", ".o")));
+[31m-        compiler.compile_with(
+[0m[31m-            &gecko.join("xpcom/string").join(name),
+[0m[31m-            &object,
+[0m[31m-            defines,
+[0m[31m-            extra_flags,
+[0m[31m-            &format!("xpcom-{name}"),
+[0m[31m-        )?;
+[0m[32m+        compiler.compile_with(&gecko.join("xpcom/string").join(name), &object, defines, extra_flags, &format!("xpcom-{name}"))?;
+[0m         built.push(object);
+     }
+[31m-    for (source, name) in [
+[0m[31m-        (gecko.join("xpcom/ds/nsTArray.cpp"), "ns-array"),
+[0m[31m-        (gecko.join("xpcom/base/nsCRTGlue.cpp"), "ns-crt-glue"),
+[0m[31m-    ] {
+[0m[32m+    for (source, name) in [(gecko.join("xpcom/ds/nsTArray.cpp"), "ns-array"), (gecko.join("xpcom/base/nsCRTGlue.cpp"), "ns-crt-glue")] {
+[0m         let object = objects.join(format!("{name}.o"));
+         compiler.compile_with(&source, &object, defines, extra_flags, name)?;
+         built.push(object);
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcom_build.rs:761:
+     }
+     for name in MFBT_SOURCES {
+         let object = objects.join(format!("mfbt-{}", name.replace(".cpp", ".o")));
+[31m-        compiler.compile_with(
+[0m[31m-            &gecko.join("mfbt").join(name),
+[0m[31m-            &object,
+[0m[31m-            defines,
+[0m[31m-            extra_flags,
+[0m[31m-            &format!("mfbt-{name}"),
+[0m[31m-        )?;
+[0m[32m+        compiler.compile_with(&gecko.join("mfbt").join(name), &object, defines, extra_flags, &format!("mfbt-{name}"))?;
+[0m         built.push(object);
+     }
+     let mut conversion_defines = defines.to_vec();
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcom_build.rs:785:
+     }
+     for name in MOZALLOC_SOURCES {
+         let object = objects.join(format!("mozalloc-{}", name.replace(".cpp", ".o")));
+[31m-        compiler.compile_with(
+[0m[31m-            &gecko.join("memory/mozalloc").join(name),
+[0m[31m-            &object,
+[0m[31m-            defines,
+[0m[31m-            extra_flags,
+[0m[31m-            &format!("mozalloc-{name}"),
+[0m[31m-        )?;
+[0m[32m+        compiler.compile_with(&gecko.join("memory/mozalloc").join(name), &object, defines, extra_flags, &format!("mozalloc-{name}"))?;
+[0m         built.push(object);
+     }
+     for name in MOZGLUE_SOURCES {
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcom_build.rs:798:
+         let object = objects.join(format!("mozglue-{}", name.replace(".cpp", ".o")));
+[31m-        compiler.compile_with(
+[0m[31m-            &gecko.join("mozglue/misc").join(name),
+[0m[31m-            &object,
+[0m[31m-            defines,
+[0m[31m-            extra_flags,
+[0m[31m-            &format!("mozglue-{name}"),
+[0m[31m-        )?;
+[0m[32m+        compiler.compile_with(&gecko.join("mozglue/misc").join(name), &object, defines, extra_flags, &format!("mozglue-{name}"))?;
+[0m         built.push(object);
+     }
+     Ok(built)
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcom_build.rs:810:
+ 
+ /// Build the real `nsstring` crate as a static library for the native target,
+ /// with Cargo wrapping it in a `staticlib` (Mozilla builds it as an rlib).
+[31m-pub(crate) fn build_rust_nsstring(
+[0m[31m-    gecko: &Path,
+[0m[31m-    stage: &Path,
+[0m[31m-    target: &Path,
+[0m[31m-    cxx: &Path,
+[0m[31m-    cc: &Path,
+[0m[31m-    ar: &Path,
+[0m[31m-) -> Result<PathBuf> {
+[0m[32m+pub(crate) fn build_rust_nsstring(gecko: &Path, stage: &Path, target: &Path, cxx: &Path, cc: &Path, ar: &Path) -> Result<PathBuf> {
+[0m     let (sysroot, libc_source, _) = rust_native::prepare_native_sources()?;
+     // This is a host-executed wrapper. Rebuild it in a fresh directory every
+     // run with the pinned rustc, rather than trusting an ambient `rustc` on
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcomcore.rs:91:
+ /// `xpcom/threads` interface that `nsThreadUtils.h` includes, and the test
+ /// interfaces. All are generated by Mozilla's own XPIDL emitter.
+ fn idl_inputs(gecko: &Path, root: &Path) -> Result<Vec<PathBuf>> {
+[31m-    let mut idls: Vec<PathBuf> = [
+[0m[31m-        "xpcom/base/nsISupports.idl",
+[0m[31m-        "xpcom/base/nsrootidl.idl",
+[0m[31m-        "xpcom/io/nsIInputStream.idl",
+[0m[31m-        "xpcom/io/nsIOutputStream.idl",
+[0m[31m-    ]
+[0m[31m-    .iter()
+[0m[31m-    .map(|path| gecko.join(path))
+[0m[31m-    .collect();
+[0m[32m+    let mut idls: Vec<PathBuf> =
+[0m[32m+        ["xpcom/base/nsISupports.idl", "xpcom/base/nsrootidl.idl", "xpcom/io/nsIInputStream.idl", "xpcom/io/nsIOutputStream.idl"]
+[0m[32m+            .iter()
+[0m[32m+            .map(|path| gecko.join(path))
+[0m[32m+            .collect();
+[0m     let mut threads: Vec<PathBuf> = std::fs::read_dir(gecko.join("xpcom/threads"))?
+         .flatten()
+         .map(|entry| entry.path())
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcomcore.rs:142:
+     xpcom_build::export_header(gecko, include, "mfbt/DbgMacro.h", "mozilla/DbgMacro.h")?;
+     // CondVar.h includes this unconditionally; with MOZ_GECKO_PROFILER unset
+     // upstream supplies the no-op AUTO_PROFILER_THREAD_SLEEP macro.
+[31m-    xpcom_build::export_header(
+[0m[31m-        gecko,
+[0m[31m-        include,
+[0m[31m-        "tools/profiler/public/ProfilerThreadSleep.h",
+[0m[31m-        "mozilla/ProfilerThreadSleep.h",
+[0m[31m-    )?;
+[0m[32m+    xpcom_build::export_header(gecko, include, "tools/profiler/public/ProfilerThreadSleep.h", "mozilla/ProfilerThreadSleep.h")?;
+[0m 
+     let remove_paren = include.join("mozilla/dom/quota/RemoveParen.h");
+     std::fs::create_dir_all(remove_paren.parent().expect("header directory"))?;
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcomcore.rs:232:
+     xpcom_build::reset_dir(&objects, "XPCOM objects")?;
+     // StoatOS has CLOCK_MONOTONIC. Gecko's configure normally supplies this;
+     // without it, mozglue's POSIX condvar selects the macOS-only relative wait.
+[31m-    let defines = [
+[0m[31m-        "MOZILLA_CLIENT",
+[0m[31m-        "MOZILLA_INTERNAL_API",
+[0m[31m-        "XP_UNIX=1",
+[0m[31m-        "HAVE_64BIT_BUILD=1",
+[0m[31m-        "HAVE_CLOCK_MONOTONIC=1",
+[0m[31m-        "NDEBUG=1",
+[0m[31m-    ];
+[0m[32m+    let defines = ["MOZILLA_CLIENT", "MOZILLA_INTERNAL_API", "XP_UNIX=1", "HAVE_64BIT_BUILD=1", "HAVE_CLOCK_MONOTONIC=1", "NDEBUG=1"];
+[0m     // XPCOM base includes the threads headers but not their implementation.
+     // Per-function sections let `--gc-sections` drop the unused proxy-delete
+     // runnable instead of pulling in the absent XPCOM threads layer.
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcomcore.rs:268:
+     )?;
+     built.push(test_object);
+     let oom_object = objects.join("oom-abort.o");
+[31m-    compiler.compile_checked(
+[0m[31m-        &root.join("userland/ports/xpcomstring/oom_abort.cpp"),
+[0m[31m-        &oom_object,
+[0m[31m-        &defines,
+[0m[31m-        &sections,
+[0m[31m-        "oom-abort",
+[0m[31m-    )?;
+[0m[32m+    compiler.compile_checked(&root.join("userland/ports/xpcomstring/oom_abort.cpp"), &oom_object, &defines, &sections, "oom-abort")?;
+[0m     built.push(oom_object);
+ 
+     println!("gate 4/6: build the Rust nsstring bridge and link");
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcomcore.rs:281:
+[31m-    let rust_archive = xpcom_build::build_rust_nsstring(
+[0m[31m-        &gecko,
+[0m[31m-        &stage,
+[0m[31m-        &root.join(NATIVE_TARGET),
+[0m[31m-        &cxx_wrapper,
+[0m[31m-        &cc_wrapper,
+[0m[31m-        toolchain.ar(),
+[0m[31m-    )?;
+[0m[32m+    let rust_archive =
+[0m[32m+        xpcom_build::build_rust_nsstring(&gecko, &stage, &root.join(NATIVE_TARGET), &cxx_wrapper, &cc_wrapper, toolchain.ar())?;
+[0m     println!("Rust nsstring archive: {} ({} bytes)", rust_archive.display(), std::fs::metadata(&rust_archive)?.len());
+     let elf = stage.join("xpcom-core-test.elf");
+     let mut link = Command::new(toolchain.lld());
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcomcore.rs:309:
+     let extra_apps = vec![("xpcom-core-test".to_string(), elf)];
+     let startup = vec!["xpcom-core-test".to_string()];
+     crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
+[31m-    let image = crate::build_image_with_resources(
+[0m[31m-        opts.release,
+[0m[31m-        &[],
+[0m[31m-        None,
+[0m[31m-        &extra_apps,
+[0m[31m-        &startup,
+[0m[31m-        Some("stoatos-xpcom-core.img"),
+[0m[31m-        &[],
+[0m[31m-    )?;
+[0m[32m+    let image = crate::build_image_with_resources(opts.release, &[], None, &extra_apps, &startup, Some("stoatos-xpcom-core.img"), &[])?;
+[0m     let data = stage.join("data.img");
+     util::reset_file(&data, "XPCOM data image")?;
+     crate::image::ensure_data_image_mib(&data, opts.data_mib)?;
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcomcore.rs:349:
+     let log = std::fs::read(&serial).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
+     let report = gatelog::parse(
+         &log,
+[31m-        &gatelog::Expectation {
+[0m[31m-            prefix: "XPCOM-CORE",
+[0m[31m-            app: "xpcom-core-test",
+[0m[31m-            names: EXPECTED_CHECKS,
+[0m[31m-            require_mem: true,
+[0m[31m-        },
+[0m[32m+        &gatelog::Expectation { prefix: "XPCOM-CORE", app: "xpcom-core-test", names: EXPECTED_CHECKS, require_mem: true },
+[0m     );
+ 
+     for line in log.lines() {
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcomcore.rs:477:
+             // Two calls are allowed only for the mutually exclusive worker
+             // success/failure branches; the serial parser rejects any duplicate
+             // that actually executes. A missing or third call is always a bug.
+[31m-            let expected = if matches!(*name, "threadsafe-worker-method" | "threadsafe-destroyed-on-worker") {
+[0m[31m-                2
+[0m[31m-            } else {
+[0m[31m-                1
+[0m[31m-            };
+[0m[32m+            let expected = if matches!(*name, "threadsafe-worker-method" | "threadsafe-destroyed-on-worker") { 2 } else { 1 };
+[0m             assert_eq!(count, expected, "guest source calls {name} {count} times, expected {expected}");
+         }
+     }
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcomstring.rs:59:
+ 
+ fn ensure_headers(gecko: &Path, include: &Path, python: &Path, stage: &Path) -> Result<()> {
+     xpcom_build::generate_error_list(gecko, include, python, stage)?;
+[31m-    let idls: Vec<PathBuf> = [
+[0m[31m-        "xpcom/base/nsISupports.idl",
+[0m[31m-        "xpcom/base/nsrootidl.idl",
+[0m[31m-        "xpcom/io/nsIInputStream.idl",
+[0m[31m-        "xpcom/io/nsIOutputStream.idl",
+[0m[31m-    ]
+[0m[31m-    .iter()
+[0m[31m-    .map(|path| gecko.join(path))
+[0m[31m-    .collect();
+[0m[31m-    xpcom_build::generate_idl_headers(
+[0m[31m-        gecko,
+[0m[31m-        include,
+[0m[31m-        python,
+[0m[31m-        stage,
+[0m[31m-        &idls,
+[0m[31m-        &[gecko.join("xpcom/base"), gecko.join("xpcom/io")],
+[0m[31m-        "xpidl",
+[0m[31m-    )?;
+[0m[32m+    let idls: Vec<PathBuf> =
+[0m[32m+        ["xpcom/base/nsISupports.idl", "xpcom/base/nsrootidl.idl", "xpcom/io/nsIInputStream.idl", "xpcom/io/nsIOutputStream.idl"]
+[0m[32m+            .iter()
+[0m[32m+            .map(|path| gecko.join(path))
+[0m[32m+            .collect();
+[0m[32m+    xpcom_build::generate_idl_headers(gecko, include, python, stage, &idls, &[gecko.join("xpcom/base"), gecko.join("xpcom/io")], "xpidl")?;
+[0m 
+     // Mozilla's export step maps these headers into `dist/include/mozilla`;
+     // the JS configure does not produce them, so copy the pinned files. A few
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcomstring.rs:177:
+     built.push(oom_object);
+ 
+     println!("gate 4/5: build the Rust nsstring bridge and link");
+[31m-    let rust_archive = xpcom_build::build_rust_nsstring(
+[0m[31m-        &gecko,
+[0m[31m-        &stage,
+[0m[31m-        &root.join(NATIVE_TARGET),
+[0m[31m-        &cxx_wrapper,
+[0m[31m-        &cc_wrapper,
+[0m[31m-        toolchain.ar(),
+[0m[31m-    )?;
+[0m[32m+    let rust_archive =
+[0m[32m+        xpcom_build::build_rust_nsstring(&gecko, &stage, &root.join(NATIVE_TARGET), &cxx_wrapper, &cc_wrapper, toolchain.ar())?;
+[0m     println!("Rust nsstring archive: {} ({} bytes)", rust_archive.display(), std::fs::metadata(&rust_archive)?.len());
+     let elf = stage.join("xpcom-string-test.elf");
+     let mut link = Command::new(toolchain.lld());
+Diff in \\?\D:\TigerOS_main\xtask\src\xpcomstring.rs:238:
+     let log = std::fs::read(&serial).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
+     let report = gatelog::parse(
+         &log,
+[31m-        &gatelog::Expectation {
+[0m[31m-            prefix: "XPCOM",
+[0m[31m-            app: "xpcom-string-test",
+[0m[31m-            names: EXPECTED_CHECKS,
+[0m[31m-            require_mem: false,
+[0m[31m-        },
+[0m[32m+        &gatelog::Expectation { prefix: "XPCOM", app: "xpcom-string-test", names: EXPECTED_CHECKS, require_mem: false },
+[0m     );
+ 
+     for line in log.lines() {

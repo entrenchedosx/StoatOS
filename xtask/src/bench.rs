@@ -253,7 +253,12 @@ fn launch_from_launcher(d: &mut Driver<'_>, query: &str, title: &str) -> Result<
     let started = line_after(&log, typed_at, "desktop: launcher: open ").and_then(stamp_ms);
     let finished = line_after(&log, typed_at, &format!("wm: open window {win} ")).and_then(stamp_ms);
     d.click_at(d.title_button(win, 0)?)?;
-    std::thread::sleep(Duration::from_millis(350));
+    // Let the guest finish the close animation before the launch phase starts.
+    // A fixed host sleep assumed the guest kept pace with wall time; under TCG
+    // the closing ghost was still drawing when `launch_mark` was taken, so the
+    // launch population was charged for the previous application's close.
+    let closed_at = d.mark();
+    d.guest.wait_after(closed_at, "closing window(s) released", Duration::from_secs(10))?;
     match (started, finished) {
         (Some(start), Some(end)) if end >= start => Ok(end - start),
         _ => Err("the launcher did not log both its action and the new window".into()),

@@ -1463,8 +1463,9 @@ impl Desktop {
         self.refresh_switcher();
         self.check_pins(now_ms);
         if self.wm.take_tasks_changed() {
-            let bar = self.taskbar.rect();
-            self.damage(bar);
+            // Only the pill and the panel's title actually depend on the window
+            // list. The dock body outside them is unchanged, so repainting the
+            // full bar here added the whole dock to every focus change.
             let extent = self.taskbar.extent(self.wm.windows());
             self.damage(extent);
             let targets: Vec<(WindowId, Rect)> = self.taskbar.task_rects(self.wm.windows()).iter().collect();

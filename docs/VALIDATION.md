@@ -4074,3 +4074,49 @@ KiB. The 2,855 KiB budget initramfs boots at 128 MiB and the **2,856 KiB**
 budget was not raised. Identity migration, design system, motion vocabulary,
 reduced motion, existing applications and StoatPKG persistence were preserved.
 Raw runs and all gate logs: `docs/evidence/phase74-client-damage/`.
+
+## Phase 75: launch-frame full population (4 December 2026)
+
+Phase 75 targeted the remaining launch-frame gate on the Phase 74 tree. The
+launch-window budget remains **1,043.5 us** over both the sampled and full frame
+populations. Three exact-protocol runs on the final tree
+(`CARGO_BUILD_JOBS=4 cargo xtask bench --tcg --mem 128`) measured sampled means
+of 7,053.8 / 8,159.4 / 7,261.9 us, all-frame means of 26,045.3 / 29,020.5 /
+27,318.2 us, and 20 / 26 / 19 actual full-screen frames. Both launch-frame
+thresholds **FAIL** in every run; the full population is 25-28 times over
+budget. Launch p50/p95 passes at 10.3/12.0, 10.7/11.9 and 10.8/11.9 ms. No
+threshold or sampling rule changed, and the phase does not claim a launch-frame
+speedup.
+
+Idle damage is 3,906.2 px/frame in all three runs, idle CPU is 0.8 / 0.8 /
+0.9%, and Terminal steady-state damage is 2,406 px/frame in every run, matching
+Phase 74. Idle all-frame means are 185.5 / 221.2 / 228.3 us.
+
+Two changes remain. The benchmark now waits for the guest's
+`closing window(s) released` line instead of a fixed 350 ms host sleep, so the
+previous application's close ghost is no longer charged to the launch phase.
+The desktop no longer damages the whole dock bar on a window-list change; only
+the taskbar extent (pill and title) is damaged. This removes a redundant
+full-bar repaint but does not change the gate result. A focus-deferral/snap
+experiment reduced full-screen frames to 3 but failed UX C4-C11 and was fully
+reverted; region-coalescing and rect-cap experiments produced no measured
+benefit and were also reverted.
+
+Final-tree gates: build **PASS**; host **804/0 across 29 suites**; UX
+**389/0**; apps **68/0** over two boots; visual **5/0**; app store **46/0**;
+package flow **102/0** with the boot ELF/initramfs byte-identical through
+install, update, removal and reboot; boot limit **8/0** at 128 MiB; adversarial
+**PASS** on the first run (host fuzz, guest sandbox and stress). Browser remains
+**BLOCKED** by the pre-existing missing `build/ext/gecko-build/dist/bin/js` and
+was not weakened.
+
+The product initramfs is **1,480 KiB** against the unchanged **2,856 KiB**
+budget; optional packages are 3,179 KiB across 4 signed StoatPKG packages on
+the persistent data volume, and the product initramfs does not contain Code.
+The boot ELF/initramfs stay 3,222,520 / 1,515,520 bytes through package
+operations. The 128 MiB low-memory boot still passes. Identity migration, the
+shared design system, motion vocabulary, reduced motion, existing applications
+and StoatPKG persistence were preserved. `cargo fmt --all -- --check` still
+fails on pre-existing unrelated files (167 diffs); neither changed hunk is in
+its diff list, and the failure is not reported as a pass. Raw runs and all gate
+logs are under `docs/evidence/phase75-launch-full-population/`.
