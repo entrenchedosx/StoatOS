@@ -46,6 +46,11 @@ static BUSY_US: AtomicU64 = AtomicU64::new(0);
 static SAMPLED_DAMAGE_FRAMES: AtomicU64 = AtomicU64::new(0);
 static SAMPLED_DAMAGE_PX: AtomicU64 = AtomicU64::new(0);
 static SAMPLED_DAMAGE_PX_MAX: AtomicU64 = AtomicU64::new(0);
+/// Actual per-frame count, including preempted frames. The old report summed
+/// frames from one-second samples whose *mean* damage crossed the threshold,
+/// which could describe a whole second as full-screen because of two moving
+/// windows.
+static ALL_FULL_SCREEN: AtomicU64 = AtomicU64::new(0);
 static SAMPLED_FULL_SCREEN: AtomicU64 = AtomicU64::new(0);
 static LAST_SAMPLE_MS: AtomicU64 = AtomicU64::new(0);
 
@@ -85,6 +90,9 @@ pub fn note_frame_paint(allocations: u64, regions: u64) {
 /// Records the damage of one composed frame. Only frames that were not
 /// preempted enter the sampled population, matching the frame-time rule.
 pub fn note_frame_damage(damage_px: u64, full_screen: bool, preempted: bool) {
+    if full_screen {
+        ALL_FULL_SCREEN.fetch_add(1, Ordering::Relaxed);
+    }
     if preempted {
         return;
     }
@@ -168,6 +176,7 @@ pub fn sample(now_ms: u64) {
     let sampled_damage_frames = SAMPLED_DAMAGE_FRAMES.swap(0, Ordering::Relaxed);
     let sampled_damage_px = SAMPLED_DAMAGE_PX.swap(0, Ordering::Relaxed);
     let sampled_damage_max = SAMPLED_DAMAGE_PX_MAX.swap(0, Ordering::Relaxed);
+    let all_full_screen = ALL_FULL_SCREEN.swap(0, Ordering::Relaxed);
     let sampled_full_screen = SAMPLED_FULL_SCREEN.swap(0, Ordering::Relaxed);
     let (backdrop_us, windows_us, chrome_us) = crate::latency::paint_means();
     let (_, glass_us, _, _) = crate::latency::window_paint_means();
@@ -182,7 +191,7 @@ pub fn sample(now_ms: u64) {
          paint_mean_us={} paint_max_us={paint_max} present_mean_us={} present_max_us={present_max} \
          allocs={allocations} regions={regions} busy_us={busy_us} wall_us={} backdrop_us={backdrop_us} \
          windows_us={windows_us} glass_us={glass_us} chrome_us={chrome_us} damage_rects={damage_rects} damage_px={damage_px} \
-         sampled_damage_mean_px={} sampled_damage_max_px={sampled_damage_max} sampled_full_screen_frames={sampled_full_screen}",
+         full_screen_frames={all_full_screen} sampled_damage_mean_px={} sampled_damage_max_px={sampled_damage_max} sampled_full_screen_frames={sampled_full_screen}",
         total_us / sampled,
         all_total_us / frame_divisor,
         paint_sum / sampled,

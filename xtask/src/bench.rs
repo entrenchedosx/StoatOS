@@ -54,6 +54,7 @@ struct Sample {
     paint_mean_us: u64,
     present_mean_us: u64,
     damage_px: u64,
+    full_screen_frames: u64,
     sampled_damage_mean_px: u64,
     sampled_damage_max_px: u64,
     sampled_full_screen_frames: u64,
@@ -82,6 +83,7 @@ fn parse_samples(log: &str) -> Vec<Sample> {
             paint_mean_us: token(line, "paint_mean_us").unwrap_or(0),
             present_mean_us: token(line, "present_mean_us").unwrap_or(0),
             damage_px: token(line, "damage_px").unwrap_or(0),
+            full_screen_frames: token(line, "full_screen_frames").unwrap_or(0),
             sampled_damage_mean_px: token(line, "sampled_damage_mean_px").unwrap_or(0),
             sampled_damage_max_px: token(line, "sampled_damage_max_px").unwrap_or(0),
             sampled_full_screen_frames: token(line, "sampled_full_screen_frames").unwrap_or(0),
@@ -151,7 +153,7 @@ impl TerminalPaint {
 }
 
 impl Phase {
-    fn of(samples: &[Sample], screen_px: u64) -> Self {
+    fn of(samples: &[Sample]) -> Self {
         let mut phase = Self::default();
         for sample in samples {
             phase.seconds += 1;
@@ -170,9 +172,7 @@ impl Phase {
             phase.paint_us_weighted += sample.paint_mean_us.saturating_mul(sample.sampled);
             phase.present_us_weighted += sample.present_mean_us.saturating_mul(sample.sampled);
             phase.damage_px_weighted += sample.damage_px.saturating_mul(sample.frames);
-            if screen_px != 0 && sample.damage_px.saturating_mul(2) >= screen_px {
-                phase.full_screen_frames += sample.frames;
-            }
+            phase.full_screen_frames += sample.full_screen_frames;
             phase.sampled_damage_px_weighted +=
                 sample.sampled_damage_mean_px.saturating_mul(sample.sampled);
             phase.sampled_damage_max_px = phase.sampled_damage_max_px.max(sample.sampled_damage_max_px);
@@ -275,7 +275,6 @@ pub fn run(opts: &Options) -> Result<()> {
     crate::image::ensure_data_image_mib(&data, DATA_MIB)?;
     let memory_mib = if opts.memory_mib == 0 { MEMORY_MIB } else { opts.memory_mib };
 
-    let screen_px = (RESOLUTION.0 * RESOLUTION.1) as u64;
     let mut guest = crate::smoke::boot_guest(image, data, evidence.join("guest.log"), memory_mib, opts.tcg, false)?;
     guest.wait_for("desktop ready", Duration::from_secs(300))?;
     guest.wait_for("gui: attached", Duration::from_secs(60))?;
@@ -295,7 +294,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let mark = d.mark();
     std::thread::sleep(Duration::from_millis(IDLE_MS));
     let idle_log = d.guest.log();
-    let idle = Phase::of(&parse_samples(idle_log.get(mark..).unwrap_or_default()), screen_px);
+    let idle = Phase::of(&parse_samples(idle_log.get(mark..).unwrap_or_default()));
     let idle_terminal = TerminalPaint::of(idle_log.get(mark..).unwrap_or_default());
 
     // ---- launcher: a real click, search and Enter, timed to the new window ----
@@ -321,7 +320,7 @@ pub fn run(opts: &Options) -> Result<()> {
         std::thread::sleep(Duration::from_millis(350));
     }
     let launch_log = d.guest.log();
-    let launch = Phase::of(&parse_samples(launch_log.get(launch_mark..).unwrap_or_default()), screen_px);
+    let launch = Phase::of(&parse_samples(launch_log.get(launch_mark..).unwrap_or_default()));
     let launch_terminal = TerminalPaint::of(launch_log.get(launch_mark..).unwrap_or_default());
 
     // ---- drag: a real title-bar grab, long enough for several samples ----
@@ -350,7 +349,7 @@ pub fn run(opts: &Options) -> Result<()> {
     d.qmp.mouse_button("left", false)?;
     std::thread::sleep(Duration::from_millis(500));
     let drag_log = d.guest.log();
-    let drag = Phase::of(&parse_samples(drag_log.get(drag_mark..).unwrap_or_default()), screen_px);
+    let drag = Phase::of(&parse_samples(drag_log.get(drag_mark..).unwrap_or_default()));
     let drag_terminal = TerminalPaint::of(drag_log.get(drag_mark..).unwrap_or_default());
     let mean_of = |values: &[f64]| if values.is_empty() { 0.0 } else { values.iter().sum::<f64>() / values.len() as f64 };
     let input_field = |key: &str| -> Vec<f64> {
@@ -376,7 +375,7 @@ pub fn run(opts: &Options) -> Result<()> {
     }
     std::thread::sleep(Duration::from_millis(500));
     let scroll_log = d.guest.log();
-    let scroll = Phase::of(&parse_samples(scroll_log.get(scroll_mark..).unwrap_or_default()), screen_px);
+    let scroll = Phase::of(&parse_samples(scroll_log.get(scroll_mark..).unwrap_or_default()));
     let scroll_terminal = TerminalPaint::of(scroll_log.get(scroll_mark..).unwrap_or_default());
 
     let _ = d.guest.child.kill();

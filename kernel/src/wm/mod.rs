@@ -1844,7 +1844,7 @@ impl WindowManager {
                 crate::latency::note_wm_extra(crate::latency::WM_EXTRA_DOCK, extent.intersection(&clip).area() as u64);
             }
         }
-        for ghost in &self.ghosts {
+        for ghost in &mut self.ghosts {
             let call_started = crate::time::tsc_now();
             let extent = ghost.extent();
             ghost.paint(canvas, clip);

@@ -407,11 +407,16 @@ impl Window {
         self.state == WindowState::Maximized
     }
 
-    /// Everything this window can paint: the frame plus its elevation shadow,
-    /// and wherever its animation currently draws it.
+    /// Everything this window can paint: its frame plus elevation shadow at
+    /// rest, or only the rectangle its animation currently draws. Keeping the
+    /// final frame in an animation's extent repainted pixels nobody had painted
+    /// yet on open, and pixels the shrinking picture had already left on close.
     pub fn paint_extent(&self) -> Rect {
-        let base = if self.is_maximized() && self.anim.is_identity() { self.frame } else { shadowed(self.frame) };
-        if self.anim.is_identity() { base } else { base.union(&shadowed(self.anim.visual(self.frame))) }
+        if self.anim.is_identity() {
+            if self.is_maximized() { self.frame } else { shadowed(self.frame) }
+        } else {
+            shadowed(self.anim.visual(self.frame))
+        }
     }
 
     /// Where the window is drawn right now.
@@ -727,7 +732,12 @@ impl Window {
     /// keeping and fits in the manager's remaining shared budget. Called by
     /// the window manager before compositing.
     pub fn ensure_glass_cache(&mut self, available: usize) {
-        if !GLASS_BODY_CACHE || self.glass_cache.is_some() || self.glass_disabled || !self.anim.is_identity() {
+        // An opening window needs a body before it settles: the first animated
+        // frame builds it once at the final geometry, and every following
+        // frame scales that retained body instead of rebuilding shadow and
+        // frost. The body is the same one the at-rest path will use, so this is
+        // not a second cache.
+        if !GLASS_BODY_CACHE || self.glass_cache.is_some() || self.glass_disabled {
             return;
         }
         let Some(bytes) = GlassCache::bytes_for(self.frame) else {
@@ -786,10 +796,10 @@ impl Window {
     /// surface and everything else it owned; the ghost owns only a pixel copy
     /// that the compositor made, so nothing it draws can reach freed state.
     pub fn into_ghost(self, reduced: bool) -> Ghost {
-        let Window { app, surface, frame, kind, state, mut anim, .. } = self;
+        let Window { app, surface, frame, kind, state, mut anim, glass_cache, .. } = self;
         drop(app);
         anim.close(reduced);
-        Ghost { surface, frame, kind, maximized: state == WindowState::Maximized, anim }
+        Ghost { surface, frame, kind, maximized: state == WindowState::Maximized, anim, glass_cache }
     }
 }
 
@@ -800,6 +810,9 @@ pub struct Ghost {
     frame: Rect,
     kind: AppKind,
     maximized: bool,
+    /// The body the window had at rest, retained so the closing frames scale
+    /// the already-composited material instead of rebuilding shadow and frost.
+    glass_cache: Option<GlassCache>,
     pub anim: WindowAnim,
 }
 
@@ -809,10 +822,10 @@ impl Ghost {
     }
 
     pub fn extent(&self) -> Rect {
-        shadowed(self.frame).union(&shadowed(self.anim.visual(self.frame)))
+        if self.anim.is_identity() { shadowed(self.frame) } else { shadowed(self.anim.visual(self.frame)) }
     }
 
-    pub fn paint(&self, canvas: &mut Canvas, clip: Rect) {
+    pub fn paint(&mut self, canvas: &mut Canvas, clip: Rect) {
         paint_surface(
             canvas,
             clip,
@@ -827,10 +840,8 @@ impl Ghost {
                 shadows: None,
                 occlusion: &Occlusion::NONE,
             },
-            None,
+            self.glass_cache.as_mut(),
             0,
-            // A ghost is a snapshot of a window that was already composited;
-            // it never keeps a glass body of its own.
             false,
         );
     }
@@ -1018,14 +1029,43 @@ fn paint_surface(canvas: &mut Canvas, clip: Rect, w: &Subject<'_>, mut cache: Op
         return;
     }
 
-    // Animated: the window is drawn scaled into its current rectangle, and
-    // everything about it (shadow, glass, light) follows that rectangle.
+    // Animated: the window is drawn scaled into its current rectangle. The
+    // glass body is geometry, not animation state: build it once at the final
+    // frame, then scale its retained pixels for every animation frame. The
+    // application surface is already retained. Only the cheap shadow and light
+    // are still evaluated at the moving rectangle; frost and its backdrop copy
+    // are not rebuilt per frame.
     crate::latency::note_window_animated();
-    let mut view = canvas.clipped(clip);
     let rect = anim.visual(w.frame);
     let radius = if w.maximized { 0 } else { (RADIUS * rect.w / w.frame.w.max(1)).clamp(2, RADIUS + 2) };
+    let mut animated_body = false;
+    if let Some(slot) = cache.as_mut()
+        && slot.frame == w.frame
+    {
+        if !slot.ready {
+            // A moving window's damage is the union of its old and new visual
+            // rectangles, which need not contain the whole final shadow body.
+            // The canvas still holds that backdrop, so build the one-shot body
+            // from the buffer rather than skipping every frame whose clip is
+            // clipped to the motion. This is the only frame that copies the
+            // backdrop; later frames reuse the body.
+            let rebuild_clip = if clip.contains_rect(&glass_region(w.frame)) { clip } else { canvas.buffer_bounds() };
+            slot.rebuild(canvas, rebuild_clip, w.frame, (RADIUS, blend, focus_key), elevation, epoch);
+        }
+        animated_body = slot.ready;
+    }
+    let mut view = canvas.clipped(clip);
     glass::shadow(&mut view, rect, radius, blend, elevation * opacity / 255);
-    glass::frost_faded(&mut view, rect, radius, blend, opacity as u8);
+    if animated_body && let Some(slot) = cache.as_deref() {
+        // The body carries the final frame's glass and backdrop. Scaling only
+        // its frame (not the shadow margin) keeps the moving window from
+        // stamping a stale rectangle of backdrop around itself.
+        let source = w.frame.translate(-slot.region.x, -slot.region.y);
+        view.blit_scaled(&slot.surface, source, rect, opacity as u8, radius);
+        crate::latency::note_glass_reuse(rect.area() as u64);
+    } else {
+        glass::frost_faded(&mut view, rect, radius, blend, opacity as u8);
+    }
     view.blit_scaled(w.surface, w.surface.bounds(), rect, (client_alpha as u32 * opacity / 255) as u8, radius);
     glass::light(&mut view, rect, radius, blend, touch);
 }

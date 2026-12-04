@@ -303,15 +303,13 @@ impl Region {
                 }
                 let overlap = existing.intersection(&incoming);
                 let union = existing.union(&incoming);
-                // Exact area covered by the two rectangles together.
-                let exact = existing.area() + incoming.area() - overlap.area();
                 // Overlap must always be merged, however wasteful the bounding
                 // union is: painting the same pixel twice is not the same as
                 // painting it once for translucent glass, title-bar sheen and
-                // shadows. The 25% allowance is only for merely adjacent
-                // rectangles, where overdraw costs time but cannot change a
-                // pixel.
-                if !overlap.is_empty() || union.area() * 4 <= exact * 5 {
+                // shadows. Merely adjacent rectangles stay separate: collapsing
+                // a window, a terminal, and the panel into one bounding box
+                // turned a launch animation into a full-screen repaint.
+                if !overlap.is_empty() {
                     incoming = union;
                     self.len -= 1;
                     self.rects[i] = self.rects[self.len];
