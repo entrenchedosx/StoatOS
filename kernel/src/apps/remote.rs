@@ -106,7 +106,14 @@ impl App for RemoteApp {
                     if let Some(title) = crate::gui::title(self.handle) {
                         self.title = title;
                     }
-                    ctx.invalidate();
+                    // A presentation carries the union of the pixels the client
+                    // actually changed. Invalidate only that rectangle when the
+                    // presentation has one (a caret blink reports one cell); a
+                    // full-window invalidation here used to throw the damage
+                    // away and repaint the entire client on every present.
+                    if let Some(damage) = crate::gui::take_damage(self.handle) {
+                        ctx.invalidate_rect(damage);
+                    }
                 }
                 None
             }

@@ -1,0 +1,4 @@
+cargo fmt --all -- --check exit 1
+Changed files kernel/src/apps/remote.rs and kernel/src/wm/window.rs are not in the diff list.
+The failing diffs are pre-existing unrelated files (for example xtask/src/xpcom_build.rs, crates/stoat-client-apps/src/apps/pdf.rs, kernel/src/process/debug.rs).
+Full log: build/remote-damage-fmt.log

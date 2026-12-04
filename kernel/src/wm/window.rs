@@ -1054,8 +1054,12 @@ fn paint_surface(canvas: &mut Canvas, clip: Rect, w: &Subject<'_>, mut cache: Op
         }
         animated_body = slot.ready;
     }
+    let per_us = crate::time::tsc_per_us().max(1);
     let mut view = canvas.clipped(clip);
+    let shadow_started = crate::time::tsc_now();
     glass::shadow(&mut view, rect, radius, blend, elevation * opacity / 255);
+    crate::latency::note_paint(crate::latency::PAINT_WINDOW_SHADOW, crate::time::tsc_now().saturating_sub(shadow_started) / per_us);
+    let glass_started = crate::time::tsc_now();
     if animated_body && let Some(slot) = cache.as_deref() {
         // The body carries the final frame's glass and backdrop. Scaling only
         // its frame (not the shadow margin) keeps the moving window from
@@ -1066,8 +1070,13 @@ fn paint_surface(canvas: &mut Canvas, clip: Rect, w: &Subject<'_>, mut cache: Op
     } else {
         glass::frost_faded(&mut view, rect, radius, blend, opacity as u8);
     }
+    crate::latency::note_paint(crate::latency::PAINT_WINDOW_GLASS, crate::time::tsc_now().saturating_sub(glass_started) / per_us);
+    let content_started = crate::time::tsc_now();
     view.blit_scaled(w.surface, w.surface.bounds(), rect, (client_alpha as u32 * opacity / 255) as u8, radius);
+    crate::latency::note_paint(crate::latency::PAINT_WINDOW_CONTENT, crate::time::tsc_now().saturating_sub(content_started) / per_us);
+    let light_started = crate::time::tsc_now();
     glass::light(&mut view, rect, radius, blend, touch);
+    crate::latency::note_paint(crate::latency::PAINT_WINDOW_LIGHT, crate::time::tsc_now().saturating_sub(light_started) / per_us);
 }
 
 /// Window-local rectangle of a title-bar button for a window of width `width`.

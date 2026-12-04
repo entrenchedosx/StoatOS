@@ -4020,3 +4020,57 @@ initramfs is 2,855 KiB and the budget remains 2,856 KiB. The product payload is
 boot, identity migration, design system, motion vocabulary, reduced-motion and
 StoatPKG persistence are unchanged; the raw logs are under
 `docs/evidence/phase73-launch-window/final/`.
+
+## Phase 74: partial client damage (4 December 2026)
+
+Profiling the animated-window path exposed a separate compositor defect: on
+every client revision change, `RemoteApp::on_event` called `ctx.invalidate()`
+instead of using the additive damage from `crate::gui::take_damage`. A Terminal
+caret blink therefore repainted the whole client. The fix calls
+`ctx.invalidate_rect(damage)` when a damage rectangle exists; title-only
+changes still dirty the frame through the title comparison. The same tree adds
+per-stage timing for the animated window's shadow, glass/body, content and
+light passes. Only `kernel/src/apps/remote.rs` and `kernel/src/wm/window.rs`
+changed.
+
+Three exact-protocol after runs retain every frame:
+`CARGO_BUILD_JOBS=4 cargo xtask bench --tcg --mem 128`. The immediate before run is the same tree
+without the partial-damage fix; Phase 73 supplies the retained pre-fix guest
+log. No threshold or sampling rule changed.
+
+| Idle measurement | before | after run1 / run2 / run3 |
+| --- | ---: | ---: |
+| all-frame mean | 6,513.1 us | 265.1 / 195.1 / 453.6 us |
+| damage mean | 170,620 px/frame | 3,515 / 3,906 / 3,747 px/frame |
+| CPU busy | 5.6% | 3.4 / 0.9 / 1.1% |
+| Terminal steady-state damage | 225,213 px/frame | 2,406 px/frame in every run |
+
+The damage reduction is 97.7-97.9% in the benchmark mean and 98.9% in the
+Terminal's steady-state frames; idle all-frame mean fell 93.0-97.0% and idle
+CPU fell to 0.9-3.4% from 5.4-5.6% in Phase 73. These are guest-clock TCG
+measurements, not hardware expectations.
+
+Launch-frame sampled means were 615.1 / 7,514.1 / 7,213.8 us, all-frame means
+30,103.8 / 28,424.3 / 28,490.5 us, and actual full-screen frames 17 / 19 / 20.
+Launch p50/p95 was 43.7/43.8, 10.8/12.3 and 12.0/13.2 ms. The launch p50/p95
+thresholds pass, but the sampled threshold **FAILS** in runs 2 and 3 and the
+full launch-frame population **FAILS** in every run (28.4-30.1 ms against
+1,043.5 us). Run1's 615.1 us comes from 8 sampled frames out of 142; it is not
+used to sign off the sampled threshold.
+
+Gates on this tree: build **PASS**; host **804/29 suites**; UX **389/0**;
+apps **68/0** over two boots; visual **5/0**; app store **46/0**; package
+**102/0** with byte-identical boot ELF/initramfs through install, update,
+removal and reboot; boot limit **8/0** at 128 MiB. Adversarial failed its first
+run on the documented `ff-jit` global-free-frame check (30 checks, 3 failures)
+and passed the unchanged retry **30/0**; both logs are retained. Browser
+remains **BLOCKED** by the pre-existing missing
+`build/ext/gecko-build/dist/bin/js`. `cargo fmt --all -- --check` fails on
+pre-existing unrelated files; neither changed file is in its diff list.
+
+Boot ELF 3,222,520 bytes `0cf7ccd6...` (same size, new kernel code); initramfs
+1,515,520 bytes (1,480 KiB) `5ed85af9...`, unchanged; product payload 4,626
+KiB. The 2,855 KiB budget initramfs boots at 128 MiB and the **2,856 KiB**
+budget was not raised. Identity migration, design system, motion vocabulary,
+reduced motion, existing applications and StoatPKG persistence were preserved.
+Raw runs and all gate logs: `docs/evidence/phase74-client-damage/`.
