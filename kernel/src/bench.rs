@@ -40,6 +40,13 @@ static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
 static REGIONS: AtomicU64 = AtomicU64::new(0);
 /// TSC microseconds the desktop loop was running rather than halted.
 static BUSY_US: AtomicU64 = AtomicU64::new(0);
+/// Damage composition of the sampled (non-preempted) frames, so the frame mean
+/// can be read next to the population it was taken from instead of as a bare
+/// number.
+static SAMPLED_DAMAGE_FRAMES: AtomicU64 = AtomicU64::new(0);
+static SAMPLED_DAMAGE_PX: AtomicU64 = AtomicU64::new(0);
+static SAMPLED_DAMAGE_PX_MAX: AtomicU64 = AtomicU64::new(0);
+static SAMPLED_FULL_SCREEN: AtomicU64 = AtomicU64::new(0);
 static LAST_SAMPLE_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Records one composed frame. Preempted frames still count as frames, but
@@ -73,6 +80,20 @@ pub fn note_frame(frame_us: u64, paint_us: u64, present_us: u64, preempted: bool
 pub fn note_frame_paint(allocations: u64, regions: u64) {
     ALLOCATIONS.fetch_add(allocations, Ordering::Relaxed);
     REGIONS.fetch_add(regions, Ordering::Relaxed);
+}
+
+/// Records the damage of one composed frame. Only frames that were not
+/// preempted enter the sampled population, matching the frame-time rule.
+pub fn note_frame_damage(damage_px: u64, full_screen: bool, preempted: bool) {
+    if preempted {
+        return;
+    }
+    SAMPLED_DAMAGE_FRAMES.fetch_add(1, Ordering::Relaxed);
+    SAMPLED_DAMAGE_PX.fetch_add(damage_px, Ordering::Relaxed);
+    SAMPLED_DAMAGE_PX_MAX.fetch_max(damage_px, Ordering::Relaxed);
+    if full_screen {
+        SAMPLED_FULL_SCREEN.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// Adds the span of one desktop-loop iteration that ran without halting.
@@ -144,6 +165,10 @@ pub fn sample(now_ms: u64) {
     let allocations = ALLOCATIONS.swap(0, Ordering::Relaxed);
     let regions = REGIONS.swap(0, Ordering::Relaxed);
     let busy_us = BUSY_US.swap(0, Ordering::Relaxed);
+    let sampled_damage_frames = SAMPLED_DAMAGE_FRAMES.swap(0, Ordering::Relaxed);
+    let sampled_damage_px = SAMPLED_DAMAGE_PX.swap(0, Ordering::Relaxed);
+    let sampled_damage_max = SAMPLED_DAMAGE_PX_MAX.swap(0, Ordering::Relaxed);
+    let sampled_full_screen = SAMPLED_FULL_SCREEN.swap(0, Ordering::Relaxed);
     let (backdrop_us, windows_us, chrome_us) = crate::latency::paint_means();
     let (_, glass_us, _, _) = crate::latency::window_paint_means();
     let (damage_rects, damage_px, _) = crate::latency::damage_means();
@@ -156,12 +181,14 @@ pub fn sample(now_ms: u64) {
          max_us={max_us} total_all_us={all_total_us} mean_all_us={} p95_all_us={all_p95} p99_all_us={all_p99} max_all_us={all_max_us} \
          paint_mean_us={} paint_max_us={paint_max} present_mean_us={} present_max_us={present_max} \
          allocs={allocations} regions={regions} busy_us={busy_us} wall_us={} backdrop_us={backdrop_us} \
-         windows_us={windows_us} glass_us={glass_us} chrome_us={chrome_us} damage_rects={damage_rects} damage_px={damage_px}",
+         windows_us={windows_us} glass_us={glass_us} chrome_us={chrome_us} damage_rects={damage_rects} damage_px={damage_px} \
+         sampled_damage_mean_px={} sampled_damage_max_px={sampled_damage_max} sampled_full_screen_frames={sampled_full_screen}",
         total_us / sampled,
         all_total_us / frame_divisor,
         paint_sum / sampled,
         present_sum / sampled,
         elapsed_ms.saturating_mul(1_000),
+        sampled_damage_px / sampled_damage_frames.max(1),
     );
     crate::log::info!("desktop", "{text}");
 }

@@ -344,9 +344,10 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
             // milliseconds cannot tell a 0 ms frame from a 0.9 ms one.
             let frame_started = time::tsc_now();
             let switches_before = process::context_switches();
+            let damage_px = damage.iter().map(|r| r.area() as u64).sum::<u64>();
             latency::note_damage(
                 damage.len() as u64,
-                damage.iter().map(|r| r.area() as u64).sum(),
+                damage_px,
                 damage.iter().fold(Rect::default(), |acc, r| acc.union(r)).area() as u64,
             );
             {
@@ -388,7 +389,11 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
             let preempted = process::context_switches() != switches_before;
             latency::note_frame(frame_us, paint_us, present_us, preempted);
             #[cfg(feature = "bench")]
-            bench::note_frame(frame_us, paint_us, present_us, preempted);
+            {
+                bench::note_frame(frame_us, paint_us, present_us, preempted);
+                let screen_px = display.size().w as u64 * display.size().h as u64;
+                bench::note_frame_damage(damage_px, screen_px != 0 && damage_px * 2 >= screen_px, preempted);
+            }
             stat_paint_max_us = stat_paint_max_us.max(paint_us);
             stat_present_max_us = stat_present_max_us.max(present_us);
             stat_frames += 1;

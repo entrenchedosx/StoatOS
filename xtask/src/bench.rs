@@ -54,6 +54,9 @@ struct Sample {
     paint_mean_us: u64,
     present_mean_us: u64,
     damage_px: u64,
+    sampled_damage_mean_px: u64,
+    sampled_damage_max_px: u64,
+    sampled_full_screen_frames: u64,
 }
 
 fn token(line: &str, key: &str) -> Option<u64> {
@@ -79,6 +82,9 @@ fn parse_samples(log: &str) -> Vec<Sample> {
             paint_mean_us: token(line, "paint_mean_us").unwrap_or(0),
             present_mean_us: token(line, "present_mean_us").unwrap_or(0),
             damage_px: token(line, "damage_px").unwrap_or(0),
+            sampled_damage_mean_px: token(line, "sampled_damage_mean_px").unwrap_or(0),
+            sampled_damage_max_px: token(line, "sampled_damage_max_px").unwrap_or(0),
+            sampled_full_screen_frames: token(line, "sampled_full_screen_frames").unwrap_or(0),
         })
         .collect()
 }
@@ -104,6 +110,9 @@ struct Phase {
     present_us_weighted: u64,
     damage_px_weighted: u64,
     full_screen_frames: u64,
+    sampled_damage_px_weighted: u64,
+    sampled_damage_max_px: u64,
+    sampled_full_screen_frames: u64,
 }
 
 /// The Terminal's own paint attribution. The bench kernel logs a sample every
@@ -164,6 +173,10 @@ impl Phase {
             if screen_px != 0 && sample.damage_px.saturating_mul(2) >= screen_px {
                 phase.full_screen_frames += sample.frames;
             }
+            phase.sampled_damage_px_weighted +=
+                sample.sampled_damage_mean_px.saturating_mul(sample.sampled);
+            phase.sampled_damage_max_px = phase.sampled_damage_max_px.max(sample.sampled_damage_max_px);
+            phase.sampled_full_screen_frames += sample.sampled_full_screen_frames;
         }
         phase
     }
@@ -198,6 +211,10 @@ impl Phase {
 
     fn damage_px_mean(&self) -> f64 {
         if self.frames == 0 { 0.0 } else { self.damage_px_weighted as f64 / self.frames as f64 }
+    }
+
+    fn sampled_damage_px_mean(&self) -> f64 {
+        if self.sampled == 0 { 0.0 } else { self.sampled_damage_px_weighted as f64 / self.sampled as f64 }
     }
 }
 
@@ -398,6 +415,9 @@ pub fn run(opts: &Options) -> Result<()> {
         put(&format!("{name}.present_mean_us"), phase.present_mean_us());
         put(&format!("{name}.damage_px_mean"), phase.damage_px_mean());
         put(&format!("{name}.full_screen_frames"), phase.full_screen_frames as f64);
+        put(&format!("{name}.sampled_damage_px_mean"), phase.sampled_damage_px_mean());
+        put(&format!("{name}.sampled_damage_px_max"), phase.sampled_damage_max_px as f64);
+        put(&format!("{name}.sampled_full_screen_frames"), phase.sampled_full_screen_frames as f64);
         put(&format!("{name}.cpu_busy_pct"), phase.cpu_pct());
     }
     for (name, terminal) in

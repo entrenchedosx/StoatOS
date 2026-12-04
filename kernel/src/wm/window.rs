@@ -318,6 +318,9 @@ pub struct Window {
     backdrop_epoch: u64,
     pub(super) dirty_client: bool,
     full_client: bool,
+    /// Client-local rectangle a trusted application asked to repaint. Only
+    /// meaningful while `dirty_client` is set and `full_client` is false.
+    pub(super) client_damage: Rect,
     pub(super) dirty_frame: bool,
     pub(super) next_tick_ms: Option<u64>,
     /// Set when the title changed; the manager clears it and refreshes the taskbar.
@@ -370,6 +373,7 @@ impl Window {
             backdrop_epoch: 0,
             dirty_client: true,
             full_client: true,
+            client_damage: Rect::new(0, 0, 0, 0),
             dirty_frame: true,
             next_tick_ms: None,
             title_changed: false,
@@ -507,6 +511,7 @@ impl Window {
             self.glass_disabled = false;
             self.dirty_client = true;
             self.full_client = true;
+            self.client_damage = Rect::new(0, 0, 0, 0);
             self.dirty_frame = true;
         }
         self.frame = frame;
@@ -520,6 +525,7 @@ impl Window {
     pub fn invalidate_all(&mut self) {
         self.dirty_client = true;
         self.full_client = true;
+        self.client_damage = Rect::new(0, 0, 0, 0);
         self.dirty_frame = true;
     }
 
@@ -531,9 +537,18 @@ impl Window {
         if let Some((title, message)) = self.app.take_notice() {
             ctx.notify(&title, &message);
         }
-        let (requests, redraw) = ctx.finish();
+        let (requests, redraw, damage) = ctx.finish();
         if redraw {
             self.dirty_client = true;
+            self.full_client = true;
+            self.client_damage = Rect::new(0, 0, 0, 0);
+        } else if let Some(damage) = damage {
+            let damage = damage.intersection(&self.client_rect());
+            if !damage.is_empty() {
+                self.dirty_client = true;
+                self.full_client = false;
+                self.client_damage = damage;
+            }
         }
         let title = self.app.title();
         if title != self.title {
@@ -563,7 +578,10 @@ impl Window {
         let client_damage = if self.full_client {
             Rect::new(0, 0, client.w, client.h)
         } else {
-            supplied_damage.unwrap_or(Rect::new(0, 0, client.w, client.h)).intersection(&Rect::new(0, 0, client.w, client.h))
+            supplied_damage
+                .or(Some(self.client_damage))
+                .unwrap_or(Rect::new(0, 0, client.w, client.h))
+                .intersection(&Rect::new(0, 0, client.w, client.h))
         };
 
         if paint_client {
@@ -593,6 +611,7 @@ impl Window {
         let frame_rect = (self.dirty_frame).then_some(self.frame);
         self.dirty_client = false;
         self.full_client = false;
+        self.client_damage = Rect::new(0, 0, 0, 0);
         self.dirty_frame = false;
         (client_rect, frame_rect)
     }

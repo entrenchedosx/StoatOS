@@ -468,11 +468,12 @@ pub struct AppCtx<'a> {
     pub settings: &'a mut Settings,
     requests: Vec<Request>,
     redraw: bool,
+    damage: Option<Rect>,
 }
 
 impl<'a> AppCtx<'a> {
     pub fn new(now_ms: u64, settings: &'a mut Settings) -> Self {
-        Self { now_ms, settings, requests: Vec::new(), redraw: false }
+        Self { now_ms, settings, requests: Vec::new(), redraw: false, damage: None }
     }
 
     /// The compatibility desktop has no isolated GUI handle; these operations
@@ -484,15 +485,27 @@ impl<'a> AppCtx<'a> {
         crate::clipboard::get_files().map(|(cut, paths)| (!cut, paths))
     }
 
-    /// Asks for the client area to be repainted.
+    /// Asks for the whole client area to be repainted.
     pub fn invalidate(&mut self) {
         self.redraw = true;
+        self.damage = None;
     }
 
-    /// In-process applications share the compositor's surface, so a partial
-    /// invalidation repaints the same area it always did.
-    pub fn invalidate_rect(&mut self, _rect: Rect) {
-        self.invalidate();
+    /// Asks for one client-local rectangle to be repainted. A later full
+    /// invalidation wins; otherwise the window repaints only this rectangle,
+    /// including through the retained compositor path.
+    pub fn invalidate_rect(&mut self, rect: Rect) {
+        if self.redraw {
+            return;
+        }
+        let rect = rect.intersection(&Rect::new(0, 0, i32::MAX, i32::MAX));
+        if rect.is_empty() {
+            return;
+        }
+        self.damage = Some(match self.damage {
+            Some(damage) => damage.union(&rect),
+            None => rect,
+        });
     }
 
     /// Queues a request for the desktop.
@@ -515,8 +528,8 @@ impl<'a> AppCtx<'a> {
         self.request(package_request(id, arg));
     }
 
-    pub(crate) fn finish(self) -> (Vec<Request>, bool) {
-        (self.requests, self.redraw)
+    pub(crate) fn finish(self) -> (Vec<Request>, bool, Option<Rect>) {
+        (self.requests, self.redraw, self.damage)
     }
 }
 

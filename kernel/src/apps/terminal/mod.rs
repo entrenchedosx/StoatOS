@@ -1280,6 +1280,13 @@ impl App for Terminal {
             AppEvent::FocusChanged(focused) => {
                 self.focused = focused;
                 self.blink = true;
+                // The window manager animates the frame and focus material
+                // itself. The client-side picture only changes at the caret,
+                // so do not turn a focus change into a full client repaint.
+                if let Some(caret) = self.caret_rect {
+                    ctx.invalidate_rect(caret.outset(1));
+                }
+                return;
             }
             AppEvent::Resized(size) => self.size = size,
             AppEvent::Tick => {
