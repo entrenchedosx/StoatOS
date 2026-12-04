@@ -3908,6 +3908,11 @@ were sequential with `CARGO_BUILD_JOBS=4`.
 
 ## Phase 73: launch-window frame budget resolved by composition (4 December 2026)
 
+> The pre-cache result below is superseded by the cached-animation follow-up at
+the end of this file. In particular, its "31-39 full-screen frames" field was
+not a per-frame count; the follow-up's corrected counter reports 22-26 actual
+frames and a sampled-threshold miss in one run.
+
 The Phase 72 launch-window mean was 7.4-8.1 ms against the historical
 1,043.5 us figure. The launch path still uses the preloaded first launch from
 Phase 72; this phase adds a client-local damage rectangle to `AppCtx` and
@@ -3953,3 +3958,65 @@ browser gate remains blocked by the pre-existing missing
 sequential with `CARGO_BUILD_JOBS=4`.
 
 Evidence and all raw runs: `docs/evidence/phase73-launch-window/`.
+
+## Phase 73 follow-up: cached animation surfaces and the corrected frame count (4 December 2026)
+
+The earlier Phase 73 text above records the pre-cache composition result. It
+reported "31-39 full-screen frames", but that field was not actually a per-frame
+count: `xtask` summed every frame in a one-second sample whose *mean* damage
+crossed half the screen. That could label a second full-screen because two
+windows were moving. The follow-up adds an actual per-frame counter in the
+kernel and parses it directly. The old raw runs remain in evidence with their
+old field, but the corrected count is used below.
+
+The implementation on the final code tree `ff92730f` now builds one retained
+glass body for an opening window at its final geometry and, for every animation frame, scales that body and the
+retained application surface instead of rebuilding shadow/frost or copying the
+backdrop. Closing ghosts carry the same body. Animated damage now uses only the
+rectangle the animation is drawing, not the union with its final frame; adjacent
+damage rectangles are no longer collapsed into a bounding box. The Terminal
+caret/focus partial repaint from `4867e7e9` is preserved.
+
+Three exact-protocol runs on the final tree were retained:
+
+| Run | Frames | Sampled | Preempted | Sampled mean | All-frame mean | Damage mean | Full-screen frames (actual) | Sampled full-screen |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| run1 | 168 | 10 | 158 (94.0%) | 1,061.5 us | 30,184.9 us | 383,745.9 px | 26 | 0 |
+| run2 | 169 | 9 | 160 (94.7%) | 825.9 us | 29,521.2 us | 456,313.7 px | 26 | 0 |
+| run3 | 152 | 7 | 145 (95.4%) | 492.3 us | 28,960.8 us | 354,082.5 px | 22 | 0 |
+
+The preloaded first launch (Terminal command to window open) was 27.6 / 34.2 /
+16.5 ms against warm launches 29.2/30.8, 19.5/12.4 and 34.7/30.9 ms. It remains
+in the warm-launch spread; run2's 34.2 ms first launch is retained as an
+outlier. Launch p50 was 29.2 / 19.5 / 30.9 ms and p95 30.8 / 34.2 / 34.7 ms,
+both inside 38.6 / 68.4 ms.
+
+The threshold verdict is **FAIL**, not a pass:
+
+| Threshold | Verdict |
+| --- | --- |
+| launch p50 <= 38.6 ms | **PASS** |
+| launch p95 <= 68.4 ms | **PASS** |
+| sampled launch-window mean <= 1,043.5 us | **FAIL**: run1 is 1,061.5 us; run2/run3 pass |
+| full launch-frame population <= 1,043.5 us | **FAIL**: 28,960.8-30,184.9 us all-frame mean |
+
+The corrected full-screen count is 22-26 actual frames per run, and every one
+of those frames was preempted (`sampled_full_screen_frames=0`). The sampled
+frames are caret-sized (maximum 6,840 px), while the all-frame population is
+still roughly 29-30 ms. The cached body removes repeated frost/shadow work, but
+the remaining full-frame damage is the focus/backdrop material and the large
+window extent; TCG host preemption dominates the all-frame wall time. No
+threshold or sampling rule was changed, and the failed run was not rerun.
+
+Build, host, UX, apps, visual, app-store, package, adversarial and boot-limit
+gates pass on the final tree: host **804/29 suites**, UX **389/0** (`20=0`,
+`40=0`), apps **68/0**, visual **5/0**, app-store **46/0**, package **102/0**
+with byte-identical boot ELF/initramfs, adversarial **PASS**, and boot limit
+**8/0** at 128 MiB. The final boot ELF is 3,222,520 bytes `e858e632...`; the
+product initramfs is 1,515,520 bytes (1,480 KiB) `5ed85af9...`; the budget
+initramfs is 2,855 KiB and the budget remains 2,856 KiB. The product payload is
+4,626 KiB. The browser gate is still blocked by the pre-existing missing
+`build/ext/gecko-build/dist/bin/js` and was not weakened. Boot hashes, 128 MiB
+boot, identity migration, design system, motion vocabulary, reduced-motion and
+StoatPKG persistence are unchanged; the raw logs are under
+`docs/evidence/phase73-launch-window/final/`.

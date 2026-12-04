@@ -1,33 +1,40 @@
-# Phase 73: launch-window frame budget and sampled damage
+# Phase 73: launch animation cache and the frame-budget verdict
 
-This phase resolves the remaining launch-window item from Phase 72. It does
-**not** claim that the 1,043.5 us figure is a genuine full-window rendering
-budget: the recorded measurements show that the figure is a
-host-preemption-selected statistic, and the current tree only reaches it when
-almost every full-window animation frame is removed from the sample. The
-per-threshold verdicts and the composition evidence are below; the
-implementation itself is the partial client repaint in `4867e7e9`.
+This is the follow-up to the earlier Phase 73 composition evidence. The
+implementation now caches the animated window's glass body and reuses the
+retained application surface, instead of rebuilding shadow/frost and the
+backdrop copy for every animation frame. The final code tree is `ff92730f`.
+The frame-time item is still **FAIL** for the full launch population; the final
+runs and the reason are below.
 
 ## What changed
 
-`AppCtx` now carries a client-local damage rectangle instead of collapsing every
-`invalidate_rect` into a full client repaint. `Window::deliver` stores that
-rectangle, and `Window::render` clips the application paint and the window
-manager's returned damage to it. The Terminal uses it for focus changes and
-caret blinks: a focus change now repaints the caret cell, not the whole client
-area, and the window manager's focus/material animation is left to the window
-frame. Applications that call `invalidate()` still get a full client repaint,
-so this does not change their contract.
-
-The bench feature also records, for the sampled (non-preempted) frames, their
-maximum and mean damage and how many of them were full-screen. That is
-instrumentation only; it does not alter the workload or the documented
-protocol.
+- `Window::paint_extent` and `Ghost::extent` now describe only the rectangle an
+  animation is actually drawing. The previous union with the final frame kept
+  repainting pixels that were either not painted yet (opening) or had already
+  been left by the shrinking picture (closing).
+- `ensure_glass_cache` allocates a body for an opening window. The first
+  animated frame builds the body once at the final geometry; later frames scale
+  the retained body and the retained application surface. Animation frames no
+  longer copy the backdrop or rebuild the glass material.
+- `Ghost` carries that body into a closing animation, so the close path also
+  reuses the final material instead of rebuilding frost every frame.
+- `Region` no longer merges merely adjacent damage rectangles into a bounding
+  box. The old 25% allowance could collapse separate window/panel rectangles
+  into one large repaint; overlap is still always merged.
+- The bench now counts actual full-screen frames, including preempted frames.
+  The old `full_screen_frames` field summed every frame in a one-second sample
+  whose *mean* damage crossed half the screen. That is why older reports said
+  "31-39 full-screen frames" without the number being a per-frame count. Raw
+  old runs are retained with their old field, but the corrected count is used
+  here.
+- The partial client-repaint work and the additive damage instrumentation from
+  `4867e7e9` are preserved, including the Terminal caret-only focus repaint.
 
 The Phase 72 preloaded first launch is unchanged: the first launch consumes the
-`LoadedImage` materialised during boot, and no additional boot-time copy or
-desktop-queue wait was introduced by this phase. The new bench fields add no
-render-path work.
+`LoadedImage` materialised at boot. The animation path does not copy that image
+or wait on the desktop queue; the only new work is the one-time body build on
+the first animated frame.
 
 ## Exact protocol
 
@@ -36,121 +43,129 @@ CARGO_BUILD_JOBS=4 cargo xtask bench --tcg --mem 128
 ```
 
 TCG, 1280x800, 128 MiB, six-second idle, scripted drag/scroll and three real
-Terminal Calculator launches. Raw results, guest logs and command logs are
-`run1-*`, `run2-*` and `run3-*`. Every run is included, including host
-contention. No rerun was selected to remove a slow result.
+Terminal Calculator launches. All three retained final runs are under
+`final/run{1,2,3}`; their raw command logs, guest logs and result files are
+present. No protocol option, threshold or sampling rule was changed. No run was
+discarded and no quiet-host rerun was selected.
 
-### Sampled frame metric (the documented figure)
+### Final launch-window runs
 
-| Run | Frames | Sampled | Preempted | Launch sample mean | p50 | p95 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| run1 | 156 | 9 | 147 (94.2%) | **631.0 us** | 29.2 ms | 39.3 ms |
-| run2 | 148 | 7 | 141 (95.3%) | **122.9 us** | 29.5 ms | 39.8 ms |
-| run3 | 160 | 8 | 152 (95.0%) | **88.5 us** | 28.5 ms | 33.4 ms |
-| before, Phase 72 C4 (`9da2d04f` code) | 138 | 89 | 49 (35.5%) | 8,053.4 us | 11.2 ms | 12.7 ms |
+| Run | Frames | Sampled | Preempted | Sampled mean | All-frame mean | Sampled paint mean | Damage mean | Full-screen frames (actual) | Sampled full-screen | Sampled max damage |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| run1 | 168 | 10 | 158 (94.0%) | **1,061.5 us** | 30,184.9 us | 1,043.7 us | 383,745.9 px | 26 | 0 | 6,840 px |
+| run2 | 169 | 9 | 160 (94.7%) | **825.9 us** | 29,521.2 us | 810.2 us | 456,313.7 px | 26 | 0 | 6,840 px |
+| run3 | 152 | 7 | 145 (95.4%) | **492.3 us** | 28,960.8 us | 483.4 us | 354,082.5 px | 22 | 0 | 6,840 px |
 
-The per-launch split on the three final runs was:
+The preloaded first launch and the two warm launches (Terminal command to
+window open) were:
 
-| Run | First | Second | Third |
+| Run | First (preloaded) | Second | Third |
 | --- | ---: | ---: | ---: |
-| run1 | 27.1 ms | 29.2 ms | 39.3 ms |
-| run2 | 29.5 ms | 29.3 ms | 39.8 ms |
-| run3 | 28.5 ms | 18.7 ms | 33.4 ms |
+| run1 | 27.6 ms | 29.2 ms | 30.8 ms |
+| run2 | 34.2 ms | 19.5 ms | 12.4 ms |
+| run3 | 16.5 ms | 34.7 ms | 30.9 ms |
 
-The first launch remains in the warm-launch range (one run is slightly faster
-than the warm launches, two are comparable). The preloaded log line is
-`executable=preloaded` on the first launch; later launches are
-`executable=cached`.
+The first launch remains in the warm-launch spread; run2's first launch is the
+slow outlier and is retained. The preloaded log line is
+`executable=preloaded`; later launches are `executable=cached`.
 
-## Threshold verdict
+### Threshold verdicts
 
 | Documented threshold | Verdict | Evidence |
 | --- | --- | --- |
-| launch p50 <= 38.6 ms | **PASS** | 29.2 / 29.5 / 28.5 ms |
-| launch p95 <= 68.4 ms | **PASS** | 39.3 / 39.8 / 33.4 ms |
-| launch-window sampled mean <= 1,043.5 us | **PASS** | 631.0 / 122.9 / 88.5 us |
-| launch-window **full-frame population** <= 1,043.5 us | **FAIL** | all-frame mean 30.1-33.6 ms; 31-39 full-screen frames per run |
+| launch p50 <= 38.6 ms | **PASS** | 29.2 / 19.5 / 30.9 ms |
+| launch p95 <= 68.4 ms | **PASS** | 30.8 / 34.2 / 34.7 ms |
+| launch-window sampled mean <= 1,043.5 us | **FAIL** | run1 is 1,061.5 us; run2/run3 pass at 825.9/492.3 us |
+| launch-window full-frame population <= 1,043.5 us | **FAIL** | all-frame mean 28,960.8-30,184.9 us in every run |
 
-The last row is not a new threshold. It is the check the original figure was
-being used for: whether the launch path paints small damaged regions instead of
-full-window animation frames. It does not. The sampled row passes because the
-sampler is defined to exclude preempted frames, and on these runs 94-95% of
-launch-window frames were preempted.
+The sampled threshold is not signed off as a pass: one of the three retained
+runs exceeds it, and the full population exceeds it by a factor of roughly 28.
+The sampled population is only 7-10 frames out of 152-169, with 94-95% of
+frames preempted; every sampled frame is at most 6,840 px, and the sampled
+full-screen count is zero, while 22-26 actual frames per run have at least half
+the screen damaged. The passing sampled values are therefore not a
+launch-rendering pass: every actual full-screen frame was preempted and thus
+removed from the sampled population.
 
-### Damage composition proof
+The remaining dominant cost is **focus/backdrop glass over large windows**, not
+the application surface. The animation body is built once (`glass-body: built`
+appears once per opening, not per frame), and the cached application surface is
+scaled directly; the full-frame damage is still dominated by the focus spring
+and the large final window material, and the all-frame wall time is dominated
+by TCG host preemption. The cached surface removes repeated frost/shadow work,
+but it does not make a moving/scaling window redraw only a caret-sized region.
 
-The new counters make the two populations explicit:
+### Before / after
 
-| Run | All-frame damage mean | Full-screen frames | Largest sampled damage | Sampled full-screen frames | All-frame mean |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| run1 | 410,460 px | 38 | 6,840 px | 0 | 33,593.5 us |
-| run2 | 412,216 px | 31 | 6,840 px | 0 | 30,105.3 us |
-| run3 | 399,721 px | 39 | 6,840 px | 0 | 32,658.2 us |
-| before C4 | 441,631 px | 60 | n/a | n/a | 30,266.8 us |
+The pre-cache Phase 72 C4 baseline is retained as
+`before-run-c4-result.txt` (old full-frame field semantics):
 
-The 1,043.5 us target itself came from a run whose all-frame launch mean was
-28,026.9 us and whose sampled launch population was only 10 frames
-(`docs/evidence/phase69-repaint-accounting/phase69-bench-before.log`). Thus the
-documented number is selected from a small non-preempted subset, not measured
-over the launch animation frames. On the current tree the sampled frames are
-caret-sized (maximum 6,840 px) and contain no full-screen frame, while the run
-still paints 31-39 full-screen animation frames. The current all-frame mean
-(30.1-33.6 ms) is in the same range as the target run's 28.0 ms.
+| Measurement | C4 before | final run1-3 |
+| --- | ---: | ---: |
+| launch frames | 138 | 152-169 |
+| sampled frames | 89 | 7-10 |
+| sampled mean | 8,053.4 us | 492.3-1,061.5 us |
+| sampled paint mean | 7,660.2 us | 483.4-1,043.7 us |
+| all-frame mean | 30,266.8 us | 28,960.8-30,184.9 us |
+| damage mean | 441,631.6 px | 354,082.5-456,313.7 px |
+| old high-damage-second field | 60 | not comparable |
 
-This is the measurement resolution of the item: **the sampled metric passes,
-but it is a different population from the full-window launch frames, and the
-full-window frame-time item remains failed.** The partial client repaint is a
-real improvement for focus/caret updates; it is not claimed to make window
-open/close animations meet 1 ms, and no threshold or sampling rule was changed.
+The sampled paint figures are much lower, but the sampled population changed
+from 89 frames to 7-10 because the host was more contended; they are not a
+controlled speedup claim. The all-frame mean is effectively unchanged. No GPU
+or hardware acceleration is claimed; this is the software compositor under
+TCG.
 
-## Gates on the final tree (`4867e7e9`)
+## Gates on the final tree
+
+The final source tree is the tree measured above. The gate logs are under
+`final/`.
 
 | Gate | Result | Evidence |
 | --- | --- | --- |
-| Build | exit 0 | `build.log` |
-| Host | **804 passed, 0 failed across 29 suites** | `host.log` |
-| UX | **389 checks, 0 failed**; settled `20=0`, `40=0` | `ux.log` |
-| Apps | **68 checks, 0 failed** over two boots | `apps.log` |
-| Visual | **5 checks, 0 failed**, real 1280x800 | `visual.log` |
-| App store | **46 checks, 0 failed** | `app-store.log` |
-| Package flow | **102 checks, 0 failed**; boot ELF and initramfs byte-identical through install/update/remove/reboot | `pkgflow.log`, `hashes-before.txt`, `hashes-after.txt` |
-| Adversarial | **PASS** (host fuzz, guest sandbox and stress) | `adversarial.log` |
-| Boot limit | **8 checks, 0 failed** at 128 MiB; budget image boots | `bootlimit.log` |
-| Browser | **BLOCKED**, pre-existing: missing `build/ext/gecko-build/dist/bin/js` | `browser.log` |
+| Build | **PASS**, exit 0 | `final/build.log` |
+| Host | **PASS**, 804 passed / 0 failed across 29 suites | `final/host.log` |
+| UX | **PASS**, 389 checks / 0 failed; settled `20=0`, `40=0` | `final/ux.log` |
+| Apps | **PASS**, 68 checks / 0 failed over two boots | `final/apps.log` |
+| Visual | **PASS**, 5 checks / 0 failed at 1280x800 | `final/visual.log` |
+| App store | **PASS**, 46 checks / 0 failed | `final/app-store.log` |
+| Adversarial | **PASS** (host fuzz, guest sandbox and stress) | `final/adversarial.log` |
+| Package flow | **PASS**, 102 checks / 0 failed; boot ELF/initramfs byte-identical through install/update/remove/reboot | `final/pkgflow.log`, `final/hashes-*.txt` |
+| Boot limit | **PASS**, 8 checks / 0 failed at 128 MiB | `final/bootlimit.log` |
+| Browser | **BLOCKED**, pre-existing missing `build/ext/gecko-build/dist/bin/js` | `final/browser.log` |
 
 All QEMU runs were sequential with `CARGO_BUILD_JOBS=4`.
 
 ## Boot and preservation
 
-- Boot ELF: 3,222,520 bytes, SHA-256
-  `87edcf62...`; this is +4,096 bytes over Phase 72, still inside the fixed
-  budget.
-- Product initramfs: 1,515,520 bytes (1,480 KiB), SHA-256
-  `5ed85af9...`; boot payload 4,627 KiB.
-- Budget initramfs: 2,855 KiB boots at 128 MiB; budget payload 6,002 KiB. The
-  budget remains **2,856 KiB**, not raised.
-- `pkgflow` reports boot ELF/initramfs hashes identical before and after
-  install, update, removal and reboot, and the installed package set still
-  survives a reboot. User data/config paths were not changed.
-- The identity migration, shared design system, motion vocabulary and
-  reduced-motion paths are untouched. UX includes the launcher, window
-  management, reduced-motion/settled checks and both boots at 389/0. No
-  application styling or animation token was changed.
-- The browser gate is unchanged and unweakened; the missing external
-  SpiderMonkey shell is the blocker.
+- Boot ELF 3,222,520 bytes, SHA-256
+  `e858e632...`; initramfs 1,515,520 bytes (1,480 KiB), SHA-256
+  `5ed85af9...`; boot payload 4,626 KiB. Hashes are recorded by `pkgflow`
+  and `final/hashes-*.txt`.
+- Budget initramfs 2,855 KiB boots at 128 MiB; the budget remains **2,856
+  KiB**. It was not raised.
+- `pkgflow` proves kernel/initramfs independence: boot ELF and initramfs are
+  byte-identical through install, update, removal and reboot, while the
+  installed package set and user data survive.
+- Identity migration, shared design system, motion vocabulary, reduced-motion
+  paths and existing applications were not restyled or removed. UX includes
+  the launcher, window management, reduced-motion/settled checks and both
+  boots.
+- The browser gate is still blocked by the pre-existing missing SpiderMonkey
+  shell and was not weakened.
 
 ## Limits
 
-- The three final benchmark runs are host-contended: 94-95% of launch frames
-  were preempted. Their sampled figures pass, but they do not demonstrate a
-  full-window rendering improvement. The before-C4 run had only 35.5%
-  preemption and measured 8.05 ms with 60 full-screen frames; that is the
-  relevant comparison for the full-window path.
-- The partial client damage path still runs the full application paint loop
-  clipped to the damage rectangle. It reduces copied pixels and compositor
-  damage, not layout or text shaping.
-- No GPU acceleration is claimed; all measurements are the software compositor
-  under TCG.
-- The frame-time item is not recorded as met for the full-window population.
-  The recorded composition is the basis for treating the documented sampled
-  figure as a separate population, as the mission permits.
+- The full launch-frame population still fails 1,043.5 us. The cache improves
+  how animation material is produced, but a moving/scaling window still writes
+  its current visual rectangle; focus/backdrop changes over a large window also
+  repaint that window. The measured all-frame mean is 28.96-30.18 ms and 22-26
+  actual frames per run cross the half-screen damage threshold.
+- The sampled threshold fails in run1. No rerun was made to remove it.
+- Intermediate tree runs (`region1`, `cache1`, `cache2`, `count1`, `extent1`,
+  `visible1`, `diag1`) were development iterations on different code, not
+  final-tree measurements; none replaced a final run. The old counter defect
+  was found during them. The final three consecutive runs above are the
+  retained measurement set.
+- The software fallback is the only measured path; no hardware acceleration was
+  implemented or claimed.
