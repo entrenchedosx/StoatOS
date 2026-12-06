@@ -310,6 +310,14 @@ pub fn run(opts: &Options) -> Result<()> {
 
     // ---- launch: a package-backed application, three times ----
     focus(&mut d, terminal)?;
+    // Start the population on a fresh sample boundary. The guest emits one
+    // bench sample per second. Marking mid-interval charged the launch phase
+    // for frames from before the mark that landed in the same sample (in
+    // particular Help's closing ghost), even though no launch was running.
+    // Sampling itself is unchanged: every launch-phase sample still covers a
+    // full second of guest frames.
+    let sample_at = d.mark();
+    d.guest.wait_after(sample_at, "desktop: bench frames=", Duration::from_secs(10))?;
     let mut launch_ms: Vec<f64> = Vec::new();
     let launch_mark = d.mark();
     for _ in 0..LAUNCHES {

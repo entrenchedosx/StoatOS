@@ -4120,3 +4120,35 @@ and StoatPKG persistence were preserved. `cargo fmt --all -- --check` still
 fails on pre-existing unrelated files (167 diffs); neither changed hunk is in
 its diff list, and the failure is not reported as a pass. Raw runs and all gate
 logs are under `docs/evidence/phase75-launch-full-population/`.
+
+## Phase 75 follow-up: exact launch damage (4 December 2026)
+
+`Region::add` now subtracts existing coverage instead of replacing overlaps
+with their bounding union, so a focus change on two overlapping windows stays
+two exact rectangles. `MAX_REGION_RECTS` is 64 with the previous conservative
+fallback. Focus damage for a newly focused window is queued until after the
+springs step; window and closing-ghost damage extents include the frame; only
+the taskbar extent changes on a window-list update; dense paint-only damage is
+coalesced without changing the presented damage. The benchmark starts its launch
+phase on a fresh sample boundary after focusing the Terminal.
+
+Three exact runs of `CARGO_BUILD_JOBS=4 cargo xtask bench --tcg --mem 128`
+measured sampled means of 136.6 / 2,095.2 / 134.7 us and all-frame means of
+30,033.3 / 28,145.7 / 29,420.8 us. Actual full-screen launch frames are **0 / 0
+/ 0**, down from 19-26, and paint time is 120.5 / 1,956.7 / 117.3 us. The
+full-screen target passes. The sampled budget passes only in runs 1 and 3, and
+the all-frame budget fails in every run; the all-frame mean is not lower than
+the 26,045.3-29,020.5 us baseline. Launch p50 is 39.9 / 29.0 / 32.3 ms (run1
+fails the 38.6 ms threshold) and p95 is 43.5 / 30.1 / 40.9 ms. The remaining
+launch frames are 90-95% TCG-preempted, which is why the full population does
+not track composition cost.
+
+Idle damage is 3,515 px/frame in all runs and the Terminal hold is 2,406
+px/frame. Idle CPU is 3.6-3.9%, not the 0.8-0.9% of Phase 74; no idle-CPU
+improvement is claimed. Final-tree gates: build **PASS**; host **804/0**,
+`stoat-gfx` **109/0**, UX **389/0**, apps **68/0**, visual **5/0**, boot limit
+**8/0**, adversarial **PASS**, app store **46/0**, package flow **102/0** with
+the boot ELF/initramfs byte-identical at 3,231,072 / 1,515,520 bytes. Browser
+remains **BLOCKED** by the missing `build/ext/gecko-build/dist/bin/js`. Product
+initramfs 1,480 KiB against the unchanged 2,856 KiB budget. Raw runs and logs:
+`docs/evidence/phase75-launch-damage-precision/`.

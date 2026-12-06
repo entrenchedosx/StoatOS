@@ -392,7 +392,8 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
             {
                 bench::note_frame(frame_us, paint_us, present_us, preempted);
                 let screen_px = display.size().w as u64 * display.size().h as u64;
-                bench::note_frame_damage(damage_px, screen_px != 0 && damage_px * 2 >= screen_px, preempted);
+                let full_screen = screen_px != 0 && damage_px * 2 >= screen_px;
+                bench::note_frame_damage(damage_px, full_screen, preempted);
             }
             stat_paint_max_us = stat_paint_max_us.max(paint_us);
             stat_present_max_us = stat_present_max_us.max(present_us);

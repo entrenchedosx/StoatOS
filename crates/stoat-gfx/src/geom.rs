@@ -243,7 +243,7 @@ pub fn subtract_all(rect: Rect, holes: &[Rect], out: &mut [Rect; MAX_PIECES]) ->
 
 /// Maximum number of rectangles a [`Region`] keeps before collapsing to its
 /// bounding box.
-pub const MAX_REGION_RECTS: usize = 12;
+pub const MAX_REGION_RECTS: usize = 64;
 
 /// A set of damaged (to-be-redrawn) rectangles with cheap merging.
 ///
@@ -285,52 +285,41 @@ impl Region {
         self.rects().iter().fold(Rect::default(), |acc, r| acc.union(r))
     }
 
-    /// Adds a rectangle, merging it with existing ones where that wastes little.
+    /// Adds a rectangle, keeping the region disjoint.
+    ///
+    /// Overlapping damage used to be replaced by its bounding union. That is
+    /// correct for an opaque scene, but it turns two genuinely separate
+    /// repaints (a focus change on two overlapping windows, or a new window's
+    /// shadow crossing an exposed strip) into a half-screen blit. Subtracting
+    /// what is already covered keeps every pixel painted exactly once without
+    /// expanding the area, so translucent glass is still composited once and
+    /// no bounding box is introduced.
     pub fn add(&mut self, rect: Rect) {
         if rect.is_empty() {
             return;
         }
-        let mut incoming = rect;
-        // Repeatedly absorb overlapping neighbours until stable: merging can
-        // make the incoming rect overlap rectangles it previously did not.
-        loop {
-            let mut merged_any = false;
-            let mut i = 0;
-            while i < self.len {
-                let existing = self.rects[i];
-                if existing.contains_rect(&incoming) {
-                    return;
-                }
-                let overlap = existing.intersection(&incoming);
-                let union = existing.union(&incoming);
-                // Overlap must always be merged, however wasteful the bounding
-                // union is: painting the same pixel twice is not the same as
-                // painting it once for translucent glass, title-bar sheen and
-                // shadows. Merely adjacent rectangles stay separate: collapsing
-                // a window, a terminal, and the panel into one bounding box
-                // turned a launch animation into a full-screen repaint.
-                if !overlap.is_empty() {
-                    incoming = union;
-                    self.len -= 1;
-                    self.rects[i] = self.rects[self.len];
-                    merged_any = true;
-                } else {
-                    i += 1;
-                }
-            }
-            if !merged_any {
-                break;
-            }
+        if rect.contains_rect(&self.bounds()) {
+            self.clear();
+            self.rects[0] = rect;
+            self.len = 1;
+            return;
         }
-        if self.len == MAX_REGION_RECTS {
-            let bounds = self.bounds().union(&incoming);
+        let mut pieces = [Rect::default(); MAX_PIECES];
+        let count = subtract_all(rect, self.rects(), &mut pieces);
+        if count == 0 {
+            return;
+        }
+        if self.len + count > MAX_REGION_RECTS {
+            // Out of room: one conservative bounding box still covers every
+            // damaged pixel, which is correct but may repaint more than needed.
+            let bounds = self.bounds().union(&rect);
             self.clear();
             self.rects[0] = bounds;
             self.len = 1;
-        } else {
-            self.rects[self.len] = incoming;
-            self.len += 1;
+            return;
         }
+        self.rects[self.len..self.len + count].copy_from_slice(&pieces[..count]);
+        self.len += count;
     }
 }
 
@@ -390,25 +379,34 @@ mod tests {
     }
 
     #[test]
-    fn region_merges_overlapping_and_keeps_distant_separate() {
+    fn region_keeps_overlapping_and_distant_rects_disjoint() {
         let mut r = Region::new();
-        // A window nudged by 2px: the union wastes little, so it is merged.
+        // A window nudged by 2px: only the four overlap pixels are subtracted.
         r.add(Rect::new(0, 0, 10, 10));
         r.add(Rect::new(2, 2, 10, 10));
-        assert_eq!(r.rects(), &[Rect::new(0, 0, 12, 12)]);
+        let area: i64 = r.rects().iter().map(|r| r.area()).sum();
+        assert_eq!(area, 136);
         r.add(Rect::new(500, 500, 4, 4));
-        assert_eq!(r.rects().len(), 2, "far-apart rects stay separate");
+        assert_eq!(r.rects().len(), 4, "far-apart rects stay separate");
         assert_eq!(r.bounds(), Rect::new(0, 0, 504, 504));
     }
 
     #[test]
-    fn region_merges_diagonal_overlaps_even_when_the_bounding_box_wastes_area() {
+    fn region_keeps_diagonal_overlap_disjoint_instead_of_wasting_the_bounding_box() {
         let mut r = Region::new();
         r.add(Rect::new(0, 0, 10, 10));
-        r.add(Rect::new(8, 8, 10, 10)); // union 18x18 = 324 vs exact 198
-        // Overdraw is cheaper than painting a translucent pixel twice: the four
-        // pixels in the 2x2 overlap would be composited twice and change colour.
-        assert_eq!(r.rects(), &[Rect::new(0, 0, 18, 18)]);
+        r.add(Rect::new(8, 8, 10, 10));
+        // The overlap is painted once: the second rectangle is subtracted from
+        // the region, so the total is the exact 196 pixels rather than the
+        // 18x18 bounding box's 324.
+        let area: i64 = r.rects().iter().map(|r| r.area()).sum();
+        assert_eq!(area, 196);
+        assert_eq!(r.rects().len(), 3);
+        for (i, a) in r.rects().iter().enumerate() {
+            for b in &r.rects()[i + 1..] {
+                assert!(a.intersection(b).is_empty(), "disjoint pieces must not overlap");
+            }
+        }
     }
 
     #[test]

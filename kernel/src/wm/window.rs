@@ -330,6 +330,12 @@ pub struct Window {
     /// changes this window's glass, and windows above sampled the frame before
     /// it.
     pub(super) settling_last: bool,
+    /// The area this window's motion painted on the current update frame: the
+    /// union of its extent before and after the springs stepped. A window above
+    /// uses the same rectangle as a hole when it splits a lower window's
+    /// damage, so the two damage sets cannot overlap and merge into a bounding
+    /// box that falsely covers half the screen.
+    motion_extent: Rect,
 }
 
 impl Window {
@@ -378,6 +384,7 @@ impl Window {
             next_tick_ms: None,
             title_changed: false,
             settling_last: false,
+            motion_extent: shadowed(frame),
             anim: WindowAnim::at_rest(frame),
             grab_local: None,
             anim_frames: 0,
@@ -422,6 +429,24 @@ impl Window {
     /// Where the window is drawn right now.
     pub fn visual_frame(&self) -> Rect {
         self.anim.visual(self.frame)
+    }
+
+    /// The window's extent including the area its current motion touched this
+    /// frame. This is the rectangle higher-level damage must subtract when it
+    /// splits a lower window, otherwise a spring that moved the window since
+    /// the last frame leaves a strip the two damage sets both cover.
+    pub fn damage_extent(&self) -> Rect {
+        // A dirty frame repaints the whole frame rectangle (chrome and the
+        // rounded silhouette), which can reach outside an opening/scaled
+        // visual. Include it in the hole so a lower window's exposed pieces
+        // cannot overlap the frame's damage and collapse to a bounding box.
+        self.paint_extent().union(&self.motion_extent).union(&self.frame)
+    }
+
+    /// Records this update's before/after motion extent. Called by the window
+    /// manager after every spring step.
+    pub fn note_motion_extent(&mut self, before: Rect) {
+        self.motion_extent = before.union(&self.paint_extent());
     }
 
     /// The part of this window that hides what is beneath it, if it is at rest
@@ -799,7 +824,8 @@ impl Window {
         let Window { app, surface, frame, kind, state, mut anim, glass_cache, .. } = self;
         drop(app);
         anim.close(reduced);
-        Ghost { surface, frame, kind, maximized: state == WindowState::Maximized, anim, glass_cache }
+        let motion_extent = if anim.is_identity() { shadowed(frame) } else { shadowed(anim.visual(frame)) };
+        Ghost { surface, frame, kind, maximized: state == WindowState::Maximized, anim, glass_cache, motion_extent }
     }
 }
 
@@ -814,6 +840,9 @@ pub struct Ghost {
     /// the already-composited material instead of rebuilding shadow and frost.
     glass_cache: Option<GlassCache>,
     pub anim: WindowAnim,
+    /// Before/after extent of the current closing step, so lower-window damage
+    /// can subtract exactly what the ghost repaints.
+    motion_extent: Rect,
 }
 
 impl Ghost {
@@ -823,6 +852,14 @@ impl Ghost {
 
     pub fn extent(&self) -> Rect {
         if self.anim.is_identity() { shadowed(self.frame) } else { shadowed(self.anim.visual(self.frame)) }
+    }
+
+    pub fn damage_extent(&self) -> Rect {
+        self.extent().union(&self.motion_extent)
+    }
+
+    pub fn note_motion_extent(&mut self, before: Rect) {
+        self.motion_extent = before.union(&self.extent());
     }
 
     pub fn paint(&mut self, canvas: &mut Canvas, clip: Rect) {

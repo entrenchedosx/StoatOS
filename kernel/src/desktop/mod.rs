@@ -99,6 +99,10 @@ pub struct Desktop {
     tooltip: Option<Tooltip>,
     tooltip_suppressed: bool,
     task_hover: Option<TaskbarHit>,
+    /// Layout signature of the task buttons: count and creation-order ids.
+    /// Focus and title changes keep it; an open, close or restore moves the
+    /// buttons and needs the whole dock extent instead of two button rects.
+    tasks_layout: u64,
     damage: Region,
     /// Bumped when window damage can change pixels inside the panel body's
     /// backdrop strip. A client that presents below the panel does not bump
@@ -231,6 +235,7 @@ impl Desktop {
             tooltip: None,
             tooltip_suppressed: false,
             task_hover: None,
+            tasks_layout: 0,
             damage: Region::new(),
             panel_epoch: 0,
             last_uptime_secs: u64::MAX,
@@ -1463,16 +1468,34 @@ impl Desktop {
         self.refresh_switcher();
         self.check_pins(now_ms);
         if self.wm.take_tasks_changed() {
-            // Only the pill and the panel's title actually depend on the window
-            // list. The dock body outside them is unchanged, so repainting the
-            // full bar here added the whole dock to every focus change.
-            let extent = self.taskbar.extent(self.wm.windows());
-            self.damage(extent);
-            let targets: Vec<(WindowId, Rect)> = self.taskbar.task_rects(self.wm.windows()).iter().collect();
+            // Focus only changes the active dot inside the task buttons and the
+            // context title. Count or id changes move every button, so those
+            // frames still need the dock's full animated extent.
+            let layout = {
+                let windows = self.wm.windows();
+                // Stacking order changes on focus; the button layout depends on
+                // the creation-order set, so fold it commutatively.
+                let mut layout = windows.len() as u64;
+                for w in windows {
+                    layout ^= u64::from(w.id).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                }
+                layout
+            };
+            let rects = self.taskbar.task_rects(self.wm.windows());
+            let pill = self.taskbar.pill_rect(self.wm.windows());
+            if layout != self.tasks_layout {
+                self.tasks_layout = layout;
+                self.damage(pill);
+            } else {
+                for (_, rect) in rects.iter() {
+                    self.damage(rect);
+                }
+            }
+            let targets: Vec<(WindowId, Rect)> = rects.iter().collect();
             self.wm.set_dock_targets(&targets);
             // The panel names the application in front.
             self.damage(Rect::new(142, 0, 240, taskbar::PANEL_HEIGHT));
-            for (id, rect) in self.taskbar.task_rects(self.wm.windows()).iter() {
+            for (id, rect) in rects.iter() {
                 crate::log::info!("desktop", "task window={id} rect={},{},{},{}", rect.x, rect.y, rect.w, rect.h);
             }
         }
@@ -1639,6 +1662,18 @@ impl Desktop {
         // therefore twice the glass margin, so every presented pixel has its
         // full blur, lens and shadow support inside the region.
         const GUARD: i32 = 32;
+        // A dense scatter of damage rectangles (a focus change plus the strips
+        // exposed around a new window) otherwise becomes one guarded scene
+        // pass per strip. Painting their compact bounding box once, while still
+        // presenting only the reported damage, removes that repeated setup
+        // without changing the damage accounting or the full-screen predicate.
+        let bounds = damage.iter().fold(Rect::default(), |acc, r| acc.union(r));
+        let damaged_px: i64 = damage.iter().map(|r| r.area()).sum();
+        let paint_one = damage.len() > 1
+            && bounds.area() <= (self.screen.area() as i64 * 3) / 4
+            && damaged_px * 10 >= bounds.area() * 3;
+        let merged = [bounds];
+        let damage: &[Rect] = if paint_one { &merged } else { damage };
         let mut regions = Region::new();
         let panel = self.taskbar.panel();
         for damaged in damage {

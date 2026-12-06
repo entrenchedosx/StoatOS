@@ -325,6 +325,13 @@ impl Taskbar {
         self.dock_launcher(windows).translate(54 * (i as i32 + 1), 0)
     }
 
+    /// The resting pill of the dock. A window-list layout change moves only
+    /// this compact body and its buttons; the magnified icon travel above it
+    /// is not part of the change.
+    pub fn pill_rect(&self, windows: &[Window]) -> Rect {
+        self.pill(windows)
+    }
+
     /// The resting pill of the dock.
     fn pill(&self, windows: &[Window]) -> Rect {
         let total = self.task_rects(windows).dock_total();

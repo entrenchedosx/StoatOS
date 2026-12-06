@@ -134,6 +134,11 @@ pub struct WindowManager {
     pending_end: Option<(WindowId, u64, bool)>,
     /// Set when anything the taskbar shows (window list, focus, titles) changed.
     tasks_changed: bool,
+    /// Windows whose focus visuals changed before the next update. Their
+    /// damage is recorded once, after every spring has stepped to this frame's
+    /// geometry, so exposed pieces from two slightly different animation
+    /// extents cannot overlap and merge into a bounding box.
+    focus_damage: [Option<WindowId>; 4],
     /// Windows that have been closed and are animating away. They own only a
     /// copy of their last picture, never an application.
     ghosts: Vec<Ghost>,
@@ -175,6 +180,7 @@ impl WindowManager {
             desktop_drop: None,
             pending_end: None,
             tasks_changed: false,
+            focus_damage: [None; 4],
             ghosts: Vec::new(),
             dock_targets: Vec::new(),
             reduce_motion: false,
@@ -305,6 +311,123 @@ impl WindowManager {
         self.damage.add(rect.intersection(&self.screen));
     }
 
+    /// Damages the part of window `index` that is not covered by a window
+    /// above it. The window above repaints its own extent in the same frame, so
+    /// its pixels are not lost. Keeping the pieces disjoint stops `Region`
+    /// from merging two overlapping window extents into one wasteful bounding
+    /// box: a focus change between a Calculator and the Terminal used to
+    /// damage their union box plus the dock, crossing the benchmark's
+    /// half-screen threshold even though no whole-screen blit happened.
+    fn note_focus_damage(&mut self, id: WindowId) {
+        if self.focus_damage.contains(&Some(id)) {
+            return;
+        }
+        if let Some(slot) = self.focus_damage.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(id);
+        }
+    }
+
+    fn damage_exposed(&mut self, index: usize, rect: Rect) {
+        let mut holes = [Rect::default(); 16];
+        let mut hole_count = 0;
+        for above in &self.windows[index + 1..] {
+            let hole = above.damage_extent();
+            if hole.intersects(&rect) {
+                if hole_count == holes.len() {
+                    self.damage(rect);
+                    return;
+                }
+                holes[hole_count] = hole;
+                hole_count += 1;
+            }
+        }
+        // Closing ghosts are above every live window too.
+        for ghost in &self.ghosts {
+            let hole = ghost.damage_extent();
+            if hole.intersects(&rect) {
+                if hole_count == holes.len() {
+                    self.damage(rect);
+                    return;
+                }
+                holes[hole_count] = hole;
+                hole_count += 1;
+            }
+        }
+        if hole_count == 0 {
+            self.damage(rect);
+            return;
+        }
+        let mut pieces = [Rect::default(); 64];
+        pieces[0] = rect;
+        let mut piece_count = 1;
+        for hole in &holes[..hole_count] {
+            let mut next = [Rect::default(); 64];
+            let mut next_count = 0;
+            for piece in &pieces[..piece_count] {
+                let overlap = piece.intersection(hole);
+                if overlap.is_empty() {
+                    if next_count == next.len() {
+                        self.damage(rect);
+                        return;
+                    }
+                    next[next_count] = *piece;
+                    next_count += 1;
+                    continue;
+                }
+                let push = |r: Rect, next: &mut [Rect; 64], next_count: &mut usize| {
+                    if !r.is_empty() {
+                        if *next_count == next.len() {
+                            return false;
+                        }
+                        next[*next_count] = r;
+                        *next_count += 1;
+                    }
+                    true
+                };
+                if piece.y < hole.y {
+                    let h = hole.y - piece.y;
+                    if !push(Rect::new(piece.x, piece.y, piece.w, h), &mut next, &mut next_count) {
+                        self.damage(rect);
+                        return;
+                    }
+                }
+                if hole.bottom() < piece.bottom() {
+                    let y = hole.bottom();
+                    if !push(Rect::new(piece.x, y, piece.w, piece.bottom() - y), &mut next, &mut next_count) {
+                        self.damage(rect);
+                        return;
+                    }
+                }
+                let top = piece.y.max(hole.y);
+                let h = piece.bottom().min(hole.bottom()) - top;
+                if h > 0 {
+                    if piece.x < hole.x {
+                        let w = hole.x - piece.x;
+                        if !push(Rect::new(piece.x, top, w, h), &mut next, &mut next_count) {
+                            self.damage(rect);
+                            return;
+                        }
+                    }
+                    if hole.right() < piece.right() {
+                        let x = hole.right();
+                        if !push(Rect::new(x, top, piece.right() - x, h), &mut next, &mut next_count) {
+                            self.damage(rect);
+                            return;
+                        }
+                    }
+                }
+            }
+            pieces = next;
+            piece_count = next_count;
+            if piece_count == 0 {
+                return;
+            }
+        }
+        for piece in &pieces[..piece_count] {
+            self.damage(*piece);
+        }
+    }
+
     /// Every window's cached glass is stale: the scene behind all of them
     /// changed (wallpaper, icons, z-order, a window appeared or disappeared).
     pub fn invalidate_glass(&mut self) {
@@ -334,6 +457,13 @@ impl WindowManager {
         for above in &mut self.windows[index + 1..] {
             if glass_depends_on(above.frame, changed) {
                 above.bump_backdrop();
+                // A settling or opening window already presents its whole
+                // extent in this frame. Adding its frame here as well would
+                // overlap the lower window's exposed pieces and make `Region`
+                // collapse them into a half-screen bounding box.
+                if above.is_settling() || above.anim_frames > 0 {
+                    continue;
+                }
                 let visible = above.frame.intersection(&reach);
                 if !visible.is_empty() {
                     damaged.push(visible);
@@ -839,9 +969,13 @@ impl WindowManager {
             // The stack order changed: every backdrop changed with it.
             self.invalidate_glass();
         }
-        let extent = self.windows.last().map(|w| w.paint_extent());
-        if let Some(extent) = extent {
-            self.damage(extent);
+        // A focus change queues both windows' damage for `update`, after the
+        // springs have stepped. Only a raise that does not change focus needs
+        // an immediate extent here.
+        if self.focus == Some(id) {
+            let top = self.windows.len().saturating_sub(1);
+            let extent = self.windows[top].paint_extent();
+            self.damage_exposed(top, extent);
         }
         self.set_focus(Some(id), env);
     }
@@ -859,9 +993,9 @@ impl WindowManager {
                 self.windows[i].anim.set_focused(false, self.reduce_motion);
                 self.windows[i].invalidate_frame();
                 // The title sheen and glass focus blend are visible pixels, not
-                // just surface bits: without damage the old focus value stays on
-                // screen until some later input happens to repaint the frame.
-                self.damage(self.windows[i].paint_extent());
+                // just surface bits: the frame is damaged once `update` has
+                // stepped the spring to its current geometry.
+                self.note_focus_damage(old);
             }
             self.deliver_to(old, &AppEvent::FocusChanged(false), env, &mut Vec::new());
         }
@@ -870,7 +1004,7 @@ impl WindowManager {
                 self.windows[i].focused = true;
                 self.windows[i].anim.set_focused(true, self.reduce_motion);
                 self.windows[i].invalidate_all();
-                self.damage(self.windows[i].paint_extent());
+                self.note_focus_damage(new);
             }
             crate::log::info!("wm", "focus window {new}");
             self.deliver_to(new, &AppEvent::FocusChanged(true), env, &mut Vec::new());
@@ -1639,13 +1773,14 @@ impl WindowManager {
         // last frame (see `motion`), so a slow frame covers more of the curve
         // instead of stretching it. A window that moved, or just stopped moving,
         // has the area it covered before and after repainted.
-        let mut animating: Vec<Rect> = Vec::new();
-        for w in &mut self.windows {
+        let mut animating: Vec<(usize, Rect)> = Vec::new();
+        for (index, w) in self.windows.iter_mut().enumerate() {
             let before = w.paint_extent();
             let was_moving = w.anim_frames > 0;
             let moving = w.anim.step(now);
+            w.note_motion_extent(before);
             if moving || was_moving {
-                animating.push(before.union(&w.paint_extent()));
+                animating.push((index, before.union(&w.paint_extent())));
                 if moving {
                     w.anim_frames += 1;
                 } else {
@@ -1654,19 +1789,33 @@ impl WindowManager {
                 }
             }
         }
-        // Closing windows recede, then are released.
+        // Closing windows recede, then are released. Ghosts are above every
+        // window, so their damage need not be split against the stack.
+        let mut ghost_animating: Vec<Rect> = Vec::new();
         for ghost in &mut self.ghosts {
             let before = ghost.extent();
             ghost.anim.step(now);
-            animating.push(before.union(&ghost.extent()));
+            ghost.note_motion_extent(before);
+            ghost_animating.push(ghost.damage_extent());
         }
         let before = self.ghosts.len();
         self.ghosts.retain(|g| !g.anim.closed());
         if self.ghosts.len() != before {
             crate::log::info!("wm", "{} closing window(s) released", before - self.ghosts.len());
         }
-        for extent in animating {
+        for (index, extent) in animating {
+            self.damage_exposed(index, extent);
+        }
+        for extent in ghost_animating {
             self.damage(extent);
+        }
+        // Focus state changed during input handling; damage it now, against
+        // the same geometry every other spring in this frame has reached.
+        for slot in core::mem::take(&mut self.focus_damage) {
+            let Some(id) = slot else { continue };
+            let Some(index) = self.index_of(id) else { continue };
+            let extent = self.windows[index].paint_extent();
+            self.damage_exposed(index, extent);
         }
         let due: Vec<WindowId> = self
             .windows
@@ -1725,9 +1874,10 @@ impl WindowManager {
                 // the window again, the visible pixels keep whatever focus
                 // value was current on the last frame that happened to be
                 // damaged; a settled window then differs from a clean repaint
-                // until some unrelated input touches it. Repaint its extent
-                // until every spring is at rest.
-                self.damage(extent);
+                // until some unrelated input touches it. Repaint its exposed
+                // extent until every spring is at rest; a window above already
+                // presents its own rectangle.
+                self.damage_exposed(index, extent);
                 self.invalidate_glass_above(index, extent);
             }
             self.windows[index].settling_last = settling;
