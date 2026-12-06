@@ -1462,7 +1462,13 @@ impl Desktop {
         if let Some(p) = self.wm.take_desktop_drop() {
             self.finish_desktop_drop(p, now_ms);
         }
+        #[cfg(feature = "bench")]
+        let wm_update_started = crate::time::tsc_now();
         self.wm.update(&mut env!(self, now_ms), &mut self.actions);
+        #[cfg(feature = "bench")]
+        crate::bench::note_wm_update(
+            crate::time::tsc_now().saturating_sub(wm_update_started) / crate::time::tsc_per_us().max(1),
+        );
         if self.taskbar.step(now_ms, self.wm.windows()) {
             let extent = self.taskbar.extent(self.wm.windows());
             self.damage(extent);

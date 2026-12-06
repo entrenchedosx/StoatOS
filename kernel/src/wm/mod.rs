@@ -142,6 +142,10 @@ pub struct WindowManager {
     /// Windows that have been closed and are animating away. They own only a
     /// copy of their last picture, never an application.
     ghosts: Vec<Ghost>,
+    /// Reused list of windows whose application tick is due this pass. The
+    /// remote client ticks every 16 ms, so collecting into a fresh vector here
+    /// allocated from the idle loop even when nothing painted.
+    due_scratch: Vec<WindowId>,
     /// Dock buttons, so a minimising window can travel to its own.
     dock_targets: Vec<(WindowId, Rect)>,
     /// Reduced motion: nothing animates.
@@ -182,6 +186,7 @@ impl WindowManager {
             tasks_changed: false,
             focus_damage: [None; 4],
             ghosts: Vec::new(),
+            due_scratch: Vec::new(),
             dock_targets: Vec::new(),
             reduce_motion: false,
             last_move: None,
@@ -1817,23 +1822,23 @@ impl WindowManager {
             let extent = self.windows[index].paint_extent();
             self.damage_exposed(index, extent);
         }
-        let due: Vec<WindowId> = self
-            .windows
-            .iter_mut()
-            .filter(|w| !w.is_minimized() || w.app.background_ticks())
-            .filter_map(|w| {
-                let interval = w.app.tick_interval_ms()?;
-                if w.next_tick_ms.is_none_or(|t| now >= t) {
-                    w.next_tick_ms = Some(now + interval);
-                    Some(w.id)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        for id in due {
+        let mut due = core::mem::take(&mut self.due_scratch);
+        due.clear();
+        for w in self.windows.iter_mut() {
+            if w.is_minimized() && !w.app.background_ticks() {
+                continue;
+            }
+            let Some(interval) = w.app.tick_interval_ms() else { continue };
+            if w.next_tick_ms.is_none_or(|t| now >= t) {
+                w.next_tick_ms = Some(now + interval);
+                due.push(w.id);
+            }
+        }
+        for &id in &due {
             self.deliver_to(id, &AppEvent::Tick, env, actions);
         }
+        due.clear();
+        self.due_scratch = due;
 
         let mut rects = Vec::new();
         for index in 0..self.windows.len() {

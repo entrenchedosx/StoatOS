@@ -315,6 +315,10 @@ struct Network {
     link_up: bool,
     dhcp_lease: bool,
     lease_seconds: u32,
+    /// Next time the interface is polled while no application socket exists.
+    /// DHCP and link state only need second-scale service in that state; while
+    /// a socket exists the stack is polled on every pass for latency.
+    next_idle_poll_ms: u64,
 }
 
 impl Network {
@@ -338,6 +342,7 @@ impl Network {
             link_up: true,
             dhcp_lease: false,
             lease_seconds: 0,
+            next_idle_poll_ms: 0,
         }
     }
 
@@ -495,6 +500,16 @@ impl Network {
 
     /// Runs the stack once. Returns whether socket state may have changed.
     fn tick(&mut self) -> bool {
+        // No application socket can observe this poll. Keep DHCP renewals and
+        // link state moving on a timer instead of walking the interface at the
+        // desktop's full wake rate; one user socket restores per-pass polling.
+        if self.entries.iter().all(Option::is_none) {
+            let now_ms = crate::time::uptime_ms();
+            if now_ms < self.next_idle_poll_ms {
+                return false;
+            }
+            self.next_idle_poll_ms = now_ms + if self.dhcp_lease { 1_000 } else { 100 };
+        }
         let now = instant();
         let before = virtio_net::stats();
         let result = self.iface.poll(now, &mut self.device, &mut self.sockets);

@@ -4184,3 +4184,46 @@ not rerun because this pass does not touch their paths. The launcher was
 inspected in the captured frame `docs/evidence/phase76-product-hardening/launcher.png`.
 Repository-wide `cargo fmt --all -- --check` still reports pre-existing
 formatting in unrelated files; the launcher file itself is formatted.
+
+## Phase 77: idle-CPU attribution and idle work removal (6 December 2026)
+
+The 3.6-3.9% idle reading is wall-clock TSC and includes host descheduling. The
+same Phase 74 tree and benchmark binary measured 3.3-3.8% in run 1 and 0.8-1.4%
+in runs 2-3 with identical guest idle output (`frames=3`, `damage_px=3515`), so
+the fourfold spread is host scheduling, not guest code. The pre-fix HEAD measured
+1.0-1.3% in fresh runs. The real idle work that remained was measurable: the
+network stack walked the interface on every ~16 ms desktop pass even with no
+application socket, and the window manager allocated a fresh due-tick vector on
+every pass.
+
+`Network::tick` now returns before the interface walk when no application
+socket exists, servicing DHCP and link state on a one-second timer instead; the
+first user socket restores per-pass polling. The window manager reuses a
+`due_scratch` vector for due application ticks. Bench-only counters attribute
+passes to log drain, xHCI, housekeeping, network, desktop and window-manager
+work; they compile out of the product and add no boot bytes.
+
+Three final-tree runs of `CARGO_BUILD_JOBS=4 cargo xtask bench --tcg --mem 128`
+(1280x800, 128 MiB, six-second post-settle window) measured idle CPU **0.9 / 0.9
+/ 1.1%** (mean 0.97) against **1.3 / 1.0%** (mean 1.15) on the pre-fix tree and
+the 0.8-0.9% Phase 74 baseline. Network polling fell from 1,345-2,015 to 324-565
+us per idle second, housekeeping from 2,283-3,304 to 1,178-1,733 us, and idle
+allocations remained zero per frame. Launch did not regress: p50 10.5 ms / p95
+11.8 ms versus p50 11.5 / p95 13.5 ms, with zero full-screen launch frames.
+
+Final-tree gates: build **PASS**; host **804/0 across 29 suites**; UX **389/0**;
+apps **68/0**; visual **5/0**; screenshots **22/0**; adversarial **PASS**; package
+flow **102/0**; app-store **46/0**; boot limit **8/0** at 128 MiB. Browser remains
+**BLOCKED** by the pre-existing missing `build/ext/gecko-build/dist/bin/js`;
+the gate stops before boot. Boot ELF is **3,226,376 bytes** and the initramfs
+**1,515,520 bytes (1,480 KiB)** against the unchanged 2,856 KiB budget; package
+flow keeps them byte-identical through install, update, removal and reboot. Raw
+runs, counters and logs: `docs/evidence/phase77-idle-cpu/`.
+
+Closeout verification reproduced the browser failure on both HEAD and its
+parent in separate checkouts: each builds the browser image and seeds the data
+disk, then exits 1 at `install_js_helper` for the same repository-relative
+missing path `build/ext/gecko-build/dist/bin/js`, with no QEMU boot marker. A
+fresh `cargo xtask image` on the committed tree produced a 1,515,520-byte
+initramfs (SHA-256 `5ed85af9...`) and the 3,226,376-byte boot ELF artifact, with
+`MODULE_BUDGET_KIB` unchanged at 2,856 in both image and package-flow code.

@@ -268,6 +268,11 @@ pub extern "C" fn kernel_main() -> ! {
     run_desktop(&mut display, &mut desktop)
 }
 
+#[cfg(feature = "bench")]
+fn bench_us_since(started: u64) -> u64 {
+    time::tsc_now().saturating_sub(started) / time::tsc_per_us().max(1)
+}
+
 /// The kernel event loop: input → update → repaint → sleep.
 ///
 /// This runs as scheduler task 0 and is preemptible by userspace processes.
@@ -305,13 +310,29 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
         // shell halts, so idle CPU can be reported next to the frame numbers.
         #[cfg(feature = "bench")]
         let iteration_started = time::tsc_now();
+        #[cfg(feature = "bench")]
+        {
+            bench::note_loop();
+        }
         // Console and log output produced by a system call is queued instead of
         // waited out with interrupts disabled; this is where it goes to the
         // wire, while the desktop can still be preempted between chunks.
+        #[cfg(feature = "bench")]
+        let log_started = time::tsc_now();
         log::drain(log::FLUSH_CHUNK);
+        #[cfg(feature = "bench")]
+        bench::note_log(bench_us_since(log_started));
+        #[cfg(feature = "bench")]
+        let poll_started = time::tsc_now();
         drivers::xhci::poll();
+        #[cfg(feature = "bench")]
+        bench::note_poll(bench_us_since(poll_started));
+        #[cfg(feature = "bench")]
+        let house_started = time::tsc_now();
         process::desktop_idle(false);
         process::housekeeping();
+        #[cfg(feature = "bench")]
+        bench::note_housekeeping(bench_us_since(house_started));
         let now_ms = time::uptime_ms();
         #[cfg(feature = "bench")]
         bench::sample(now_ms);
@@ -324,7 +345,11 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
             last_second = uptime_secs;
             wall_clock = time::wall_clock();
         }
+        #[cfg(feature = "bench")]
+        let update_started = time::tsc_now();
         desktop.update(now_ms, uptime_secs, wall_clock);
+        #[cfg(feature = "bench")]
+        bench::note_update(bench_us_since(update_started));
 
         if let Some(action) = desktop.take_action() {
             desktop.flush_settings();

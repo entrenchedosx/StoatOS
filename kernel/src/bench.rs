@@ -40,6 +40,15 @@ static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
 static REGIONS: AtomicU64 = AtomicU64::new(0);
 /// TSC microseconds the desktop loop was running rather than halted.
 static BUSY_US: AtomicU64 = AtomicU64::new(0);
+/// Desktop-loop iterations, and where the pre-halt part went. These separate
+/// real shell work from time the host stole while the guest was runnable.
+static LOOPS: AtomicU64 = AtomicU64::new(0);
+static LOG_US: AtomicU64 = AtomicU64::new(0);
+static POLL_US: AtomicU64 = AtomicU64::new(0);
+static HOUSE_US: AtomicU64 = AtomicU64::new(0);
+static UPDATE_US: AtomicU64 = AtomicU64::new(0);
+static NET_US: AtomicU64 = AtomicU64::new(0);
+static WM_UPDATE_US: AtomicU64 = AtomicU64::new(0);
 /// Damage composition of the sampled (non-preempted) frames, so the frame mean
 /// can be read next to the population it was taken from instead of as a bare
 /// number.
@@ -102,6 +111,34 @@ pub fn note_frame_damage(damage_px: u64, full_screen: bool, preempted: bool) {
     if full_screen {
         SAMPLED_FULL_SCREEN.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+pub fn note_loop() {
+    LOOPS.fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn note_log(us: u64) {
+    LOG_US.fetch_add(us, Ordering::Relaxed);
+}
+
+pub fn note_poll(us: u64) {
+    POLL_US.fetch_add(us, Ordering::Relaxed);
+}
+
+pub fn note_housekeeping(us: u64) {
+    HOUSE_US.fetch_add(us, Ordering::Relaxed);
+}
+
+pub fn note_update(us: u64) {
+    UPDATE_US.fetch_add(us, Ordering::Relaxed);
+}
+
+pub fn note_net(us: u64) {
+    NET_US.fetch_add(us, Ordering::Relaxed);
+}
+
+pub fn note_wm_update(us: u64) {
+    WM_UPDATE_US.fetch_add(us, Ordering::Relaxed);
 }
 
 /// Adds the span of one desktop-loop iteration that ran without halting.
@@ -173,6 +210,13 @@ pub fn sample(now_ms: u64) {
     let allocations = ALLOCATIONS.swap(0, Ordering::Relaxed);
     let regions = REGIONS.swap(0, Ordering::Relaxed);
     let busy_us = BUSY_US.swap(0, Ordering::Relaxed);
+    let loops = LOOPS.swap(0, Ordering::Relaxed);
+    let log_us = LOG_US.swap(0, Ordering::Relaxed);
+    let poll_us = POLL_US.swap(0, Ordering::Relaxed);
+    let house_us = HOUSE_US.swap(0, Ordering::Relaxed);
+    let update_us = UPDATE_US.swap(0, Ordering::Relaxed);
+    let net_us = NET_US.swap(0, Ordering::Relaxed);
+    let wm_update_us = WM_UPDATE_US.swap(0, Ordering::Relaxed);
     let sampled_damage_frames = SAMPLED_DAMAGE_FRAMES.swap(0, Ordering::Relaxed);
     let sampled_damage_px = SAMPLED_DAMAGE_PX.swap(0, Ordering::Relaxed);
     let sampled_damage_max = SAMPLED_DAMAGE_PX_MAX.swap(0, Ordering::Relaxed);
@@ -189,7 +233,7 @@ pub fn sample(now_ms: u64) {
         "bench frames={frames} sampled={sampled} preempted={preempted} total_us={total_us} mean_us={} p50_us={p50} p95_us={p95} p99_us={p99} \
          max_us={max_us} total_all_us={all_total_us} mean_all_us={} p95_all_us={all_p95} p99_all_us={all_p99} max_all_us={all_max_us} \
          paint_mean_us={} paint_max_us={paint_max} present_mean_us={} present_max_us={present_max} \
-         allocs={allocations} regions={regions} busy_us={busy_us} wall_us={} backdrop_us={backdrop_us} \
+         allocs={allocations} regions={regions} busy_us={busy_us} wall_us={} loops={loops} log_us={log_us} poll_us={poll_us} house_us={house_us} net_us={net_us} update_us={update_us} wm_update_us={wm_update_us} backdrop_us={backdrop_us} \
          windows_us={windows_us} glass_us={glass_us} chrome_us={chrome_us} damage_rects={damage_rects} damage_px={damage_px} \
          full_screen_frames={all_full_screen} sampled_damage_mean_px={} sampled_damage_max_px={sampled_damage_max} sampled_full_screen_frames={sampled_full_screen}",
         total_us / sampled,

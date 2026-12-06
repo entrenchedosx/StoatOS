@@ -4434,7 +4434,13 @@ pub fn housekeeping() {
     }
     // The desktop task is the system's idle loop: polling the NIC here costs
     // a few atomic loads when there is no traffic and keeps TCP timers moving.
+    #[cfg(feature = "bench")]
+    let net_started = crate::time::tsc_now();
     crate::net::poll();
+    #[cfg(feature = "bench")]
+    crate::bench::note_net(
+        crate::time::tsc_now().saturating_sub(net_started) / crate::time::tsc_per_us().max(1),
+    );
     loop {
         let next = {
             let mut s = SCHEDULER.expect("scheduler").lock();

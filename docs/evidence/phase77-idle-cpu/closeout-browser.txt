@@ -1,0 +1,38 @@
+Browser gate closeout: HEAD versus its parent
+=============================================
+
+Commands (each in its own checkout, no QEMU launched):
+  HEAD:   CARGO_BUILD_JOBS=4 cargo xtask browser --tcg
+  parent: CARGO_BUILD_JOBS=4 cargo xtask browser --tcg
+
+Parent checkout: git worktree at 035e94af5bdd42af7c88eaab481d71b571e80151
+(the throwaway worktree was under build/phase77-parent and is not part of
+the committed tree). The pinned Limine binary was copied into that checkout's
+build directory so both runs reach the same image-build stage; no source or
+external SpiderMonkey artifact was shared.
+
+Both runs built the browser image and seeded the isolated data disk, then
+stopped before QEMU:
+
+HEAD:
+  seeded 4 optional application package(s) ... data.img
+  error: cannot read the SpiderMonkey shell
+    D:\TigerOS_main\build\ext\gecko-build\dist\bin\js:
+    The system cannot find the path specified. (os error 3)
+  HEAD_BROWSER_EXIT=1
+
+parent (035e94af):
+  seeded 4 optional application package(s) ... data.img
+  error: cannot read the SpiderMonkey shell
+    D:\TigerOS_main\build\phase77-parent\build\ext\gecko-build\dist\bin\js:
+    The system cannot find the path specified. (os error 3)
+  PARENT_BROWSER_EXIT=1
+
+The absolute path differs only because the parent is a separate checkout; the
+repository-relative path is identical:
+  build/ext/gecko-build/dist/bin/js
+Both logs contain zero occurrences of "booting StoatOS in QEMU": the gate
+fails in `scenario06::install_js_helper` before the QEMU process is spawned, so
+no boot is involved. Full output:
+  browser-head-closeout.log
+  browser-parent-closeout.log

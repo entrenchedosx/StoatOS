@@ -1,0 +1,12 @@
+build exit=0
+host exit=0
+ux exit=0
+apps exit=0
+visual exit=0
+shots exit=0
+adversarial exit=0
+pkgflow exit=0
+app-store exit=0
+bootlimit exit=0
+browser exit=1
+ALL_GATES_DONE

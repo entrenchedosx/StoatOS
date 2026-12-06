@@ -1,0 +1,31 @@
+Fresh product boot-budget verification
+=======================================
+
+Command: CARGO_BUILD_JOBS=4 cargo xtask image (exit 0; see image-closeout.log)
+Source: committed HEAD working tree. The later evidence-only amend does not
+change kernel, xtask, assets or build inputs.
+
+The fresh 66 MiB image was built at build/stoatos-debug.img. Its EFI system
+partition starts at 1 MiB; /boot/stoatos.elf and /boot/initramfs.tar were
+extracted from that partition (dd + 7z) and measured directly:
+
+  3226376 bytes  /boot/stoatos.elf
+                 sha256 499edee5a61b00eb7b903d6d396c57ca36acd013e8230a66f844a5904e633c77
+  1515520 bytes  /boot/initramfs.tar
+                 sha256 5ed85af94d961aa6b3302b266ba3b813f8253539933b4b6b8e300ba2eec90f88
+
+The build also wrote the product initramfs beside the image:
+
+  1515520 bytes  build/initramfs.tar
+                 sha256 5ed85af94d961aa6b3302b266ba3b813f8253539933b4b6b8e300ba2eec90f88
+  1515520 bytes  build/stoatos-debug-initramfs.tar
+  69206016 bytes build/stoatos-debug.img
+  3226376 bytes  build/pkgflow-boot.elf (package-flow artifact, same size)
+
+The boot budget is unchanged from the parent commit:
+
+  xtask/src/main.rs:1258:pub const MODULE_BUDGET_KIB: usize = 2856;
+  xtask/src/pkgflow.rs:43:const MODULE_BUDGET_KIB: usize = 2856;
+
+1480 KiB used against 2856 KiB leaves 1376 KiB of headroom. No limit was
+raised and no boot artifact is larger than the parent's.

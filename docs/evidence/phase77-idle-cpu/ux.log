@@ -1,0 +1,520 @@
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_protocol-17b0ztab9ehf8\s-hoq917h7wy-075y90n-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\stoat_pkg-3rn66kwzrdu2j\s-hopwl06s09-0i1zs5q-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\xtask-2ea4cvrcbvz0a\s-hotwt5uet0-0xs3hv4-working`
+
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 6.93s
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_input-12oz18740flc0\s-hoqr9vt5tt-1eodo5b-working`
+
+warning: `stoat-input` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_protocol-0blfcor7getta\s-hoqr9wizby-0kgf7qo-working`
+
+warning: `stoat-protocol` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_vfs-2sqt9nyv2bct5\s-hoqr9y09ob-09eegxt-working`
+
+warning: `stoat-vfs` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_elf-0t6perosih6qa\s-hoqr9zn58h-0nfpakc-working`
+
+warning: `stoat-elf` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\debug\incremental\build_script_build-0dertwc9q7jei\s-hotvztdkqv-1lgud3n-working`
+
+warning: `stoat-kernel` (build script) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_pkg-3bwgsnnfc5mqv\s-hoqra0bnqo-1w8njkq-working`
+
+warning: `stoat-pkg` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_gfx-01mxes7ub2y14\s-hotvztiyh2-0io7gfs-working`
+
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_fd-1ynfvocgx1ati\s-hoqra46f4h-1n45v75-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_util-2cqdxbs6sxg5p\s-hoqra46f43-1936vhd-working`
+
+warning: `stoat-gfx` (lib) generated 2 warnings (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+warning: `stoat-fd` (lib) generated 1 warning
+warning: `stoat-util` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\D:\TigerOS_main\target\x86_64-unknown-none\debug\incremental\stoat_kernel-1be0mcp1hjnv6\s-hotymezwhb-1kkoa2p-working`
+
+warning: unused variable: `painted_regions`
+   --> kernel\src\main.rs:381:21
+    |
+381 |                 let painted_regions = regions_scratch.len() as u64;
+    |                     ^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_painted_regions`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `REPOSITORY_DIR` is never used
+  --> kernel\src\apps\terminal\pkg.rs:36:11
+   |
+36 | pub const REPOSITORY_DIR: &str = "/home/.stoatos/repository";
+   |           ^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `EDITION` is never used
+  --> kernel\src\provision.rs:26:7
+   |
+26 | const EDITION: &str = "/etc/edition";
+   |       ^^^^^^^
+
+warning: constant `PACKAGES` is never used
+  --> kernel\src\provision.rs:27:7
+   |
+27 | const PACKAGES: &str = "/usr/share/packages";
+   |       ^^^^^^^^
+
+warning: constant `MARKER` is never used
+  --> kernel\src\provision.rs:28:7
+   |
+28 | const MARKER: &str = "/home/stoat/.security-provisioned";
+   |       ^^^^^^
+
+warning: `stoat-kernel` (bin "stoat-kernel") generated 6 warnings (run `cargo fix --bin "stoat-kernel" -p stoat-kernel` to apply 1 suggestion)
+    Finished `dev` profile [optimized + debuginfo] target(s) in 3.54s
+libc: rebuilt 0 object(s) into D:\TigerOS_main\build\c\libc.a
+libcxx: rebuilt 0 object(s) into D:\TigerOS_main\build\c\libcxx.a
+libc++: rebuilt stock archive without cxxrt into D:\TigerOS_main\build\c\libc++.a
+desktop packages: signed by the in-tree development publisher; set STOATOS_PACKAGE_KEY=<publisher.key> for a release image
+kernel 9580 KiB (boot ELF 3150 KiB, saved 6429 KiB), initramfs 1522 KiB, package module 0 KiB, boot payload 4673 KiB, image 66 MiB
+created 128 MiB writable disk D:\TigerOS_main\build\validation\debug-tcg-512m-ux-disk128m-run66\data.img
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 2.52s
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-browser-1.0.0.sapp (2536 KiB, id stoat-browser, exec bin/stoat-browser.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-help-1.0.0.sapp (204 KiB, id stoat-help, exec bin/stoat-help.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-calculator-1.0.0.sapp (204 KiB, id stoat-calculator, exec bin/stoat-calculator.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoat-about-1.0.0.sapp (232 KiB, id stoat-about, exec bin/stoat-about.elf)
+warning: unused import: `alloc::vec`
+ --> crates\stoat-gfx\src\shape.rs:7:5
+  |
+7 | use alloc::vec;
+  |     ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `stoat-gfx` (lib) generated 1 warning (run `cargo fix --lib -p stoat-gfx` to apply 1 suggestion)
+    Finished `dev` profile [optimized] target(s) in 2.52s
+desktop package: D:\TigerOS_main\build\packages\desktop\stoatcode-1.0.0.sapp (253 KiB, id stoatcode, exec bin/stoat-code.elf)
+desktop package: D:\TigerOS_main\build\packages\desktop\stoatcode-1.0.1.sapp (253 KiB, id stoatcode, exec bin/stoat-code.elf)
+persistent repository: 2 package(s), signed by StoatOS Desktop Publisher; 506 KiB
+seeded 4 optional application package(s) and a 3-file persistent repository onto D:\TigerOS_main\build\validation\debug-tcg-512m-ux-disk128m-run66\data.img
+booting StoatOS in QEMU (headless)...
+  [PASS] standalone ELF applications enter Ring 3
+  [PASS] first independently scheduled userspace worker completes
+  [PASS] second independently scheduled userspace worker completes
+  [PASS] userspace syscall and pointer validation tests
+  [PASS] userspace panic-safety probes
+  [PASS] hostile ELF isolation (null, readonly, NX, SYSCALL, CLI)
+  [PASS] userspace page fault contained
+  [PASS] terminated processes release address-space frames
+  [PASS] preemption, sleep, IPC and lifecycle boot checks
+  [PASS] separate writable disk mounted
+  [PASS] x87 and XMM15 state isolated between both workers
+  [PASS] both workers receive fair timer preemption - worker-a=25, worker-b=18 (both workers were preempted by the timer, fairly)
+  [PASS] Terminal renders from an isolated Ring 3 ELF - window=1 pid=7 cr3=Some("0xc27000")
+  [PASS] D1 the Terminal runs a C program by command name
+  [PASS] D2 a program also runs without its c- prefix
+  [PASS] D3 a program runs by absolute path
+  [PASS] D4 arguments with quoting reach the program
+  [PASS] D5 export sets a variable
+  [PASS] D5 the variable reaches a C program's environment
+  [PASS] D6 $NAME expands before the command runs
+  [PASS] D6 the expanded value was written to the file
+  [PASS] D7 a program's exit status is reported
+  [PASS] D7 $? holds the last status
+  [PASS] D7 the status 7 was written
+  [PASS] D8 program output redirects to a file
+  [PASS] D8 the redirected file reads back
+  [PASS] D9 two programs run as a pipeline
+  [PASS] D10 an interactive program starts in the foreground
+  [PASS] D10 the typed line reaches the running program's standard input
+  [PASS] D10 the prompt and the program's reply are drawn live in the Terminal - 24894 changed pixels
+  [PASS] D10 Ctrl+D closes the program's input
+  [PASS] D10 the program answered with the name it read from the keyboard
+  [PASS] D10 the program ended normally at end of input
+  [PASS] D11 a second interactive program starts
+  [PASS] D11 Ctrl+C ends the running program
+  [PASS] D11 the shell accepts commands again
+  [PASS] D13 a timed program starts
+  [PASS] D13 Ctrl+Alt+T opens a second Terminal, taking focus from the first
+  [PASS] D13 the background program finishes
+  [PASS] D13 finishing in the background posts a notification
+  [PASS] D13 the foreground programs earlier in the run posted no notification - before=0 after=1
+  [PASS] D13 the second Terminal is a different window - window 2
+  [PASS] D13 Alt+F4 closes the second Terminal
+  [PASS] D12 create a C source file
+  [PASS] D12 a .c source file is explained, not executed
+  [PASS] D14 Tab completes `c-hel` to the installed program c-hello
+  [PASS] D14 and the completed command runs
+  [PASS] E1 an unknown command names the problem and where programs live
+  [PASS] A1 Notes opens from the Terminal
+  [PASS] A1 Notes attaches a window
+  [PASS] Notes renders from an isolated Ring 3 ELF - window=3 pid=32 cr3=Some("0x94a000")
+  [PASS] A2 Ctrl+Z undoes the last typed word, not one letter
+  [PASS] A2 Ctrl+Y redoes it
+  [PASS] A3 Save As writes the typed text to the chosen name
+  [PASS] E2 closing a modified document asks first
+  [PASS] E2 the window stays open while the question is shown
+  [PASS] E2 Escape cancels the close and keeps the unsaved text
+  [PASS] E3 opening another file with unsaved edits warns instead of discarding them
+  [PASS] E3 the unsaved document was not replaced by the first press
+  [PASS] A4 Discard closes the window
+  [PASS] A5 the saved document reopens
+  [PASS] A6 right-click opens the editor context menu
+  [PASS] A6 Escape dismisses the menu
+  [PASS] A7 double click selects the word under the pointer
+  [PASS] A8 triple click selects the whole line
+  [PASS] A9 Shift+click extends the selection from the caret (two lines)
+  [PASS] B1 Files opens from the Terminal
+  [PASS] B1 Files attaches a window
+  [PASS] Files renders from an isolated Ring 3 ELF - window=5 pid=34 cr3=Some("0xa09000")
+  [PASS] B2 Ctrl+N creates a folder
+  [PASS] B3 Ctrl+Shift+N creates a text file
+  [PASS] B4 F2 renames the selected file
+  [PASS] B5 pasting a copy into its own folder creates a renamed copy instead of failing
+  [PASS] B6 Ctrl+D duplicates the selection
+  [PASS] E4 renaming onto an existing name is refused with an explanation
+  [PASS] E5 an invalid name is refused with an explanation
+  [PASS] B7 the first Delete only asks for confirmation
+  [PASS] B7 the second Delete moves the duplicate to Trash
+  [PASS] B7 Trash removes the item from its original folder - ["AppData", "Applications", "Desktop", "Documents", "ux-dir", "scratch.txt", "sheet-keep.csv", "ux-b copy.txt", "ux-b.txt", "ux-hello.txt", "ux-notes.txt", "Welcome.txt"]
+  [PASS] B7b Ctrl+Z restores the move from Trash
+  [PASS] B8 the folder lists the new names and the restored duplicate - ["AppData", "Applications", "Desktop", "Documents", "ux-dir", "scratch.txt", "sheet-keep.csv", "ux-b copy 2.txt", "ux-b copy.txt", "ux-b.txt", "ux-hello.txt", "ux-notes.txt", "Welcome.txt"]
+  [PASS] B7c Trash lists the removed item
+  [PASS] B7d Ctrl+Z restores from the Trash page
+  [PASS] B7d Trash becomes empty after the restore
+  [PASS] B7d the restored item is back in Home
+  [PASS] B7e Trash holds the second test item
+  [PASS] B7e Empty Trash removes the item permanently
+  [PASS] B7e Home is usable after emptying Trash
+  [PASS] B10 Ctrl+D duplicates a folder with its contents
+  [PASS] B11 Enter opens the selected folder
+  [PASS] B11 a folder cannot be pasted into itself
+  [PASS] B11 Backspace goes up one folder
+  [PASS] B12 Alt+Home goes to the home folder
+  [PASS] H1 Files lists the archive fixtures - ["occupied", "arc-corrupt.zip", "arc-hostile.zip", "arc-overwrite.zip", "ux-archive.zip"]
+  [PASS] opening a ZIP row launches the archive window
+  [PASS] the archive parser reports its entries
+  [PASS] Archive renders from an isolated Ring 3 ELF - window=6 pid=35 cr3=Some("0xbcb000")
+  [PASS] the archive extracts to the folder typed into the field
+  [PASS] the archive window closes cleanly
+  [PASS] H2 extraction created the real folder and file entries - ["notes", "long.txt"]
+  [PASS] H2 the extracted document is visible to Files - ["hello.txt", "second.txt"]
+  [PASS] H3 the previous Notes window closes
+  [PASS] H3 the extracted document opens in Notes
+  [PASS] H3 the edited extraction saves to the persistent VFS
+  [PASS] H3 the archive edit window closes
+  [PASS] H3 Notes is available for the multitasking checks
+  [PASS] H4 Ctrl+Shift+A creates a real ZIP from the selection
+  [PASS] H4 the new archive is listed - ["notes", "long.txt", "roundtrip.zip"]
+  [PASS] opening a ZIP row launches the archive window
+  [PASS] the archive parser reports its entries
+  [PASS] Archive renders from an isolated Ring 3 ELF - window=9 pid=38 cr3=Some("0xbcb000")
+  [PASS] the archive extracts to the folder typed into the field
+  [PASS] the archive window closes cleanly
+  [PASS] H5 the created archive round-trips its files and folder - ["notes", "long.txt"]
+  [PASS] H6 Delete moves the archive to Trash
+  [PASS] H6 the archive leaves its folder when trashed - ["notes", "roundtrip-out", "long.txt"]
+  [PASS] H6 Ctrl+Z restores the archive
+  [PASS] H6 the restored archive is listed again - ["notes", "roundtrip-out", "long.txt", "roundtrip.zip"]
+  [PASS] opening a ZIP row launches the archive window
+  [PASS] the archive parser reports its entries
+  [PASS] Archive renders from an isolated Ring 3 ELF - window=10 pid=39 cr3=Some("0xbcc000")
+  [PASS] H7 a traversal or oversized entry is refused with a clear message
+  [PASS] the archive window closes cleanly
+  [PASS] H7 nothing escaped the destination and no partial folder was created - ["extracted", "occupied", "arc-corrupt.zip", "arc-hostile.zip", "arc-overwrite.zip", "ux-archive.zip"]
+  [PASS] opening a ZIP row launches the archive window
+  [PASS] the archive parser reports its entries
+  [PASS] Archive renders from an isolated Ring 3 ELF - window=11 pid=40 cr3=Some("0xbcc000")
+  [PASS] H8 extraction refuses to overwrite an existing file
+  [PASS] the archive window closes cleanly
+  [PASS] H8 the existing file was left byte-for-byte intact
+  [PASS] H9 opening a corrupt ZIP launches the archive window
+  [PASS] H9 a truncated archive fails cleanly
+  [PASS] the archive window closes cleanly
+  [PASS] H9 Files remains usable after a corrupt archive
+  [PASS] H10 the archive-tested Files window closes
+  [PASS] H10 a clean Files window opens
+  [PASS] T0 Files reports the real mount table
+  [PASS] T0 the sidebar lists the kernel's root, home and sysfs mounts and nothing fabricated - ["/", "/home", "/sys"]
+  [PASS] T1 clicking / enters it through the VFS and lists its real contents - ["bin", "etc", "home", "sys", "tmp", "usr"]
+  [PASS] T1 clicking /home enters it through the VFS and lists its real contents - [".stoatos", "stoat"]
+  [PASS] T1 clicking /sys enters it through the VFS and lists its real contents - ["acpi", "audio", "block", "boot", "clock", "cpu", "cpuinfo", "display", "files", "gui", "install", "interrupts", "kmsg", "latency", "latency-reset", "meminfo", "memmap", "memory", "mounts", "net", "os-release", "pagecache", "pci", "random", "render", "sandbox", "selftest", "spawn", "storage", "uptime", "usb", "version"]
+  [PASS] T2 /bin has enough rows to prove scroll preservation - 38 rows
+  [PASS] T3 Ctrl+T opens a real second tab
+  [PASS] T3 the new tab starts at the folder that was active - active=2 count=2 tabs=["/bin", "/bin"]
+  [PASS] T3 the second tab navigates independently to Documents - ["arc-fixtures", "pdfs", "pictures", "shortcuts.txt"]
+  [PASS] T4 Ctrl+Shift+Tab returns to the first tab
+  [PASS] T4 the first tab kept its own selection and non-zero scroll position - selected=37 scroll=27 expected_last=37
+  [PASS] T5 Ctrl+Tab returns to the second tab
+  [PASS] T5 the second tab kept its own Documents selection - selected=0
+  [PASS] T6 Ctrl+W closes the active tab
+  [PASS] T6 closing the second tab leaves the first tab active at /bin - active=1 count=1 tabs=["/bin"]
+  [PASS] T7 Ctrl+Shift+T reopens the closed tab
+  [PASS] T7 reopening restored the closed tab's folder and selection - active=2 count=2 switch=scroll=0 selected=0 selection=1
+  [PASS] T7 the first tab's scroll survived close and reopen
+  [PASS] T7 the first tab still has its scroll offset - scroll=27
+  [PASS] T8 switching back to the second tab
+  [PASS] T8 the second tab's Back returns to Documents - ["arc-fixtures", "pdfs", "pictures", "shortcuts.txt"]
+  [PASS] T8 returning to the first tab at /sys
+  [PASS] T8 the first tab's Back returns to /bin, not the other tab's folder - ["c-args.elf", "c-cat.elf", "c-count.elf", "c-crash.elf", "c-execrun.elf", "c-exitcode.elf", "c-gen.elf", "c-greet.elf", "c-hello.elf", "c-httpget.elf", "c-ip.elf", "c-nettest.elf", "c-nslookup.elf", "c-ping.elf", "c-printenv.elf", "c-sleeper.elf", "c-upper.elf", "c-wc.elf", "fault-null.elf", "fault-nx.elf", "fault-privileged.elf", "fault-syscall.elf", "fault-test.elf", "fault-write.elf", "gui-bench.elf", "memprobe.elf", "platform-demo.elf", "stoat-files.elf", "stoat-image.elf", "stoat-installer.elf", "stoat-notes.elf", "stoat-processes.elf", "stoat-settings.elf", "stoat-status.elf", "stoat-terminal.elf", "syscall-test.elf", "worker-a.elf", "worker-b.elf"]
+  [PASS] T9 clicking a tab label switches tabs
+  [PASS] T9 the + button opens a tab
+  [PASS] T9 the visible close button closes a tab
+  [PASS] T9 the visible reopen button restores a closed tab
+  [PASS] C1 Alt+Tab goes to the previously used window (the Terminal, used just before Files), not the oldest (Notes) - focused window 1; files=13 notes=8 terminal=1
+  [PASS] C2 Alt held with two Tab presses walks two windows down the list (to the Notes window) - focused 8 after 2 focus change(s); notes=8
+  [PASS] C3 Alt+Shift+Tab moves focus the other way
+  [PASS] C4 Super+Left snaps the window to the left half
+  [PASS] C4 the snapped frame is the left half of the screen - x=0 w=640
+  [PASS] C5 Super+Right on a left-snapped window restores it
+  [PASS] C5 Super+Right again snaps it to the right half
+  [PASS] C5 the right-snapped frame is the right half - x=640 w=640
+  [PASS] C6 Super+Up maximises
+  [PASS] C6a the maximise transition runs through the shared motion model
+  [PASS] C6 Super+Down restores the original size
+  [PASS] C6 the restored width is not a half-screen width - w=642
+  [PASS] C7 Super+D hides every window
+  [PASS] C7 Super+D again restores them
+  [PASS] C8 tapping Super opens the launcher
+  [PASS] C8 Escape closes the launcher
+  [PASS] C8 a second tap reopens the launcher
+  [PASS] C8 the second Escape closes it again
+  [PASS] C8 launcher open-close-open cycle is bounded - 2 opens, 2 closes
+  [PASS] C9 dragging a title bar to the left edge snaps the window
+  [PASS] C10 dragging a snapped window away restores its size and keeps dragging
+  [PASS] C11 dragging to the top edge maximises
+  [PASS] C11 and Super+Down restores it
+  [PASS] C12 the top edge resizes the window
+  [PASS] C13 double-clicking the title bar maximises
+  [PASS] C13 double-clicking again restores
+  [PASS] C14 Alt+F4 closes the focused window
+  [PASS] C14 focus passes to a remaining window - focused 8
+  [PASS] V0b tapping Super opens the launcher for the Image Viewer
+  [PASS] V0b launcher search finds the Image Viewer by name
+  [PASS] V0b Enter launches the Image Viewer from the launcher
+  [PASS] V0b the empty Image Viewer closes normally
+  [PASS] V0 Files reopens for the Image Viewer workflow
+  [PASS] Files renders from an isolated Ring 3 ELF - window=15 pid=45 cr3=Some("0xa09000")
+  [PASS] V0 Pictures lists the real image fixture alpha.png - ["alpha.png", "beta.bmp", "broken.png", "photo.jpg", "unsupported.jpg"]
+  [PASS] V0 Pictures lists the real image fixture beta.bmp - ["alpha.png", "beta.bmp", "broken.png", "photo.jpg", "unsupported.jpg"]
+  [PASS] V0 Pictures lists the real image fixture broken.png - ["alpha.png", "beta.bmp", "broken.png", "photo.jpg", "unsupported.jpg"]
+  [PASS] V0 Pictures lists the real image fixture photo.jpg - ["alpha.png", "beta.bmp", "broken.png", "photo.jpg", "unsupported.jpg"]
+  [PASS] V0 Pictures lists the real image fixture unsupported.jpg - ["alpha.png", "beta.bmp", "broken.png", "photo.jpg", "unsupported.jpg"]
+  [PASS] V1 double-clicking alpha.png launches the Image Viewer through the association
+  [PASS] V1 the real PNG decoder reports the fixture's bytes and dimensions
+  [PASS] Image Viewer renders from an isolated Ring 3 ELF - window=16 pid=46 cr3=Some("0x3968000")
+  [PASS] V1 the viewer chrome carries the filename and real dimensions - [  242.137002] INFO  wm: open window 16 "alpha.png - 8x8" at (366, 45) 902x677
+  [PASS] V2 the viewer publishes fit geometry that keeps the source aspect ratio and is not a fixed placeholder rectangle - mode=fit dest=(177, 58, 546, 546) image=8x8
+  [PASS] V2 the framebuffer shows the PNG's red top-left quadrant - pixel=(680,275) actual=[223, 7, 6] expected=(255, 0, 0)
+  [PASS] V2 the framebuffer shows the PNG's green top-right quadrant - pixel=(953,275) actual=[10, 229, 9] expected=(0, 255, 0)
+  [PASS] V2 the framebuffer shows the PNG's blue bottom-left quadrant - pixel=(680,548) actual=[4, 6, 223] expected=(0, 0, 255)
+  [PASS] V2 the framebuffer shows the PNG's white bottom-right quadrant - pixel=(953,548) actual=[222, 224, 223] expected=(255, 255, 255)
+  [PASS] V3 '+' zooms in from fit
+  [PASS] V3 zoom in grows the rendered image - fit=(177, 58, 546, 546) zoomed=(109, -10, 682, 682)
+  [PASS] V3 '1' selects pixel-accurate 100%
+  [PASS] V3 100% renders the 8x8 source at exactly 8x8 pixels - mode=actual zoom=100 dest=(446, 327, 8, 8)
+  [PASS] V3 the 100% framebuffer still shows decoded source pixels - pixel=[222, 224, 223]
+  [PASS] V3 '0' returns to fit
+  [PASS] V4 Right opens the next image in the folder
+  [PASS] V4 next loaded the BMP named in the listing - /home/stoat/Documents/pictures/beta.bmp
+  [PASS] V4 the window chrome follows the neighbouring file's name and dimensions
+  [PASS] V4 the BMP decoder's magenta source pixel reaches the framebuffer - pixel=[222, 6, 223]
+  [PASS] V5 a corrupt PNG produces a readable error, not a crash
+  [PASS] V5 the error explains that the file could not be displayed
+  [PASS] V5 the window survives with an error title
+  [PASS] V5 Previous recovers from a corrupt neighbour
+  [PASS] V6 double-clicking a real .jpg launches the Image Viewer through the association
+  [PASS] V6 the JPEG decoder reports the real 32x24 pixel dimensions
+  [PASS] Image Viewer renders from an isolated Ring 3 ELF - window=17 pid=47 cr3=Some("0x3e85000")
+  [PASS] V6 the JPEG window title carries its true dimensions - [  254.249769] INFO  wm: open window 17 "photo.jpg - 32x24" at (150, 45) 902x677
+  [PASS] V6 the JPEG fit view preserves the 4:3 source aspect ratio - dest=(86, 58, 728, 546)
+  [PASS] V6 the framebuffer shows the JPEG's decoded red top-left quadrant - pixel=(324,226) actual=[211, 24, 26] expected=(240, 20, 20)
+  [PASS] V6 the framebuffer shows the JPEG's decoded green top-right quadrant - pixel=(870,226) actual=[32, 192, 35] expected=(20, 220, 20)
+  [PASS] V6 the framebuffer shows the JPEG's decoded blue bottom-left quadrant - pixel=(324,592) actual=[21, 24, 201] expected=(20, 20, 230)
+  [PASS] V6 the framebuffer shows the JPEG's decoded white bottom-right quadrant - pixel=(870,592) actual=[202, 202, 203] expected=(245, 245, 245)
+  [PASS] V6 the JPEG viewer closes normally
+  [PASS] V6 a malformed JPEG is routed to the viewer
+  [PASS] V6 the viewer reports the malformed JPEG instead of rendering it
+  [PASS] V6 the malformed JPEG error is readable
+  [PASS] V6 the malformed JPEG window closes normally
+  [PASS] V7 the viewer closes through the ordinary window manager
+  [PASS] V8 the terminal opens an image by path
+  [PASS] V8 the path launch decodes the same real file
+  [PASS] V8 the terminal-launched viewer closes normally
+  [PASS] V8 the temporary Files window closes after the workflow
+  [PASS] P0 tapping Super opens the launcher for the PDF Reader
+  [PASS] P0 launcher search finds the PDF Reader by name
+  [PASS] P0 Enter launches the PDF Reader from the launcher
+  [PASS] P0 the empty PDF Reader closes normally
+  [PASS] P1 Files opens for the PDF workflow
+  [PASS] Files renders from an isolated Ring 3 ELF - window=21 pid=51 cr3=Some("0xa09000")
+  [PASS] P1 Documents/pdfs lists the real PDF fixture stoat.pdf - ["encrypted.pdf", "malformed.pdf", "stoat.pdf", "unsupported-font.pdf"]
+  [PASS] P1 Documents/pdfs lists the real PDF fixture malformed.pdf - ["encrypted.pdf", "malformed.pdf", "stoat.pdf", "unsupported-font.pdf"]
+  [PASS] P1 Documents/pdfs lists the real PDF fixture encrypted.pdf - ["encrypted.pdf", "malformed.pdf", "stoat.pdf", "unsupported-font.pdf"]
+  [PASS] P1 Documents/pdfs lists the real PDF fixture unsupported-font.pdf - ["encrypted.pdf", "malformed.pdf", "stoat.pdf", "unsupported-font.pdf"]
+  [PASS] P2 double-clicking stoat.pdf launches the PDF Reader through the association
+  [PASS] P2 the PDF parser reads the real two-page document from disk
+  [PASS] P2 page 1 is rendered at the fitted scale
+  [PASS] PDF Reader renders from an isolated Ring 3 ELF - window=22 pid=52 cr3=Some("0x3968000")
+  [PASS] P2 the PDF window title carries the document and page count - [  277.472048] INFO  wm: open window 22 "stoat.pdf - 1/2 - PDF Reader" at (320, 42) 902x680
+  [PASS] P2 the renderer reports two pages and a real fitted surface - path=/home/stoat/Documents/pdfs/stoat.pdf page=1 pages=2 mode=fit zoom=275 scale=275 pixels=(823, 549) dest=(38, 58, 823, 549)
+  [PASS] P2 the framebuffer shows the PDF's white page background - pixel=(400,163) actual=[223, 225, 224] expected=(255, 255, 255)
+  [PASS] P2 the framebuffer shows the PDF's red vector block - pixel=(465,273) actual=[223, 7, 6] expected=(255, 0, 0)
+  [PASS] P2 the framebuffer shows the PDF's blue vector triangle - pixel=(465,547) actual=[4, 6, 223] expected=(0, 0, 255)
+  [PASS] P2 the framebuffer shows the PDF's embedded JPEG - pixel=(1042,465) actual=[18, 194, 22] expected=(20, 220, 20)
+  [PASS] P3 Right re-renders the second page
+  [PASS] P3 the title follows the page change
+  [PASS] P3 navigation reports page 2 of 2 - page=2 pages=2
+  [PASS] P3 the rendered framebuffer differs between page 1 and page 2 - changed_pixels=123398
+  [PASS] P3 page 2's green vector block reaches the framebuffer - pixel=[5, 149, 6]
+  [PASS] P4 '+' re-renders the page at a larger scale
+  [PASS] P4 zoom genuinely increases the rendered surface - page2=(823, 549) zoomed=(900, 600)
+  [PASS] P4 the zoomed framebuffer is not the fitted bitmap stretched - changed_pixels=157700
+  [PASS] P5 Down scrolls the zoomed page
+  [PASS] P5 scrolling changes the visible destination - scroll=31
+  [PASS] P5 '0' returns to fit and re-renders
+  [PASS] P5 fit restores the original page surface - fitted=(823, 549) page1=(823, 549)
+  [PASS] P6 Home returns to the first page
+  [PASS] P6 End selects the last page
+  [PASS] P7 the PDF Reader closes through the ordinary window manager
+  [PASS] P8 malformed.pdf is routed to the PDF Reader
+  [PASS] P8 malformed.pdf produces a real PDF error
+  [PASS] P8 malformed.pdf's error explains the failure
+  [PASS] P8 malformed.pdf shows a can't-display title instead of a blank window - [  286.972389] INFO  wm: open window 23 "malformed.pdf - can't display" at (354, 42) 902x680
+  [PASS] P8 the malformed.pdf error window closes normally
+  [PASS] P8 encrypted.pdf is routed to the PDF Reader
+  [PASS] P8 encrypted.pdf produces a real PDF error
+  [PASS] P8 encrypted.pdf's error explains the failure
+  [PASS] P8 encrypted.pdf shows a can't-display title instead of a blank window - [  289.365535] INFO  wm: open window 24 "encrypted.pdf - can't display" at (366, 42) 902x680
+  [PASS] P8 the encrypted.pdf error window closes normally
+  [PASS] P9 a composite-font PDF still opens
+  [PASS] P9 unsupported font content is reported honestly
+  [PASS] P9 the warning names the unsupported font feature
+  [PASS] P9 supported page content is still rendered
+  [PASS] P9 the unsupported-font reader closes normally
+  [PASS] P10 the PDF workflow's Files window closes
+  [PASS] W0 Files opens at the home folder for the spreadsheet workflow
+  [PASS] Files renders from an isolated Ring 3 ELF - window=26 pid=56 cr3=Some("0xa09000")
+  [PASS] W1 tapping Super opens the launcher for StoatSheet
+  [PASS] W1 launcher search finds the spreadsheet application by name
+  [PASS] W1 Enter launches StoatSheet from the launcher
+  [PASS] W1 StoatSheet starts with a real 200x26 cell grid
+  [PASS] W1 StoatSheet runs as the unprivileged Notes executable in Sheet mode
+  [PASS] StoatSheet renders from an isolated Ring 3 ELF - window=27 pid=57 cr3=Some("0x3968000")
+  [PASS] W2 the line-total formula evaluates
+  [PASS] W2 the second line-total formula evaluates
+  [PASS] W3 divide by zero is a visible cell error
+  [PASS] W3 a reference outside the grid is a visible cell error
+  [PASS] W3 arithmetic on text is a visible cell error
+  [PASS] W3 a circular reference is a visible cell error
+  [PASS] W3 a malformed formula is a visible cell error
+  [PASS] W4 the formula cell is on screen with a rendered value - digest=0xdd2d35fb29a50a10 used=(4, 9) selection=A1
+  [PASS] W4 editing the referenced quantity recalculates its dependent
+  [PASS] W4 the framebuffer changes when a referenced cell edit recalculates the formula - before=0xdd2d35fb29a50a10 after=0x96ba5e952d7d6fd6
+  [PASS] W5 Ctrl+S opens the real VFS save picker
+  [PASS] W5 saving writes CSV bytes through the VFS
+  [PASS] W5 the terminal reads back the saved CSV's first row
+  [PASS] W5 every saved byte and all four CSV rows pass through the VFS exactly once
+  [PASS] W6 Ctrl+Shift+S opens Save As
+  [PASS] W6 Escape cancels a confirmed overwrite without writing
+  [PASS] W6 cancelling the overwrite never logs a write to the existing file - no saved line after the cancel
+  [PASS] W6 a declined overwrite leaves the existing CSV byte-for-byte intact
+  [PASS] W7 the saved sheet closes normally
+  [PASS] W8 Files double-click opens a CSV through the association table
+  [PASS] W8 StoatSheet reopens the same file through the VFS
+  [PASS] W8 the reopened CSV restores the computed D2 value
+  [PASS] W8 the reopened CSV restores the edited source quantity
+  [PASS] W8 the reopened CSV restores the second computed total
+  [PASS] W8 the reopened CSV restores the divide-by-zero error text
+  [PASS] W8 the reopened CSV restores the circular-reference error text
+  [PASS] W8 the reopened CSV restores the malformed-formula error text
+  [PASS] StoatSheet renders from an isolated Ring 3 ELF - window=28 pid=62 cr3=Some("0x3968000")
+  [PASS] W8 the reopened sheet displays the same calculated value as before saving - cell saved=0x96ba5e952d7d6fd6 reopened=0x302c324d3e72ea66 mismatch=0; grid saved=0xe910d6ede3f8485b reopened=0xdca9ced79435d15e mismatch=0
+  [PASS] W9 the reopened sheet closes normally
+  [PASS] W9 the Files window closes after the spreadsheet workflow
+  [PASS] F1 Alt+Tab in the middle of a typed line switches windows
+  [PASS] F1 Alt+Tab again returns to the Terminal
+  [PASS] F1 rapid typing interleaved with window switches loses no characters
+  [PASS] F2 a desktop context menu opens
+  [PASS] F2 clicking elsewhere dismisses it
+  [PASS] F3 input still reaches the Terminal afterwards
+  [PASS] G1 Tab and Space switch on Reduce animations without the mouse
+  [PASS] G1a enabling reduced motion settles live overlays, dock and window chrome
+  [PASS] G1a the launcher opens
+  [PASS] G1a reduced motion settles the launcher immediately
+  [PASS] G1a Escape closes the settled launcher
+  [PASS] G1b reduced motion maximises Settings
+  [PASS] G1b reduced motion restores it
+  [PASS] G1b reduced motion minimises it
+  [PASS] G1b reduced motion restores it from the dock
+  [PASS] G1b reduced motion settles the window lifecycle without animation frames
+  [PASS] G2 Space switches it off again
+  [PASS] G3 Alt+F4 closes Settings
+  [PASS] G4 D shows the technical details page
+  [PASS] G5 D returns to the summary
+  [PASS] G6 Alt+F4 closes System Information
+  [PASS] G7 F1 opens the Desktop shortcuts reference
+  [PASS] Help renders from an isolated Ring 3 ELF - window=31 pid=65 cr3=Some("0xa20000")
+  [PASS] G7 the shortcut reference closes normally
+  [PASS] shell chrome and backdrop settle without allocating - 20 settled repaints=Some(0), 40 settled repaints=Some(0)
+  [PASS] application paint paths stay inside their per-redraw allocation budget - 8 app(s) measured over 48 redraws, worst 40 allocations/paint: Terminal=17, Notes=12, Files=27, Files=22, Notes=8, Files=21, Files=19, StoatSheet=40
+  [PASS] perf: application launch to first window (guest clock, TCG) - 30 launches, mean 62 ms, worst 261 ms: Terminal=21ms, Terminal=51ms, Notes=18ms, Notes=14ms, Files=187ms, Files=99ms, Notes=15ms, Notes=1ms, Files=29ms, Files=28ms, Files=27ms, Files=28ms, Files=93ms, Image Viewer=1ms, Files=24ms, Image Viewer=43ms, Image Viewer=228ms, Image Viewer=24ms, Image Viewer=114ms, PDF Reader=46ms, Files=48ms, PDF Reader=261ms, PDF Reader=36ms, PDF Reader=34ms, PDF Reader=111ms, Files=1ms, StoatSheet=60ms, StoatSheet=94ms, Settings=1ms, Help=113ms
+  [PASS] perf: Terminal start-up and keyboard round trip of an interactive program (guest clock, TCG) - first output 55 ms after the program started; first output 60 ms after the program started; first output 44 ms after the program started; first output 60 ms after the program started; first output 59 ms after the program started; first output 28 ms after the program started; first output 30 ms after the program started; first output 60 ms after the program started; first output 46 ms after the program started; first output 27 ms after the program started; first output 60 ms after the program started; program reply 110 ms after the typed line was sent; first output 60 ms after the program started; first output 59 ms after the program started; first output 42 ms after the program started; first output 46 ms after the program started; first output 46 ms after the program started; first output 46 ms after the program started
+  [PASS] perf: compositor frame times from gui-bench (guest clock, TCG, one client, full-window frames) - mode=copy frames=120 size=800x600 client_ms_per_frame_x10=19 kernel_copy_kib_per_frame=1875 sync_kib_per_frame=0 compose_paints=116 compose_us_per_paint=549 compose_kib_per_paint=1760 irq_off_max_us=631 irq_off_syscall_max_us=517 irq_off_lock_max_us=631 irq_off_over_1ms=0 irq_off_sections=16983 kernel_window_kib=1875 client_private_kib=1875 frames=118 frames_preempted=5 frame_p50_us=10250 frame_p95_us=11000 frame_p99_us=11250 frame_max_us=13737 slowest_syscalls_us=18:517:pid67:arg0,6:58:pid67:arg4096,11:37:pid5:arg0,19:35:pid37:arg0 || mode=shared-sync frames=120 size=800x600 client_ms_per_frame_x10=14 kernel_copy_kib_per_frame=0 sync_kib_per_frame=1875 compose_paints=116 compose_us_per_paint=866 compose_kib_per_paint=1875 irq_off_max_us=5257 irq_off_syscall_max_us=1013 irq_off_lock_max_us=5257 irq_off_over_1ms=2 irq_off_sections=16559 kernel_window_kib=3752 client_private_kib=0 frames=121 frames_preempted=3 frame_p50_us=10250 frame_p95_us=11750 frame_p99_us=15750 frame_max_us=23554 slowest_syscalls_us=44:1013:pid67:arg0,6:56:pid67:arg4096,19:37:pid37:arg0,11:27:pid5:arg0 || mode=shared-zero-copy frames=120 size=800x600 client_ms_per_frame_x10=9 kernel_copy_kib_per_frame=0 sync_kib_per_frame=0 compose_paints=116 compose_us_per_paint=810 compose_kib_per_paint=1875 irq_off_max_us=631 irq_off_syscall_max_us=44 irq_off_lock_max_us=631 irq_off_over_1ms=0 irq_off_sections=16612 kernel_window_kib=3752 client_private_kib=0 frames=122 frames_preempted=3 frame_p50_us=10250 frame_p95_us=11000 frame_p99_us=14250 frame_max_us=14542 slowest_syscalls_us=6:44:pid67:arg4096,11:34:pid5:arg0,44:31:pid67:arg0,19:30:pid37:arg0
+  [PASS] userspace power request reaches the kernel
+  [PASS] the complete UX VM stops cleanly
+booting a second StoatOS VM with the same writable disk...
+  [PASS] standalone ELF applications enter Ring 3
+  [PASS] first independently scheduled userspace worker completes
+  [PASS] second independently scheduled userspace worker completes
+  [PASS] userspace syscall and pointer validation tests
+  [PASS] userspace panic-safety probes
+  [PASS] hostile ELF isolation (null, readonly, NX, SYSCALL, CLI)
+  [PASS] userspace page fault contained
+  [PASS] terminated processes release address-space frames
+  [PASS] preemption, sleep, IPC and lifecycle boot checks
+  [PASS] separate writable disk mounted
+  [PASS] x87 and XMM15 state isolated between both workers
+  [PASS] both workers receive fair timer preemption - worker-a=24, worker-b=20 (both workers were preempted by the timer, fairly)
+  [PASS] second boot remains free of kernel exceptions
+  [PASS] B9 the document saved from Notes survives a power cycle byte for byte
+  [PASS] B9 a file written by a C program through the Terminal survives
+  [PASS] B9 folders and files created, renamed, copied and moved in Files persist; the restored duplicate and an emptied Trash are durable - ["AppData", "Applications", "Desktop", "Documents", "ux-dir", "ux-dir copy", "scratch.txt", "sheet-budget.csv", "sheet-keep.csv", "stoat-desktop.conf", "ux-b copy 2.txt", "ux-b copy.txt", "ux-b.txt", "ux-hello.txt", "ux-notes.txt", "Welcome.txt"]
+  [PASS] H10 the archive-extracted document survives a power cycle with its edit
+  [PASS] H10 the extracted files and created archive are durable - ["notes", "roundtrip-out", "long.txt", "roundtrip.zip"]
+  [PASS] opening a ZIP row launches the archive window
+  [PASS] the archive parser reports its entries
+  [PASS] Archive renders from an isolated Ring 3 ELF - window=7 pid=21 cr3=Some("0xeaa000")
+  [PASS] the archive window closes cleanly
+  [PASS] second boot performs ACPI shutdown
+  [PASS] second VM powers off cleanly
+
+389 checks, 0 failed
+screenshots: D:\TigerOS_main\build\validation\debug-tcg-512m-ux-disk128m-run66\screenshots
+test evidence: D:\TigerOS_main\build\validation\debug-tcg-512m-ux-disk128m-run66
+Validation artifacts: 112 run(s) (20 retained, 0 pinned), 5.72 GiB total; retain 3.15 GiB, remove 39 file(s) (0.23 GiB).
+Removed 0.23 GiB; the validation directory is now 5.48 GiB.
