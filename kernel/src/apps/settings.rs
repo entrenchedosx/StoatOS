@@ -26,11 +26,25 @@ enum Target {
     Light,
     Accent(usize),
     Wallpaper(usize),
+    /// The pointer-only chevrons that page the wallpaper strip. They are not
+    /// Tab stops: the keyboard reaches every wallpaper with Left/Right, which
+    /// also brings its page into view.
+    WallpaperPrev,
+    WallpaperNext,
     Glass(usize),
     ReduceMotion,
     DesktopIcons,
     Clock24h,
     Slider,
+}
+
+/// Wallpaper cards one page of the picker shows. Paging keeps the Settings
+/// layout unchanged as the wallpaper collection grows.
+const WALLPAPER_VISIBLE: usize = 5;
+const WALLPAPER_ARROW: i32 = 20;
+
+fn wallpaper_pages() -> usize {
+    WallpaperStyle::ALL.len().div_ceil(WALLPAPER_VISIBLE)
 }
 
 impl Target {
@@ -59,13 +73,16 @@ impl Target {
 
 struct Layout {
     swatches: [Rect; 7],
-    cards: [Rect; WallpaperStyle::ALL.len()],
+    cards: [Rect; WALLPAPER_VISIBLE],
+    wall_prev: Rect,
+    wall_next: Rect,
     glass: [Rect; 5],
     motion_toggle: Rect,
     light_toggle: Rect,
     icons_toggle: Rect,
     clock_toggle: Rect,
     slider: Rect,
+    page: usize,
 }
 
 impl Layout {
@@ -76,11 +93,15 @@ impl Layout {
     const DESKTOP_HEADING: i32 = 344;
     const MOUSE_HEADING: i32 = 456;
 
-    fn new(size: Size) -> Self {
+    fn new(size: Size, page: usize) -> Self {
         let swatches = core::array::from_fn(|i| Rect::new(metrics::PAGE_MARGIN + i as i32 * 46, 74, 38, 38));
-        let card_count = WallpaperStyle::ALL.len() as i32;
-        let card_w = ((size.w - 2 * metrics::PAGE_MARGIN - 12 * (card_count - 1)) / card_count).clamp(56, 170);
-        let cards = core::array::from_fn(|i| Rect::new(metrics::PAGE_MARGIN + i as i32 * (card_w + 12), 142, card_w, 76));
+        // Leave a chevron at each end of the strip and keep the same card height.
+        let available = size.w - 2 * metrics::PAGE_MARGIN - 2 * (WALLPAPER_ARROW + 6);
+        let card_w = ((available - 12 * (WALLPAPER_VISIBLE as i32 - 1)) / WALLPAPER_VISIBLE as i32).clamp(56, 170);
+        let start = metrics::PAGE_MARGIN + WALLPAPER_ARROW + 6;
+        let cards = core::array::from_fn(|i| Rect::new(start + i as i32 * (card_w + 12), 142, card_w, 76));
+        let wall_prev = Rect::new(metrics::PAGE_MARGIN, 142, WALLPAPER_ARROW, 76);
+        let wall_next = Rect::new(size.w - metrics::PAGE_MARGIN - WALLPAPER_ARROW, 142, WALLPAPER_ARROW, 76);
         let toggle = |y| Rect::new(size.w - metrics::PAGE_MARGIN - 44, y, 44, 24);
         let gap = metrics::SPACE_2;
         let width = (size.w - 2 * metrics::PAGE_MARGIN - 4 * gap) / 5;
@@ -88,13 +109,22 @@ impl Layout {
         Self {
             swatches,
             cards,
+            wall_prev,
+            wall_next,
             glass,
             motion_toggle: toggle(296),
             light_toggle: toggle(14),
             icons_toggle: toggle(376),
             clock_toggle: toggle(408),
             slider: Rect::new(metrics::PAGE_MARGIN, 512, size.w - 2 * metrics::PAGE_MARGIN - 70, 20),
+            page,
         }
+    }
+
+    /// The wallpaper drawn in `slot` of this page, if the collection reaches it.
+    fn style_at(&self, slot: usize) -> Option<usize> {
+        let index = self.page * WALLPAPER_VISIBLE + slot;
+        (index < WallpaperStyle::ALL.len()).then_some(index)
     }
 
     /// The area a control occupies, for hit-testing and its focus ring.
@@ -102,7 +132,10 @@ impl Layout {
         match target {
             Target::Light => self.light_toggle.outset(4),
             Target::Accent(i) => self.swatches[i],
-            Target::Wallpaper(i) => self.cards[i],
+            Target::Wallpaper(i) if i / WALLPAPER_VISIBLE == self.page => self.cards[i % WALLPAPER_VISIBLE],
+            Target::Wallpaper(_) => Rect::new(0, 0, 0, 0),
+            Target::WallpaperPrev => self.wall_prev,
+            Target::WallpaperNext => self.wall_next,
             Target::Glass(i) => self.glass[i],
             Target::ReduceMotion => self.motion_toggle.outset(4),
             Target::DesktopIcons => self.icons_toggle.outset(4),
@@ -112,7 +145,20 @@ impl Layout {
     }
 
     fn target_at(&self, p: Point) -> Option<Target> {
-        Target::all().find(|&target| self.rect_of(target).contains(p))
+        if self.wall_prev.contains(p) {
+            return Some(Target::WallpaperPrev);
+        }
+        if self.wall_next.contains(p) {
+            return Some(Target::WallpaperNext);
+        }
+        for slot in 0..WALLPAPER_VISIBLE {
+            if self.cards[slot].contains(p)
+                && let Some(index) = self.style_at(slot)
+            {
+                return Some(Target::Wallpaper(index));
+            }
+        }
+        Target::all().filter(|target| !matches!(target, Target::Wallpaper(_))).find(|&target| self.rect_of(target).contains(p))
     }
 }
 
@@ -128,9 +174,14 @@ pub struct SettingsApp {
     focus: Option<Target>,
     dragging_slider: bool,
     /// Rendered wallpaper thumbnails, invalidated when the card size or accent
-    /// changes. Re-rasterising five thumbnails on every repaint is wasted work.
+    /// changes. Re-rasterising every thumbnail on each repaint is wasted work.
     previews: [Option<Surface>; WallpaperStyle::ALL.len()],
     preview_key: Option<(i32, i32, u32)>,
+    /// The page of the wallpaper strip the pointer is looking at.
+    page: usize,
+    /// The selection seen on the last paint, so an appearance change made
+    /// elsewhere (the desktop menu) pages the strip back to it.
+    shown_wallpaper: WallpaperStyle,
 }
 
 impl Default for SettingsApp {
@@ -148,11 +199,26 @@ impl SettingsApp {
             dragging_slider: false,
             previews: core::array::from_fn(|_| None),
             preview_key: None,
+            page: 0,
+            shown_wallpaper: WallpaperStyle::Forest,
+        }
+    }
+
+    /// Turns the strip by `step` pages, wrapping, and focuses its first card.
+    fn turn_page(&mut self, step: i32) {
+        self.page = (self.page as i32 + step).rem_euclid(wallpaper_pages() as i32) as usize;
+        self.focus = Some(Target::Wallpaper(self.page * WALLPAPER_VISIBLE));
+    }
+
+    /// Brings the page holding `target` into view.
+    fn reveal(&mut self, target: Target) {
+        if let Target::Wallpaper(index) = target {
+            self.page = index / WALLPAPER_VISIBLE;
         }
     }
 
     fn set_slider(&self, x: i32, ctx: &mut AppCtx) {
-        let layout = Layout::new(self.size);
+        let layout = Layout::new(self.size, self.page);
         let (lo, hi) = POINTER_SPEED_RANGE;
         let t = (x - layout.slider.x).clamp(0, layout.slider.w) as i64;
         let value = lo + (t * (hi - lo) as i64 / layout.slider.w as i64) as i32;
@@ -166,6 +232,8 @@ impl SettingsApp {
             Target::Light => ctx.settings.light = !ctx.settings.light,
             Target::Accent(i) => ctx.settings.accent = i,
             Target::Wallpaper(i) => ctx.settings.wallpaper = WallpaperStyle::ALL[i],
+            Target::WallpaperPrev => self.turn_page(-1),
+            Target::WallpaperNext => self.turn_page(1),
             Target::Glass(i) => ctx.settings.glass = GlassQuality::ALL[i],
             Target::DesktopIcons => ctx.settings.show_desktop_icons = !ctx.settings.show_desktop_icons,
             Target::Clock24h => ctx.settings.clock_24h = !ctx.settings.clock_24h,
@@ -179,7 +247,7 @@ impl SettingsApp {
 
     fn pointer(&mut self, ev: PointerEvent, ctx: &mut AppCtx) {
         let p = Point::new(ev.x, ev.y);
-        let layout = Layout::new(self.size);
+        let layout = Layout::new(self.size, self.page);
         match ev.kind {
             PointerKind::Move => {
                 if self.dragging_slider && ev.buttons.left() {
@@ -218,6 +286,7 @@ impl SettingsApp {
                     (Some(i), true) => (i + all.len() - 1) % all.len(),
                 };
                 self.focus = Some(all[next]);
+                self.reveal(all[next]);
             }
             Key::Space | Key::Enter => {
                 if let Some(focus) = self.focus
@@ -236,6 +305,7 @@ impl SettingsApp {
                     Some(focus) => {
                         if let Some(next) = focus.neighbor(step) {
                             self.focus = Some(next);
+                            self.reveal(next);
                             self.activate(next, 0, ctx);
                         }
                     }
@@ -271,7 +341,21 @@ impl App for SettingsApp {
 
     fn paint(&mut self, canvas: &mut Canvas, ctx: &PaintCtx) {
         self.size = canvas.size();
-        let layout = Layout::new(self.size);
+        if self.shown_wallpaper != ctx.settings.wallpaper {
+            self.shown_wallpaper = ctx.settings.wallpaper;
+            if let Some(index) = WallpaperStyle::ALL.iter().position(|style| *style == ctx.settings.wallpaper) {
+                self.page = index / WALLPAPER_VISIBLE;
+            }
+            // Selecting a visible card keeps keyboard focus on it. Only a card
+            // left behind on another page loses focus, rather than drawing its
+            // ring at the origin.
+            if let Some(Target::Wallpaper(index)) = self.focus
+                && index / WALLPAPER_VISIBLE != self.page
+            {
+                self.focus = None;
+            }
+        }
+        let layout = Layout::new(self.size, self.page);
         let theme = ctx.theme;
         let settings = ctx.settings;
         canvas.clear(palette::surface());
@@ -296,12 +380,14 @@ impl App for SettingsApp {
         }
 
         canvas.draw_text(Fonts::LABEL, Point::new(metrics::PAGE_MARGIN, Layout::WALLPAPER_LABEL), "Wallpaper", palette::text_dim());
-        let descriptor = "Procedural · follows your accent";
-        let descriptor_w = Fonts::CAPTION.text_width(descriptor);
+        let pages = wallpaper_pages();
+        let descriptor =
+            if pages > 1 { format!("{} of {} · follows your accent", self.page + 1, pages) } else { String::from("follows your accent") };
+        let descriptor_w = Fonts::CAPTION.text_width(&descriptor);
         canvas.draw_text(
             Fonts::CAPTION,
             Point::new(self.size.w - metrics::PAGE_MARGIN - descriptor_w, Layout::WALLPAPER_LABEL + 3),
-            descriptor,
+            &descriptor,
             palette::text_faint(),
         );
         let card = layout.cards[0];
@@ -313,16 +399,17 @@ impl App for SettingsApp {
             }
             self.preview_key = Some(key);
         }
-        for (i, style) in WallpaperStyle::ALL.into_iter().enumerate() {
-            let card = layout.cards[i];
+        for (slot, card) in layout.cards.into_iter().enumerate() {
+            let Some(index) = layout.style_at(slot) else { continue };
+            let style = WallpaperStyle::ALL[index];
             let preview = Rect::new(card.x, card.y, card.w, card.h - 24);
-            if let Some(image) = &self.previews[i] {
+            if let Some(image) = &self.previews[index] {
                 canvas.blit_opaque(image, image.bounds(), preview.origin());
             }
             let selected = settings.wallpaper == style;
             let border = if selected {
                 theme.accent
-            } else if self.hover == Some(Target::Wallpaper(i)) {
+            } else if self.hover == Some(Target::Wallpaper(index)) {
                 palette::border_strong()
             } else {
                 palette::border()
@@ -335,6 +422,19 @@ impl App for SettingsApp {
                 style.name(),
                 if selected { palette::text() } else { palette::text_dim() },
             );
+        }
+        if pages > 1 {
+            for (rect, target, right) in [(layout.wall_prev, Target::WallpaperPrev, false), (layout.wall_next, Target::WallpaperNext, true)]
+            {
+                let hovered = self.hover == Some(target);
+                if hovered {
+                    canvas.fill_rounded_rect(rect, metrics::RADIUS_MD, palette::surface_pressed());
+                }
+                let (cx, cy) = (rect.x + rect.w / 2, rect.y + rect.h / 2);
+                let tip = if right { 3 } else { -3 };
+                let points = [(cx - tip, cy - 8), (cx + tip, cy), (cx - tip, cy + 8)];
+                canvas.fill_polygon(&points, if hovered { palette::text() } else { palette::text_dim() });
+            }
         }
 
         canvas.draw_text(Fonts::LABEL, Point::new(metrics::PAGE_MARGIN, Layout::GLASS_LABEL), "Transparency", palette::text_dim());
@@ -390,7 +490,7 @@ impl App for SettingsApp {
             let radius = match focus {
                 Target::Accent(_) => rect.w / 2,
                 Target::Light | Target::Slider | Target::ReduceMotion | Target::DesktopIcons | Target::Clock24h => rect.h / 2,
-                Target::Wallpaper(_) | Target::Glass(_) => metrics::RADIUS_MD,
+                Target::Wallpaper(_) | Target::WallpaperPrev | Target::WallpaperNext | Target::Glass(_) => metrics::RADIUS_MD,
             };
             widgets::focus_ring(canvas, rect, radius, theme);
         }
@@ -438,7 +538,7 @@ mod tests {
         let all: Vec<Target> = Target::all().collect();
         assert_eq!(all.len(), ACCENT_PRESETS.len() + WallpaperStyle::ALL.len() + GlassQuality::ALL.len() + 5);
         assert_eq!(all[0], Target::Light);
-        assert_eq!(all[18], Target::ReduceMotion);
+        assert_eq!(all[1 + ACCENT_PRESETS.len() + WallpaperStyle::ALL.len() + GlassQuality::ALL.len()], Target::ReduceMotion);
         assert_eq!(all.last(), Some(&Target::Slider));
         for (i, target) in all.iter().enumerate() {
             assert!(!all[i + 1..].contains(target), "{target:?} appears twice");
@@ -450,7 +550,10 @@ mod tests {
         assert_eq!(Target::Accent(0).neighbor(-1), Some(Target::Accent(0)));
         assert_eq!(Target::Accent(3).neighbor(1), Some(Target::Accent(4)));
         assert_eq!(Target::Wallpaper(1).neighbor(1), Some(Target::Wallpaper(2)));
-        assert_eq!(Target::Wallpaper(4).neighbor(1), Some(Target::Wallpaper(4)));
+        assert_eq!(Target::Wallpaper(8).neighbor(1), Some(Target::Wallpaper(8)));
+        assert_eq!(Target::Wallpaper(0).neighbor(-1), Some(Target::Wallpaper(0)));
+        assert_eq!(Target::WallpaperPrev.neighbor(1), None);
+        assert_eq!(Target::WallpaperNext.neighbor(-1), None);
         assert_eq!(Target::Glass(4).neighbor(1), Some(Target::Glass(4)));
         assert_eq!(Target::ReduceMotion.neighbor(1), None);
         assert_eq!(Target::Slider.neighbor(-1), None);
@@ -459,15 +562,47 @@ mod tests {
     #[test]
     fn controls_do_not_overlap_and_fit_the_smallest_window() {
         for size in [Size::new(560, 560), AppKind::Settings.default_size(), Size::new(1200, 900)] {
-            let layout = Layout::new(size);
-            let all: Vec<Target> = Target::all().collect();
-            for (i, a) in all.iter().enumerate() {
-                let rect = layout.rect_of(*a);
-                assert!(rect.x >= 0 && rect.right() <= size.w && rect.y >= 0 && rect.bottom() <= size.h - 20, "{a:?} {rect:?} in {size:?}");
-                for b in &all[i + 1..] {
-                    assert!(!rect.intersects(&layout.rect_of(*b)), "{a:?} overlaps {b:?} in {size:?}");
+            for page in 0..wallpaper_pages() {
+                let layout = Layout::new(size, page);
+                let mut all: Vec<Target> =
+                    Target::all().filter(|target| !matches!(target, Target::Wallpaper(i) if i / WALLPAPER_VISIBLE != page)).collect();
+                all.push(Target::WallpaperPrev);
+                all.push(Target::WallpaperNext);
+                for (i, a) in all.iter().enumerate() {
+                    let rect = layout.rect_of(*a);
+                    assert!(
+                        rect.x >= 0 && rect.right() <= size.w && rect.y >= 0 && rect.bottom() <= size.h - 20,
+                        "{a:?} {rect:?} in {size:?}"
+                    );
+                    for b in &all[i + 1..] {
+                        assert!(!rect.intersects(&layout.rect_of(*b)), "{a:?} overlaps {b:?} in {size:?}");
+                    }
                 }
             }
         }
+    }
+
+    #[test]
+    fn every_wallpaper_is_on_exactly_one_page() {
+        for (index, _) in WallpaperStyle::ALL.iter().enumerate() {
+            let page = index / WALLPAPER_VISIBLE;
+            assert!(page < wallpaper_pages());
+            assert_eq!(Layout::new(AppKind::Settings.default_size(), page).style_at(index % WALLPAPER_VISIBLE), Some(index));
+        }
+        assert_eq!(wallpaper_pages(), 2);
+    }
+
+    #[test]
+    fn the_strip_chevrons_and_cards_hit_test_to_the_visible_page() {
+        let size = AppKind::Settings.default_size();
+        let center = |rect: Rect| Point::new(rect.x + rect.w / 2, rect.y + rect.h / 2);
+        let first = Layout::new(size, 0);
+        assert_eq!(first.target_at(center(first.wall_next)), Some(Target::WallpaperNext));
+        assert_eq!(first.target_at(center(first.wall_prev)), Some(Target::WallpaperPrev));
+        assert_eq!(first.target_at(center(first.cards[2])), Some(Target::Wallpaper(2)));
+        let second = Layout::new(size, 1);
+        assert_eq!(second.target_at(center(second.cards[0])), Some(Target::Wallpaper(WALLPAPER_VISIBLE)));
+        // The last page holds four cards; its empty slot is not a control.
+        assert_eq!(second.target_at(center(second.cards[WALLPAPER_VISIBLE - 1])), None);
     }
 }

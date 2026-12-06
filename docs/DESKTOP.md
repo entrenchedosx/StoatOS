@@ -87,10 +87,16 @@ a five-ridge silhouette and 1000-unit design space, interpolated with a raised
 cosine so the same artwork stays smooth from a 150px Settings thumbnail to a
 full display. Forest, Winter, Midnight and Dunes vary the light: a low sun or
 moon with layered glow, horizon haze, a mist bank and five receding ridges.
-Midnight adds stars, Forest adds translucent aurora ribbons tinted by the
-selected accent, and Coast remains the embedded photographic asset. The
-Settings previews are rendered once per card size/accent and cached; changing
-the accent updates the shell wallpaper without a restart.
+Midnight adds stars and Forest adds translucent aurora ribbons tinted by the
+selected accent. Five photographic styles — Coast, Alpine, Rainforest, Meadow
+and Lagoon — are embedded as baseline JPEGs and decoded by the shared
+`stoat_gfx::jpeg` decoder, the same bounded decoder the Image Viewer and PDF
+reader use. A 160 x 90 preview decodes for Settings thumbnails and the full
+800 x 450 image is shell-only, so five photographs cost less boot image than
+the previous single RGB565 Coast bitmap. The wallpaper strip pages with
+pointer chevrons while the keyboard's Left/Right brings the selected page into
+view; Settings renders each thumbnail once per card size/accent and caches it.
+Changing the accent updates the shell wallpaper without a restart.
 
 ## Design tokens and motion
 

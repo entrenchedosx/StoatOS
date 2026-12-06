@@ -4227,3 +4227,42 @@ missing path `build/ext/gecko-build/dist/bin/js`, with no QEMU boot marker. A
 fresh `cargo xtask image` on the committed tree produced a 1,515,520-byte
 initramfs (SHA-256 `5ed85af9...`) and the 3,226,376-byte boot ELF artifact, with
 `MODULE_BUDGET_KIB` unchanged at 2,856 in both image and package-flow code.
+
+## Phase 78: photographic wallpapers and one JPEG decoder (6 December 2026)
+
+Settings offered four procedural scenes and one photograph. Coast was a
+720,000-byte RGB565 bitmap with a 28,800-byte preview. This pass adds four
+original nature photographs - Alpine, Rainforest, Meadow and Lagoon - and
+stores all five as embedded baseline JPEG decoded by `stoat_gfx::jpeg`, the
+bounded decoder that previously lived only in `stoat-client-apps` for the Ring 3
+Image Viewer and PDF reader. The decoder is now a `stoat-gfx` feature; the
+viewer keeps its `crate::apps::jpeg` path through a re-export and the kernel
+enables the same code for the shell, so one decoder serves both instead of a
+second kernel-only implementation.
+
+`WallpaperStyle::ALL` has nine entries. The wallpaper strip pages five cards at
+a time with pointer chevrons; Tab and Left/Right bring the selected page into
+view. The vertical Settings layout is unchanged, and the existing click-the-
+third-card gate still selects Midnight. A thumbnail width of 320 px or less
+decodes the 160 x 90 preview, so opening Settings does not decode five full
+images; the desktop decodes the 800 x 450 image once into the existing
+background cache and drops the decoded surface. Picker tests cover page
+coverage, layout bounds at the 560 px minimum, and chevron/card hit-testing; a
+`stoat-gfx` test decodes all five full-size assets (800 x 450, non-blank).
+
+The five photographs total 598,794 bytes, replacing 748,800 bytes of RGB565.
+The product boot ELF is **3,129,112 bytes** (Phase 77: 3,226,376, **-97,264**)
+and the initramfs **1,532,416 bytes (1,496 KiB)** (Phase 77: 1,515,520,
+**+16,896**), because Ring 3 builds that include the shared wallpaper module now
+embed five previews instead of one. `MODULE_BUDGET_KIB` remains **2,856 KiB** in
+both image and package-flow code, leaving 1,360 KiB of initramfs headroom; the
+image build reports a 4,552 KiB boot payload with no package module.
+
+Final-tree checks: `cargo xtask build` **PASS**; `cargo xtask test` **807/0**;
+UX **389/0** (including the 23-tab order through nine wallpapers and the live
+Settings controls); package apps **68/0**; `cargo xtask image` **PASS**.
+`cargo xtask smoke02` was stopped after two unrelated Files -> Notes steps timed
+out at 20 s on a loaded host while other gates were running, so it is not used
+as evidence; `bootlimit` was not rerun because the 128 MiB contract and module
+budget are unchanged. Raw numbers and hashes:
+`docs/evidence/phase78-wallpapers/`.

@@ -12,6 +12,8 @@
 //! * [`glass`] – frosted glass: blurred, tinted copies of the canvas behind a surface
 //! * [`shadow`] – separable soft box shadows
 //! * [`font`] – pre-rasterised Inter and JetBrains Mono faces and text drawing
+//! * [`jpeg`] – the bounded baseline JPEG decoder shared with the Image Viewer,
+//!   the PDF reader and the photographic wallpapers
 
 #![cfg_attr(not(test), no_std)]
 
@@ -22,6 +24,8 @@ pub mod color;
 pub mod font;
 pub mod geom;
 pub mod glass;
+#[cfg(feature = "jpeg")]
+pub mod jpeg;
 pub mod liquid;
 pub mod pixel;
 pub mod shadow;

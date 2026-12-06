@@ -801,17 +801,37 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     // separate ones and each has to reach the live desktop by itself.
     let (_, _, frame_w, _) = d.frame(settings)?;
     let client_w = frame_w - 2;
-    let card_w = ((client_w - 2 * 28 - 4 * 12) / 5).clamp(56, 170);
+    // The strip leaves a 20 px paging chevron and a 6 px gap at each end.
+    let card_w = ((client_w - 2 * 28 - 2 * (20 + 6) - 4 * 12) / 5).clamp(56, 170);
     let client = (frame_x + 1, frame_y + d.layout.title_h);
     // The third wallpaper card is "Midnight" (the app's own layout constant).
-    let wallpaper = (client.0 + 28 + 2 * (card_w + 12) + card_w / 2, client.1 + 142 + 38);
+    let wallpaper = (client.0 + 28 + 20 + 6 + 2 * (card_w + 12) + card_w / 2, client.1 + 142 + 38);
     let mark = d.mark();
     d.click_at(wallpaper)?;
     d.expect("choosing a wallpaper re-renders the desktop backdrop", mark, "desktop: appearance changed: accent Mist, wallpaper Midnight");
 
     let mark = d.mark();
     d.click_at((client.0 + client_w - 28 - 44 + 22, client.1 + 14 + 12))?;
-    d.expect("choosing light appearance updates the desktop", mark, "desktop: appearance changed: accent Mist, wallpaper Midnight, mode light");
+    d.expect(
+        "choosing light appearance updates the desktop",
+        mark,
+        "desktop: appearance changed: accent Mist, wallpaper Midnight, mode light",
+    );
+
+    // The strip pages instead of growing the Settings page: the chevron exposes
+    // the photographic scenes, and choosing one decodes its JPEG into the
+    // desktop backdrop. Paging back restores the procedural selection.
+    let chevron = |right: bool| (if right { client.0 + client_w - 28 - 10 } else { client.0 + 28 + 10 }, client.1 + 142 + 38);
+    let first_card = (client.0 + 28 + 20 + 6 + card_w / 2, client.1 + 142 + 38);
+    let midnight_card = (first_card.0 + 2 * (card_w + 12), first_card.1);
+    let mark = d.mark();
+    d.click_at(chevron(true))?;
+    d.click_at(first_card)?;
+    d.expect("a photographic wallpaper is reachable on the second page", mark, "wallpaper Alpine");
+    let mark = d.mark();
+    d.click_at(chevron(false))?;
+    d.click_at(midnight_card)?;
+    d.expect("paging back restores the procedural selection", mark, "wallpaper Midnight");
 
     // The clock-format switch on the right of the Desktop section. Clicking a
     // control also sets the app's keyboard focus, so the mouse is used here

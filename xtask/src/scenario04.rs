@@ -452,7 +452,7 @@ pub fn fixture_resources() -> Result<Vec<(String, Vec<u8>)>> {
     // A real baseline JPEG produced by an ordinary encoder. Its four 16x12
     // quadrants are red, green, blue and white, so host tests and the QEMU
     // workflow can assert actual decoded pixels rather than a placeholder.
-    resources.push((format!("{PICTURES}/photo.jpg"), include_bytes!("../../crates/stoat-client-apps/testdata/photo.jpg").to_vec()));
+    resources.push((format!("{PICTURES}/photo.jpg"), include_bytes!("../../crates/stoat-gfx/testdata/photo.jpg").to_vec()));
     resources.push((format!("{PICTURES}/unsupported.jpg"), b"not a supported image".to_vec()));
 
     // PDF Reader fixtures. These are ordinary user documents in a Documents
@@ -2361,9 +2361,9 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let settings = crate::scenario03::open_window(&mut d, terminal, "open settings", "Settings")?;
     focus(&mut d, settings)?;
     let mark = d.mark();
-    // Tab visits the light switch, seven accents, five wallpapers and five
+    // Tab visits the light switch, seven accents, nine wallpapers and five
     // transparency levels before Reduce animations.
-    for _ in 0..19 {
+    for _ in 0..23 {
         d.qmp.send_key(&["tab"], 40)?;
     }
     d.qmp.send_key(&["spc"], 40)?;

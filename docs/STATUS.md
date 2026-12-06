@@ -1194,3 +1194,17 @@ nearest bundled bitmap face, so metrics can differ from a commercial renderer.
 JPEG is baseline only; progressive, arithmetic, CMYK/Adobe-inverted and
 EXIF-rotated JPEGs are refused. See `docs/DESKTOP_READINESS.md` for the exact
 acceptance evidence and `docs/BOOT_MEMORY.md` for the size work.
+
+## Photographic wallpapers and a paged picker (6 December 2026)
+
+| Item | Result |
+| --- | --- |
+| Wallpaper collection | WORKING, GUEST-VERIFIED. Nine built-in styles: Forest, Winter, Midnight, Dunes (procedural) and Coast, Alpine, Rainforest, Meadow, Lagoon (photographic). |
+| Photographic pipeline | WORKING, GUEST-VERIFIED. Five 800 x 450 baseline JPEGs decoded by the shared `stoat_gfx::jpeg` decoder, the same bounded decoder used by the Image Viewer and PDF reader. Settings renders 160 x 90 previews; the desktop decodes the full image once into its background cache. |
+| Picker paging | WORKING, GUEST-VERIFIED. Five cards per page with pointer chevrons; Tab and Left/Right reveal the selected page. The Settings layout is unchanged. UX **389/0**, including the 23-tab order through nine wallpapers. |
+| Boot budget | **3,055 KiB** boot ELF, **1,496 KiB** initramfs, **4,552 KiB** payload. `MODULE_BUDGET_KIB` remains **2,856 KiB** (1,360 KiB headroom). Five photographs replace 748,800 bytes of RGB565 and shrink the boot ELF by 97,264 bytes. |
+
+Limitation: the picker ships built-in wallpaper styles only. Setting an
+arbitrary user picture as the wallpaper is still not implemented; the shared
+decoder, the bounded 2 MP / 16 MiB limits and the existing full-image path are
+the pieces that a future Files/Wallpaper action would use.

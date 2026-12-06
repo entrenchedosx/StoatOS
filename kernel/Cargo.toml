@@ -87,7 +87,7 @@ shaped-notes = []
 stoat-protocol = { path = "../crates/stoat-protocol" }
 stoat-elf = { path = "../crates/stoat-elf" }
 stoat-fd = { path = "../crates/stoat-fd" }
-stoat-gfx = { path = "../crates/stoat-gfx" }
+stoat-gfx = { path = "../crates/stoat-gfx", features = ["jpeg"] }
 stoat-input = { path = "../crates/stoat-input" }
 stoat-vfs = { path = "../crates/stoat-vfs" }
 stoat-pkg = { path = "../crates/stoat-pkg" }

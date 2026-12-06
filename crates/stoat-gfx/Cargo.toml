@@ -11,6 +11,10 @@ build = "build.rs"
 # Expose the canvas buffer to a trusted native rasteriser (the FreeType bridge
 # used by the shaped-notes userland build). Never enabled by the kernel.
 shaped-text = []
+# The bounded baseline JPEG decoder shared by the Image Viewer, the PDF reader
+# and the shell's photographic wallpapers. Off by default so a crate that only
+# draws does not carry the decoder.
+jpeg = []
 
 [build-dependencies]
 fontdue = "0.9.5"

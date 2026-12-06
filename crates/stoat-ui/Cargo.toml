@@ -10,7 +10,7 @@ publish.workspace = true
 desktop-wallpaper = []
 
 [dependencies]
-stoat-gfx = { path = "../stoat-gfx" }
+stoat-gfx = { path = "../stoat-gfx", features = ["jpeg"] }
 stoat-input = { path = "../stoat-input" }
 stoat-protocol = { path = "../stoat-protocol" }
 stoat-rt = { path = "../stoat-rt" }

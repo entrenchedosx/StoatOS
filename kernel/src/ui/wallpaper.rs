@@ -5,6 +5,12 @@
 //! layered haze, five receding ridges, stars at night, and aurora ribbons that
 //! pick up the user's accent. Painting happens once into the compositor's
 //! background cache, so detail here costs memory at boot, not frame time.
+//!
+//! The photographic styles are embedded baseline JPEGs decoded by the shared
+//! `stoat_gfx::jpeg` decoder (the same one the Image Viewer uses), so five
+//! photographs cost less boot image than the single RGB565 Coast bitmap they
+//! replace. A 160x90 preview decodes for Settings thumbnails; the full 800x450
+//! image is shell-only.
 
 use stoat_gfx::canvas::{Canvas, Paint, Surface};
 use stoat_gfx::color::Color;
@@ -21,19 +27,50 @@ pub enum WallpaperStyle {
     Winter,
     Midnight,
     Dunes,
-    Graphite,
+    Coast,
+    Alpine,
+    Rainforest,
+    Meadow,
+    Lagoon,
 }
 
+/// The `(full, preview)` JPEGs for one photographic wallpaper. A build without
+/// the shell's full-wallpaper feature embeds the preview twice, which keeps the
+/// image small in Settings-only userspace builds.
+macro_rules! wallpaper_asset {
+    ($name:literal) => {{
+        #[cfg(feature = "desktop-wallpaper")]
+        const PAIR: (&[u8], &[u8]) = (
+            include_bytes!(concat!("../../../assets/wallpapers/", $name, ".jpg")),
+            include_bytes!(concat!("../../../assets/wallpapers/", $name, "-preview.jpg")),
+        );
+        #[cfg(not(feature = "desktop-wallpaper"))]
+        const PAIR: (&[u8], &[u8]) = (
+            include_bytes!(concat!("../../../assets/wallpapers/", $name, "-preview.jpg")),
+            include_bytes!(concat!("../../../assets/wallpapers/", $name, "-preview.jpg")),
+        );
+        PAIR
+    }};
+}
+
+/// Width up to which the 160x90 preview is decoded instead of the full image.
+const PREVIEW_MAX_WIDTH: i32 = 320;
+
 impl WallpaperStyle {
-    pub const ALL: [Self; 5] = [Self::Forest, Self::Winter, Self::Midnight, Self::Dunes, Self::Graphite];
+    pub const ALL: [Self; 9] =
+        [Self::Forest, Self::Winter, Self::Midnight, Self::Dunes, Self::Coast, Self::Alpine, Self::Rainforest, Self::Meadow, Self::Lagoon];
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Graphite => "Coast",
             Self::Forest => "Forest",
             Self::Winter => "Winter",
             Self::Midnight => "Midnight",
             Self::Dunes => "Dunes",
+            Self::Coast => "Coast",
+            Self::Alpine => "Alpine",
+            Self::Rainforest => "Rainforest",
+            Self::Meadow => "Meadow",
+            Self::Lagoon => "Lagoon",
         }
     }
 
@@ -41,7 +78,22 @@ impl WallpaperStyle {
         if name.eq_ignore_ascii_case("Ember") {
             return Some(Self::Dunes);
         }
+        if name.eq_ignore_ascii_case("Graphite") {
+            return Some(Self::Coast);
+        }
         Self::ALL.into_iter().find(|style| style.name().eq_ignore_ascii_case(name))
+    }
+
+    /// The embedded `(full, preview)` JPEG for a photographic style.
+    fn photo(self) -> Option<(&'static [u8], &'static [u8])> {
+        Some(match self {
+            Self::Coast => wallpaper_asset!("coast"),
+            Self::Alpine => wallpaper_asset!("alpine"),
+            Self::Rainforest => wallpaper_asset!("rainforest"),
+            Self::Meadow => wallpaper_asset!("meadow"),
+            Self::Lagoon => wallpaper_asset!("lagoon"),
+            _ => return None,
+        })
     }
 
     fn scene(self) -> Scene {
@@ -87,7 +139,10 @@ impl WallpaperStyle {
                 aurora: false,
                 stars: false,
             },
-            Self::Graphite => unreachable!("coast uses its own image"),
+            // Photographic styles never reach this path: `render` decodes the
+            // embedded JPEG. The Forest scene is the fallback if a decode ever
+            // fails, so a damaged asset still paints a complete desktop.
+            Self::Coast | Self::Alpine | Self::Rainforest | Self::Meadow | Self::Lagoon => Self::Forest.scene(),
         }
     }
 }
@@ -149,8 +204,11 @@ const STARS: [(i32, i32, i32); 28] = [
 
 /// Renders a wallpaper into the compositor's existing background cache.
 pub fn render(size: Size, style: WallpaperStyle, theme: &Theme, _reserved_bottom: i32) -> Surface {
-    if style == WallpaperStyle::Graphite {
-        return coast(size);
+    if let Some((full, preview)) = style.photo() {
+        let bytes = if size.w <= PREVIEW_MAX_WIDTH { preview } else { full };
+        if let Ok(image) = stoat_gfx::jpeg::decode_jpeg(bytes) {
+            return sample(size, &image.surface);
+        }
     }
     let mut surface = Surface::new(size.w, size.h);
     paint_landscape(&mut surface.canvas(), Rect::new(0, 0, size.w, size.h), style, theme);
@@ -249,18 +307,18 @@ fn paint_aurora(canvas: &mut Canvas, bounds: Rect, theme: &Theme) {
     }
 }
 
-/// Embedded RGB565 asset is sampled directly into the existing wallpaper cache.
-/// Fixed-point bilinear centre-fill preserves aspect ratio without a decode buffer.
-fn coast(size: Size) -> Surface {
-    #[cfg(feature = "desktop-wallpaper")]
-    const IMAGE: (i64, i64, &[u8]) = (800, 450, include_bytes!("../../../assets/wallpapers/coast.565"));
-    #[cfg(not(feature = "desktop-wallpaper"))]
-    const IMAGE: (i64, i64, &[u8]) = (160, 90, include_bytes!("../../../assets/wallpapers/coast-preview.565"));
-    let (w, h, rgb) = IMAGE;
+/// Samples a decoded photograph into the existing wallpaper cache. Fixed-point
+/// bilinear centre-fill preserves the aspect ratio without a second buffer, and
+/// the decoded surface is dropped as soon as the cache is painted.
+fn sample(size: Size, source: &Surface) -> Surface {
+    let (w, h) = (i64::from(source.size().w.max(1)), i64::from(source.size().h.max(1)));
+    let pixels = source.pixels();
     let mut out = Surface::new(size.w, size.h);
     let step = ((w << 16) / i64::from(size.w.max(1))).min((h << 16) / i64::from(size.h.max(1)));
     let ox = ((w << 16) - i64::from(size.w) * step) / 2;
     let oy = ((h << 16) - i64::from(size.h) * step) / 2;
+    let at = |x: i64, y: i64| pixels[(y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize];
+    let target = out.pixels_mut();
     for y in 0..size.h {
         let sy = (oy + i64::from(y) * step).clamp(0, (h - 1) << 16);
         let iy = sy >> 16;
@@ -269,22 +327,16 @@ fn coast(size: Size) -> Surface {
             let sx = (ox + i64::from(x) * step).clamp(0, (w - 1) << 16);
             let ix = sx >> 16;
             let fx = (sx & 65535) as u32;
-            let sample = |xx: i64, yy: i64, ch: usize| {
-                let i = ((yy * w + xx) * 2) as usize;
-                let v = u16::from_le_bytes([rgb[i], rgb[i + 1]]) as u32;
-                match ch {
-                    0 => ((v >> 11) * 255 + 15) / 31,
-                    1 => (((v >> 5) & 63) * 255 + 31) / 63,
-                    _ => ((v & 31) * 255 + 15) / 31,
-                }
-            };
-            let channel = |ch| {
-                let a = (sample(ix, iy, ch) * (65536 - fx) + sample((ix + 1).min(w - 1), iy, ch) * fx) >> 16;
-                let b =
-                    (sample(ix, (iy + 1).min(h - 1), ch) * (65536 - fx) + sample((ix + 1).min(w - 1), (iy + 1).min(h - 1), ch) * fx) >> 16;
+            let p00 = at(ix, iy);
+            let p10 = at(ix + 1, iy);
+            let p01 = at(ix, iy + 1);
+            let p11 = at(ix + 1, iy + 1);
+            let channel = |shift: u32| {
+                let a = (((p00 >> shift) & 255) * (65536 - fx) + ((p10 >> shift) & 255) * fx) >> 16;
+                let b = (((p01 >> shift) & 255) * (65536 - fx) + ((p11 >> shift) & 255) * fx) >> 16;
                 ((a * (65536 - fy) + b * fy) >> 16) as u8
             };
-            out.pixels_mut()[(y * size.w + x) as usize] = Color::rgba(channel(0), channel(1), channel(2), 255).0;
+            target[(y * size.w + x) as usize] = Color::rgba(channel(16), channel(8), channel(0), 255).0;
         }
     }
     out

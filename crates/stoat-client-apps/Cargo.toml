@@ -27,7 +27,7 @@ paint-bench = []
 stoat-rt = { path = "../stoat-rt" }
 stoat-text = { path = "../stoat-text", optional = true }
 stoat-ui = { path = "../stoat-ui" }
-stoat-gfx = { path = "../stoat-gfx" }
+stoat-gfx = { path = "../stoat-gfx", features = ["jpeg"] }
 stoat-input = { path = "../stoat-input" }
 stoat-util = { path = "../stoat-util" }
 stoat-vfs = { path = "../stoat-vfs" }
