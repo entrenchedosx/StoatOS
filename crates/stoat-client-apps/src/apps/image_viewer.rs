@@ -808,7 +808,7 @@ fn is_jpeg(data: &[u8]) -> bool {
 
 /// Decodes the small, deliberately supported image set. Both decoders enforce
 /// their own allocation and dimension bounds before resizing a surface.
-fn decode_image(data: &[u8]) -> Result<(Surface, u32, u32), String> {
+pub(crate) fn decode_image(data: &[u8]) -> Result<(Surface, u32, u32), String> {
     if data.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
         let decoded = decode_png(data).map_err(String::from)?;
         return Ok((decoded.surface, decoded.width, decoded.height));

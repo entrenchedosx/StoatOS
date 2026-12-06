@@ -4309,3 +4309,60 @@ view-only); there is one fixed picture slot rather than a gallery; a picture
 that disappears after selection is logged and falls back to Forest while the
 stored selection is left intact. Raw log lines, hashes and sizes:
 `docs/evidence/phase79-user-wallpaper/`.
+
+## Phase 80: decoded picture thumbnails in Files (6 December 2026)
+
+`docs/DESKTOP_READINESS.md` lists removable-media mount/unmount and hot-plug
+first, then Files thumbnails and modification-time sorting. Removable media is
+not one increment in this tree: there is one virtio-blk queue and one data
+volume, no USB mass-storage driver, no foreign filesystem reader, no VFS
+unmount and no PCI/ACPI hot-plug path. Phase 80 therefore takes the next
+independently testable item in the same list, the thumbnail half of item 2,
+and leaves modification-time sorting open until `DirEntry` carries a timestamp.
+
+Files now decodes the picture rows that are about to be painted and replaces
+the generic file glyph with a 28 x 22 thumbnail. PNG, baseline JPEG and BMP go
+through the Image Viewer's existing bounded `decode_image` path rather than a
+second decoder; the 16 MiB source limit and the decoders' dimension limits are
+unchanged. A per-window cache keeps 48 scaled surfaces, keyed by path and file
+size, so scrolling and repainting do not re-read or re-decode, and a failed
+decode is cached as a failure so a corrupt file does not cost a read on every
+frame. Only visible rows are prepared, and only the scaled surface is retained,
+not the decoded original. The feature is compiled into the Ring 3 Files build
+with the new `thumbnails` feature; the kernel's shared copy declares the
+feature but leaves it off. No ABI call, capability, window size, settings key
+or module budget changed.
+
+The UX gate opens the real Pictures folder and asserts the serial log on one
+boot:
+
+```
+files: thumbnail path=/home/stoat/Documents/pictures/alpha.png image=8x8 bytes=91 cache=1
+files: thumbnail path=/home/stoat/Documents/pictures/beta.bmp image=4x4 bytes=102 cache=2
+files: thumbnail path=/home/stoat/Documents/pictures/broken.png unavailable reason=PNG chunk is too large
+files: thumbnail path=/home/stoat/Documents/pictures/photo.jpg image=32x24 bytes=887 cache=4
+files: thumbnail path=/home/stoat/Documents/pictures/unsupported.jpg unavailable reason=unsupported image format; PNG, JPEG and BMP are supported
+```
+
+The V0 checks then continue through the existing real-file Image Viewer path
+(`alpha.png`, `beta.bmp`, `photo.jpg` and the corrupt/unsupported errors), so
+the same Files window and listing remain usable. The two new host tests cover
+the aspect-preserving scale into the row box and the bounded, size-keyed cache;
+the corrupt-file case is proven by the guest log above.
+
+Final-tree checks: `cargo xtask build` **PASS**; `cargo xtask test`
+**815 passed, 0 failed**; `cargo xtask ux --tcg --mem 512` **399 checks,
+0 failed** (including the second boot); `cargo xtask apps --tcg --mem 512`
+**68 checks, 0 failed**; `cargo xtask image` **PASS**. The final image has a
+**3,129,160-byte** boot ELF (unchanged from Phase 79) and a
+**1,552,896-byte (1516 KiB)** initramfs, **18,432 bytes** larger than Phase 79
+because the Files executable now carries the thumbnail path. The unchanged
+**2,856 KiB** `MODULE_BUDGET_KIB` leaves **1,340 KiB** of headroom; the reported
+boot payload is 4,572 KiB and the image is 66 MiB.
+
+Limits: there is no modification-time column yet; thumbnails are decoded on the
+first paint (a folder of very large photos can pause that paint), are not
+persisted across runs, and the legacy in-kernel Files build shows the generic
+glyph because it does not enable the feature. The 48-entry cache is per window,
+so a second Files window decodes its own visible rows. Raw log lines and
+hashes: `docs/evidence/phase80-files-thumbnails/`.

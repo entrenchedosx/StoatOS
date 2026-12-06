@@ -411,7 +411,7 @@ These are real gaps, not hidden by the implemented rows above.
 
 | Mission area | Status | Missing part |
 | --- | --- | --- |
-| Files | PARTIAL | Thumbnail view, modification-time column (the VFS `DirEntry` has no timestamp), file-association editor, encrypted/ZIP64 archives, removable-media mount/unmount and hot-plug handling |
+| Files | PARTIAL | Modification-time column (the VFS `DirEntry` has no timestamp), file-association editor, encrypted/ZIP64 archives, removable-media mount/unmount and hot-plug handling |
 | Document and media apps | PARTIAL | Music/video player, calendar and screenshot utility are missing. StoatSheet covers light CSV spreadsheet work; the Image Viewer covers PNG, baseline JPEG and BMP; PDF Reader covers a bounded document subset; Notes/Code cover text; Files opens and creates ZIP archives. EXIF orientation, progressive/CMYK JPEG, panning and image editing are not implemented |
 | Application Centre | PARTIAL | Discovery includes the signed repository on the writable volume and packages supplied to the image; there is no remote download, progress display or signed update feed. Install/remove/update of a supplied package is real |
 | Settings | PARTIAL | Display mode/resolution, audio device and volume, networking, storage, users, accessibility, power management and a keyboard layout editor. Resolution remains a boot parameter; volume lives in the top bar |
@@ -467,8 +467,9 @@ removed.
 
 1. Removable-media mount/unmount and hot-plug events, now that the sidebar reads
    the real mount table.
-2. Files thumbnails (the VFS has no thumbnail cache yet) and modification-time
-   sorting once `DirEntry` carries a timestamp.
+2. Modification-time sorting once `DirEntry` carries a timestamp. Picture rows
+   now paint a bounded decoded thumbnail (PNG, JPEG and BMP), so only the
+   timestamp and sort column remain from this item.
 3. JPEG EXIF orientation and progressive-photo handling, and image panning at
    high zoom, now that baseline JPEG and PDF page rendering exist.
 4. Settings pages only where a kernel or service interface exists; do not add

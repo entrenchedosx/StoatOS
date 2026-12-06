@@ -56,8 +56,8 @@ the publisher's key, and use the matching public trust configuration. See
 - **Desktop:** launcher and system search, dock, notifications, window focus,
   drag, resize, snapping, minimise/maximise, Alt+Tab, clipboard, cross-window
   file drag and drop, and a liquid-glass compositor.
-- **Files:** browsing, tabs, multi-select, rename, copy/cut/paste, Trash and
-  restore, archive listing/extraction/creation, properties and file
+- **Files:** browsing, tabs, multi-select, decoded picture thumbnails, rename,
+  copy/cut/paste, Trash and restore, archive listing/extraction/creation, properties and file
   associations.
 - **Everyday apps:** Terminal, Notes, Calculator, Help, Code (installable
   package, with the StoatDev compiler package), System Information, Processes,

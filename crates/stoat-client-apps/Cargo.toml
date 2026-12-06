@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-default = ["http-compression"]
+default = ["http-compression", "thumbnails"]
 # gzip/deflate response bodies. On by default for the Ring 3 browser; the
 # kernel's legacy in-kernel browser does not enable it, which keeps miniz_oxide
 # out of the Limine-loaded kernel ELF and preserves the 128 MiB boot budget.
@@ -22,6 +22,9 @@ legacy-desktop = []
 # Log where a Terminal paint spends its time (wrap/layout vs drawing) and how
 # many heap allocations it makes. Only `cargo xtask bench` enables this.
 paint-bench = []
+# Decode picture thumbnails into the Files list with the same bounded decoders
+# as the Image Viewer. The shared kernel copy does not enable it.
+thumbnails = []
 
 [dependencies]
 stoat-rt = { path = "../stoat-rt" }

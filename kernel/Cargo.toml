@@ -17,6 +17,9 @@ bench = false
 [features]
 default = ["desktop-wallpaper"]
 desktop-wallpaper = []
+# Declared for the shared Files source. The Ring 3 build enables it; the
+# kernel does not link the picture decoders just for a legacy file list.
+thumbnails = []
 # Declared for the shared Terminal source, which logs paint attribution in the
 # userspace build. The kernel never enables it.
 paint-bench = []

@@ -17,7 +17,7 @@ nothing here should be presented as shipped.
 
 ## Files and storage
 
-- Thumbnails and modification-time sorting.
+- Modification-time sorting; picture thumbnails already decode in Files.
 - Removable-media mount/unmount and hot-plug.
 - Safe cross-filesystem Trash and crash-consistent file operations.
 - A host-interoperable persistent filesystem or a documented migration path.

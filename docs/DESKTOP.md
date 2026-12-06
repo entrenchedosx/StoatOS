@@ -276,6 +276,7 @@ the mechanisms above or reduce the programs themselves.
 | Tooltips | PARTIAL | taskbar, desktop icon and window-control show/hide/delay verified; other controls are not pointer-tested in QEMU |
 | Cursor variants | PARTIAL | all sprites and hit-test routing implemented; no QEMU assertion of the rendered cursor shape |
 | Files sorting | WORKING | Name/Type/Size, ascending/descending; real header clicks verified. Modification time is unavailable in `DirEntry` |
+| Files picture thumbnails | WORKING | PNG/JPEG/BMP rows decode through the same bounded decoders as the Image Viewer and paint a 28 x 22 thumbnail in the list; a 48-entry per-window cache, a 16 MiB source limit and cached failures keep scrolling and corrupt files cheap. `cargo xtask ux` checks the PNG, JPEG and corrupt-PNG logs in the real Pictures folder |
 | Files tabs | WORKING | per-tab folder, selection, scroll and back/forward history; Ctrl+T/W/Tab/Shift+Tab/Shift+T and visible +, close and reopen controls are driven by `cargo xtask ux` T2–T9 |
 | Files mounted file systems | WORKING | sidebar rows are rebuilt from `/sys/mounts`, show the real path and navigate through the normal VFS; `cargo xtask ux` T0–T1 enters every mount present in the VM. No removable media is attached, and F5 (not hot-plug) refreshes the list |
 | Desktop icon positions and New Folder | WORKING | pointer drag, VFS-backed folder and reboot persistence verified |
@@ -283,8 +284,8 @@ the mechanisms above or reduce the programs themselves.
 
 ## Not yet done
 
-Desktop-shortcut-initiated file transfers, Files thumbnails, modification-time
-sorting (the VFS `DirEntry` has no timestamp), removable-media mount/unmount and
+Desktop-shortcut-initiated file transfers, modification-time sorting (the VFS
+`DirEntry` has no timestamp), removable-media mount/unmount and
 pointer-driven QEMU assertions for every cursor shape remain open. The
 `ContextMenu` control is used by Files, but other applications still have
 limited pointer-driven coverage.

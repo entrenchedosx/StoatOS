@@ -4,7 +4,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use stoat_gfx::canvas::Canvas;
+use stoat_gfx::canvas::{Canvas, Surface};
 use stoat_gfx::color::Color;
 use stoat_gfx::font::Align;
 use stoat_gfx::geom::{Point, Rect, Size};
@@ -34,6 +34,16 @@ const HOME: &str = "/home/stoat";
 const DOUBLE_CLICK_MS: u64 = 450;
 const PREVIEW_BYTES: usize = 4096;
 const PREVIEW_LINES: usize = 14;
+/// Thumbnails replace the generic file glyph in the list. Only this scaled
+/// surface is kept, not the decoded original, so a folder of photos costs a
+/// few hundred bytes each in the Files process.
+const THUMB_W: i32 = 28;
+const THUMB_H: i32 = 22;
+/// Enough for the visible rows of a tall window plus a little scrolling
+/// history; the oldest entry is dropped when the cache is full.
+const THUMB_CACHE: usize = 48;
+#[cfg(feature = "thumbnails")]
+const THUMB_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const TRASH: &str = "/home/stoat/.Trash";
 const TRASH_INFO: &str = "/home/stoat/.Trash/.info";
 
@@ -116,6 +126,51 @@ enum Preview {
     Text(Vec<String>, bool),
     Binary(Vec<String>),
     Error(String),
+}
+
+/// A decoded row thumbnail, or a cached decode failure so a bad picture is
+/// not re-read on every paint. The key includes the size so editing a file in
+/// place produces a new entry instead of a stale picture.
+struct Thumbnail {
+    key: String,
+    surface: Option<Surface>,
+}
+
+struct ThumbnailCache {
+    entries: Vec<Thumbnail>,
+    #[cfg(feature = "thumbnails")]
+    capacity: usize,
+}
+
+impl ThumbnailCache {
+    fn new(_capacity: usize) -> Self {
+        Self {
+            entries: Vec::new(),
+            #[cfg(feature = "thumbnails")]
+            capacity: _capacity.max(1),
+        }
+    }
+
+    fn key(path: &str, size: u64) -> String {
+        format!("{path}|{size}")
+    }
+
+    fn get(&self, key: &str) -> Option<&Thumbnail> {
+        self.entries.iter().find(|entry| entry.key == key)
+    }
+
+    #[cfg(feature = "thumbnails")]
+    fn contains(&self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+
+    #[cfg(feature = "thumbnails")]
+    fn insert(&mut self, key: String, surface: Option<Surface>) {
+        if self.entries.len() >= self.capacity {
+            self.entries.remove(0);
+        }
+        self.entries.push(Thumbnail { key, surface });
+    }
 }
 
 /// A completed move to Trash, kept only for the next Ctrl+Z.
@@ -287,6 +342,7 @@ pub struct Files {
     storage_label: String,
     tone: Tone,
     preview: Preview,
+    thumbnails: ThumbnailCache,
     dragging_scrollbar: Option<i32>,
     blink: bool,
     menu: ContextMenu,
@@ -350,6 +406,7 @@ impl Files {
             storage_label: String::new(),
             tone: Tone::Info,
             preview: Preview::None,
+            thumbnails: ThumbnailCache::new(THUMB_CACHE),
             dragging_scrollbar: None,
             blink: true,
             menu: ContextMenu::default(),
@@ -1682,6 +1739,60 @@ impl Files {
         };
     }
 
+    /// Decodes the picture rows that are about to be painted. It runs before
+    /// the list so the same frame shows the thumbnail, and only for visible
+    /// rows so entering a folder of hundreds of photos does not decode them
+    /// all at once.
+    #[cfg(feature = "thumbnails")]
+    fn prepare_thumbnails(&mut self, layout: &Layout) {
+        let rows = layout.visible_rows() + 1;
+        let pictures: Vec<(String, u64)> = self
+            .entries
+            .iter()
+            .skip(self.scroll)
+            .take(rows)
+            .filter(|entry| entry.kind == NodeKind::File && assoc::is_image_name(&entry.name))
+            .map(|entry| (path::join(&self.cwd, &entry.name), entry.size))
+            .collect();
+        for (path, size) in pictures {
+            self.ensure_thumbnail(&path, size);
+        }
+    }
+
+    #[cfg(not(feature = "thumbnails"))]
+    fn prepare_thumbnails(&mut self, _layout: &Layout) {}
+
+    #[cfg(feature = "thumbnails")]
+    fn ensure_thumbnail(&mut self, path: &str, size: u64) {
+        let key = ThumbnailCache::key(path, size);
+        if self.thumbnails.contains(&key) {
+            return;
+        }
+        let decoded = if size > THUMB_MAX_BYTES {
+            Err(format!("file is larger than {THUMB_MAX_BYTES} bytes"))
+        } else {
+            match crate::fs::with(|v| v.read_file(path)) {
+                Ok(bytes) => decode_picture(&bytes),
+                Err(error) => Err(error.to_string()),
+            }
+        };
+        match decoded {
+            Ok((image, width, height)) => {
+                let surface = thumbnail_surface(&image, width, height);
+                self.thumbnails.insert(key, Some(surface));
+                crate::log::info!(
+                    "files",
+                    "thumbnail path={path} image={width}x{height} bytes={size} cache={}",
+                    self.thumbnails.entries.len()
+                );
+            }
+            Err(reason) => {
+                self.thumbnails.insert(key, None);
+                crate::log::info!("files", "thumbnail path={path} unavailable reason={reason}");
+            }
+        }
+    }
+
     fn clamp_scroll(&mut self) {
         let rows = Layout::new(self.size).visible_rows() as i32;
         self.scroll = scroll::clamp_offset(self.scroll as i32, self.entries.len() as i32, rows) as usize;
@@ -2991,6 +3102,7 @@ impl App for Files {
             );
         }
 
+        self.prepare_thumbnails(&layout);
         self.paint_list(canvas, &layout, theme, ctx.focused);
         if let Some(details) = layout.details {
             self.paint_details(canvas, details, theme);
@@ -3240,8 +3352,19 @@ impl Files {
             if self.drag.as_ref().and_then(|drag| drag.target) == Some(n) || self.external_target == Some(n) {
                 view.stroke_rounded_rect(row.inset(1), metrics::RADIUS_XS, 2, theme.accent);
             }
-            let glyph = if entry.kind == NodeKind::Directory { Glyph::Folder } else { Glyph::File };
-            icons::draw_glyph(&mut view, glyph, Rect::new(row.x + 14, row.y + 6, 18, 18), palette::text(), theme);
+            let thumbnail = (entry.kind == NodeKind::File && assoc::is_image_name(&entry.name))
+                .then(|| ThumbnailCache::key(&path::join(&self.cwd, &entry.name), entry.size))
+                .and_then(|key| self.thumbnails.get(&key))
+                .and_then(|thumbnail| thumbnail.surface.as_ref());
+            if let Some(surface) = thumbnail {
+                let box_rect = Rect::new(row.x + 8, row.y + 4, THUMB_W, THUMB_H);
+                view.fill_rect(box_rect, palette::surface_sunken());
+                view.blit_image_scaled(surface, box_rect);
+                view.stroke_rect(box_rect, 1, palette::border());
+            } else {
+                let glyph = if entry.kind == NodeKind::Directory { Glyph::Folder } else { Glyph::File };
+                icons::draw_glyph(&mut view, glyph, Rect::new(row.x + 14, row.y + 6, 18, 18), palette::text(), theme);
+            }
             let name_w = (size_x - (row.x + 44) - 8).max(20);
             view.draw_text_in(Fonts::BODY, Rect::new(row.x + 44, row.y, name_w, row.h), Align::Left, &entry.name, palette::text());
             if entry.kind == NodeKind::File {
@@ -3389,6 +3512,25 @@ impl Files {
     }
 }
 
+#[cfg(feature = "thumbnails")]
+fn decode_picture(bytes: &[u8]) -> Result<(Surface, u32, u32), String> {
+    crate::apps::image_viewer::decode_image(bytes)
+}
+
+/// Scales a decoded picture into a transparent row-sized surface, preserving
+/// its aspect ratio and staying inside [`THUMB_W`] x [`THUMB_H`].
+#[cfg(feature = "thumbnails")]
+fn thumbnail_surface(image: &Surface, width: u32, height: u32) -> Surface {
+    let mut surface = Surface::new(THUMB_W, THUMB_H);
+    let (w, h) = (i64::from(width.max(1)), i64::from(height.max(1)));
+    let scale = (i64::from(THUMB_W) * 1000 / w).min(i64::from(THUMB_H) * 1000 / h).max(1);
+    let thumb_w = (w * scale / 1000).clamp(1, i64::from(THUMB_W)) as i32;
+    let thumb_h = (h * scale / 1000).clamp(1, i64::from(THUMB_H)) as i32;
+    let dst = Rect::new((THUMB_W - thumb_w) / 2, (THUMB_H - thumb_h) / 2, thumb_w, thumb_h);
+    surface.canvas().blit_image_scaled(image, dst);
+    surface
+}
+
 fn tab_label(cwd: &str) -> String {
     if cwd == "/" {
         return String::from("Computer");
@@ -3463,5 +3605,31 @@ mod tests {
         }
         assert_eq!(normalize_original("relative.txt"), None);
         assert_eq!(normalize_original("/home/stoat/\0bad"), None);
+    }
+
+    #[cfg(feature = "thumbnails")]
+    #[test]
+    fn thumbnails_keep_the_photo_aspect_inside_the_row_box() {
+        let photo = include_bytes!("../../../crates/stoat-gfx/testdata/photo.jpg");
+        let (image, width, height) = decode_picture(photo).expect("the shared decoder reads the photo");
+        assert_eq!((width, height), (32, 24));
+        let thumbnail = thumbnail_surface(&image, width, height);
+        assert_eq!(thumbnail.size(), Size::new(THUMB_W, THUMB_H));
+        let lit = thumbnail.pixels().iter().filter(|pixel| **pixel != 0).count();
+        assert!(lit > (THUMB_W * THUMB_H / 2) as usize, "{lit} visible pixels");
+    }
+
+    #[cfg(feature = "thumbnails")]
+    #[test]
+    fn thumbnail_cache_is_bounded_and_keys_include_the_file_size() {
+        assert_eq!(ThumbnailCache::key("/home/stoat/photo.jpg", 10), "/home/stoat/photo.jpg|10");
+        assert_ne!(ThumbnailCache::key("/home/stoat/photo.jpg", 10), ThumbnailCache::key("/home/stoat/photo.jpg", 11));
+        let mut cache = ThumbnailCache::new(2);
+        cache.insert(String::from("a"), Some(Surface::new(1, 1)));
+        cache.insert(String::from("b"), Some(Surface::new(1, 1)));
+        assert!(cache.contains("a"));
+        cache.insert(String::from("c"), None);
+        assert!(!cache.contains("a"), "the oldest thumbnail was evicted");
+        assert!(cache.get("c").is_some_and(|entry| entry.surface.is_none()));
     }
 }

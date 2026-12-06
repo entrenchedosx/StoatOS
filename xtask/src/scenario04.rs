@@ -1654,7 +1654,23 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let files_pictures = latest_window(&d.guest.log(), "Files").ok_or("Files missing after reopening")?;
     focus_window(&mut d, files_pictures)?;
     app_identity(&mut d, files_pictures, "Files")?;
+    let thumbnail_mark = d.mark();
     let pictures = files_goto(&mut d, files_pictures, PICTURES)?;
+    d.expect(
+        "V0 Files decodes a thumbnail for a PNG row",
+        thumbnail_mark,
+        &format!("files: thumbnail path={PICTURES}/alpha.png image=8x8 bytes="),
+    );
+    d.expect(
+        "V0 Files decodes a thumbnail for the JPEG row",
+        thumbnail_mark,
+        &format!("files: thumbnail path={PICTURES}/photo.jpg image=32x24 bytes="),
+    );
+    d.expect(
+        "V0 a corrupt picture keeps the generic glyph and leaves the listing usable",
+        thumbnail_mark,
+        &format!("files: thumbnail path={PICTURES}/broken.png unavailable reason="),
+    );
     for name in ["alpha.png", "beta.bmp", "broken.png", "photo.jpg", "unsupported.jpg"] {
         d.report.check(
             &format!("V0 Pictures lists the real image fixture {name}"),
