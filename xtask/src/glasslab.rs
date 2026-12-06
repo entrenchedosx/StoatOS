@@ -30,7 +30,7 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     let _lock = util::ValidationLock::acquire()?;
     let image = crate::build_image_with_resources(
         release,
-        &[],
+        &["glass-lab"],
         None,
         &[],
         &[],

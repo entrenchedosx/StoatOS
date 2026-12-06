@@ -6,7 +6,48 @@
 //! recomposes just those rectangles from back to front: wallpaper, shortcuts,
 //! windows, taskbar, launcher, cursor.
 
+#[cfg(feature = "glass-lab")]
 mod glass_lab;
+/// The StoatGlass comparison scene is a developer diagnostic, not a desktop
+/// feature. A product build compiles it out and uses this no-op stand-in, so
+/// the rest of the shell does not need a second code path.
+#[cfg(not(feature = "glass-lab"))]
+mod glass_lab {
+    use stoat_gfx::canvas::Canvas;
+    use stoat_gfx::geom::Rect;
+
+    use crate::ui::theme::Theme;
+
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct GlassLab;
+
+    #[allow(dead_code)]
+    impl GlassLab {
+        pub fn is_visible(self) -> bool {
+            false
+        }
+
+        pub fn is_light(self) -> bool {
+            false
+        }
+
+        pub fn toggle(&mut self) -> bool {
+            false
+        }
+
+        pub fn toggle_light(&mut self) -> bool {
+            false
+        }
+
+        pub fn advance(&mut self) {}
+
+        pub fn motion_extent(self, _screen: Rect) -> Rect {
+            Rect::default()
+        }
+
+        pub fn paint(&self, _canvas: &mut Canvas, _screen: Rect, _theme: &Theme) {}
+    }
+}
 pub mod launcher;
 pub mod settings;
 pub mod settings_channel;
@@ -524,8 +565,9 @@ impl Desktop {
             }
             return;
         }
-        if self.tooltip.as_ref().is_some_and(|tooltip| !tooltip.visible && now_ms.saturating_sub(tooltip.since_ms) >= TOOLTIP_DELAY_MS) {
-            let card = self.tooltip.as_ref().map(|tooltip| self.tooltip_card(tooltip)).unwrap();
+        if self.tooltip.as_ref().is_some_and(|tooltip| !tooltip.visible && now_ms.saturating_sub(tooltip.since_ms) >= TOOLTIP_DELAY_MS)
+            && let Some(card) = self.tooltip.as_ref().map(|tooltip| self.tooltip_card(tooltip))
+        {
             if let Some(tooltip) = &mut self.tooltip {
                 tooltip.visible = true;
             }
@@ -695,10 +737,12 @@ impl Desktop {
                     self.open_app(AppKind::Terminal, None, now_ms);
                     return;
                 }
+                #[cfg(feature = "glass-lab")]
                 Key::G if m.ctrl() && m.alt() => {
                     self.toggle_glass_lab();
                     return;
                 }
+                #[cfg(feature = "glass-lab")]
                 Key::L if m.ctrl() && m.alt() && self.glass_lab.is_visible() => {
                     self.toggle_glass_lab_light();
                     return;
@@ -760,6 +804,7 @@ impl Desktop {
     /// Shows or hides the StoatGlass comparison scene. The scene is painted
     /// below every window, so retained window bodies have to drop their
     /// backdrop cache before the next frame.
+    #[cfg(feature = "glass-lab")]
     fn toggle_glass_lab(&mut self) {
         let visible = self.glass_lab.toggle();
         self.clear_tooltip();
@@ -777,6 +822,7 @@ impl Desktop {
         }
     }
 
+    #[cfg(feature = "glass-lab")]
     fn toggle_glass_lab_light(&mut self) {
         let light = self.glass_lab.toggle_light();
         self.wm.invalidate_glass();

@@ -75,6 +75,9 @@ glass-cache-check-fault = []
 # the same-frame reference comparator, to separate a body defect from a
 # damage-path defect. Never enabled in a product image.
 glass-cache-check-off = []
+# Developer-only StoatGlass comparison scene (`cargo xtask glasslab`). It is a
+# compositor diagnostic surface, so a product image must not carry it.
+glass-lab = []
 # The userspace Notes editor can draw through the native FreeType/HarfBuzz
 # bridge. The kernel build never enables it (font parsing stays in Ring 3); the
 # feature exists here so shared application sources can spell one cfg.

@@ -251,7 +251,7 @@ impl AppKind {
             Self::Terminal => "Run commands",
             Self::Files => "Browse files and folders",
             Self::Notes => "Write and edit text",
-            Self::Settings => "Appearance and desktop options",
+            Self::Settings => "Appearance, desktop and mouse",
             Self::About => "Version, memory and storage",
             Self::Status => "See and end running programs",
             Self::Browser => "Browse the web",

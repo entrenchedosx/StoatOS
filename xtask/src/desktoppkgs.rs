@@ -51,21 +51,21 @@ pub const APPS: &[App] = &[
         binary: "stoat-help",
         id: "stoat-help",
         name: "Help",
-        description: "Guides, keyboard shortcuts and package documentation",
+        description: "Shortcuts and how-to guides",
         associations: &[],
     },
     App {
         binary: "stoat-calculator",
         id: "stoat-calculator",
         name: "Calculator",
-        description: "Arithmetic with keyboard and pointer input",
+        description: "Basic calculator",
         associations: &[],
     },
     App {
         binary: "stoat-about",
         id: "stoat-about",
         name: "About",
-        description: "System information and StoatOS version details",
+        description: "Version, memory and storage",
         associations: &[],
     },
 ];
@@ -78,7 +78,7 @@ pub const STORE_APPS: &[App] = &[App {
     binary: "stoat-code",
     id: "stoatcode",
     name: "Code",
-    description: "Code editor with in-OS build and run",
+    description: "Write, build and run C programs",
     associations: &["c", "h"],
 }];
 

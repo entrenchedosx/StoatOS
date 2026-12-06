@@ -123,8 +123,11 @@ transparency: Lite keeps the lens.
 
 ### StoatGlass Next comparison scene
 
-`Ctrl+Alt+G` replaces the wallpaper and desktop icons with a full-screen App Library scene; `Ctrl+Alt+L` switches its
-backdrop between dark and light. It is not an overlay or a screenshot: the scene is composited below the window layer,
+The comparison scene is a developer diagnostic and is not part of a product
+image. `cargo xtask glasslab` builds an image with the `glass-lab` feature, where
+`Ctrl+Alt+G` replaces the wallpaper and desktop icons with a full-screen App
+Library scene and `Ctrl+Alt+L` switches its backdrop between dark and light. It
+is not an overlay or a screenshot: the scene is composited below the window layer,
 and every panel is drawn by the same `glass::shadow` → `glass::frost` → content → `glass::light` pipeline as the rest of
 the desktop. Real Files, Terminal and Calculator windows still paint above it and can be dragged across it. The two
 groups deliberately use different profiles: **Productivity** is `glass.frosted`, **Utilities** is `glass.regular`; the

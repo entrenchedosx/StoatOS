@@ -22,13 +22,14 @@ use crate::ui::widgets::{ButtonKind, Interaction, button, separator};
 
 const WIDTH: i32 = 352;
 const PADDING: i32 = metrics::OVERLAY_PAD;
-const HEADER_H: i32 = 62;
-const ROW_H: i32 = 46;
-const FOOTER_H: i32 = 56;
+const HEADER_H: i32 = 64;
+const ROW_H: i32 = 39;
+const FOOTER_H: i32 = 50;
 const RADIUS: i32 = metrics::RADIUS_OVERLAY;
 const SHADOW_BLUR: i32 = elevation::OVERLAY_SHADOW_BLUR;
-/// Most application rows shown at once. A longer list is searched, not scrolled.
-const MAX_ROWS: usize = 12;
+/// Most application rows shown at once. Further entries scroll, so every
+/// installed application remains reachable with the pointer alone.
+const MAX_VISIBLE_ROWS: usize = 16;
 
 /// A clickable entry of the launcher.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +115,8 @@ pub struct Launcher {
     query: String,
     apps: Vec<Entry>,
     matches: Vec<Entry>,
+    /// Index of the first match painted in the list.
+    scroll: usize,
     anchor_top: i32,
     /// Built-in entries; `apps` is these plus the installed applications.
     base: Vec<Entry>,
@@ -138,7 +141,8 @@ impl Launcher {
             selected: 0,
             shadow: BoxShadow::new(WIDTH, 1, SHADOW_BLUR),
             query: String::new(),
-            matches: Vec::new(),
+            matches: apps.clone(),
+            scroll: 0,
             base: apps.clone(),
             apps,
             anchor_top,
@@ -171,6 +175,7 @@ impl Launcher {
             apps.push(Entry::Installed { id, name, description, icon: icon.map(Rc::new) });
         }
         self.apps = apps;
+        self.matches = self.apps.clone();
         crate::log::info!(
             "desktop",
             "launcher installed entries: {}",
@@ -179,11 +184,36 @@ impl Launcher {
         self.resize();
     }
 
+    /// How many rows fit between the header and the power actions on this
+    /// screen. The panel never grows into the taskbar.
+    fn capacity(&self) -> usize {
+        let available = self.anchor_top - 48 - 2 * PADDING - HEADER_H - FOOTER_H;
+        (available / ROW_H).clamp(3, MAX_VISIBLE_ROWS as i32) as usize
+    }
+
+    /// Rows that have something to draw: the matches, capped by the panel. An
+    /// empty search still reserves one row for its explanation.
+    fn visible_rows(&self) -> usize {
+        self.matches.len().min(self.capacity()).max(1)
+    }
+
     fn resize(&mut self) {
-        self.matches = self.apps.iter().take(MAX_ROWS).cloned().collect();
-        let height = PADDING + HEADER_H + self.apps.len().min(MAX_ROWS) as i32 * ROW_H + FOOTER_H + PADDING;
+        let rows = self.visible_rows();
+        self.scroll = self.scroll.min(self.matches.len().saturating_sub(rows));
+        let height = PADDING + HEADER_H + rows as i32 * ROW_H + FOOTER_H + PADDING;
         self.panel = Rect::new(8, 38.min((self.anchor_top - height - 10).max(0)), WIDTH, height);
         self.shadow = BoxShadow::new(WIDTH, height, SHADOW_BLUR);
+    }
+
+    /// Moves the list just enough that the selected row is visible.
+    fn ensure_visible(&mut self) {
+        let rows = self.visible_rows();
+        if self.selected < self.scroll {
+            self.scroll = self.selected;
+        } else if self.selected >= self.scroll + rows {
+            self.scroll = self.selected + 1 - rows;
+        }
+        self.scroll = self.scroll.min(self.matches.len().saturating_sub(rows));
     }
 
     pub fn is_open(&self) -> bool {
@@ -213,10 +243,12 @@ impl Launcher {
     pub fn open(&mut self) {
         self.open = true;
         self.query.clear();
-        self.matches = self.apps.iter().take(MAX_ROWS).cloned().collect();
+        self.matches = self.apps.clone();
+        self.scroll = 0;
         self.selected = 0;
         // The keyboard selection is shown as the highlighted row.
-        self.hover = Some(Item::App(0));
+        self.hover = (!self.matches.is_empty()).then_some(Item::App(0));
+        self.resize();
     }
 
     pub fn close(&mut self) {
@@ -245,9 +277,9 @@ impl Launcher {
     }
 
     fn item_at(&self, p: Point) -> Option<Item> {
-        (0..self.matches.len())
-            .find(|&i| self.row_rect(i).contains(p))
-            .map(Item::App)
+        (0..self.visible_rows())
+            .find(|&row| self.row_rect(row).contains(p))
+            .and_then(|row| self.matches.get(self.scroll + row).map(|_| Item::App(self.scroll + row)))
             .or_else(|| self.restart_rect().contains(p).then_some(Item::Restart))
             .or_else(|| self.shutdown_rect().contains(p).then_some(Item::Shutdown))
     }
@@ -293,6 +325,17 @@ impl Launcher {
                 },
                 _ => Outcome::Consumed,
             },
+            PointerKind::Scroll(notches) => {
+                let rows = self.visible_rows();
+                let max = self.matches.len().saturating_sub(rows);
+                let next = (self.scroll as isize - notches as isize).clamp(0, max as isize) as usize;
+                if next != self.scroll {
+                    self.scroll = next;
+                    self.hover = None;
+                    damage(self.panel);
+                }
+                Outcome::Consumed
+            }
             PointerKind::ButtonDown(Button::Left) => match self.item_at(p) {
                 Some(item) => {
                     damage(self.extent());
@@ -326,6 +369,7 @@ impl Launcher {
                 }
                 self.selected = (self.selected + 1) % count;
                 self.hover = Some(Item::App(self.selected));
+                self.ensure_visible();
                 damage(self.panel);
             }
             Key::Up => {
@@ -334,6 +378,19 @@ impl Launcher {
                 }
                 self.selected = (self.selected + count - 1) % count;
                 self.hover = Some(Item::App(self.selected));
+                self.ensure_visible();
+                damage(self.panel);
+            }
+            Key::PageDown | Key::PageUp => {
+                if count == 0 {
+                    return Outcome::Consumed;
+                }
+                let page = self.visible_rows().saturating_sub(1).max(1);
+                let step = page.min(count);
+                self.selected =
+                    if ev.key == Key::PageDown { (self.selected + step).min(count - 1) } else { self.selected.saturating_sub(step) };
+                self.hover = Some(Item::App(self.selected));
+                self.ensure_visible();
                 damage(self.panel);
             }
             Key::Enter | Key::KeypadEnter => {
@@ -349,22 +406,24 @@ impl Launcher {
                 }
             }
             Key::Backspace => {
+                let before = self.extent();
                 if ev.modifiers.ctrl() {
                     self.query.clear();
                 } else {
                     self.query.pop();
                 }
                 self.filter();
-                damage(self.panel);
+                damage(before.union(&self.extent()));
             }
             _ => {
                 if let Some(ch) = ev.character
                     && !ch.is_control()
                     && self.query.len() + ch.len_utf8() <= 48
                 {
+                    let before = self.extent();
                     self.query.push(ch);
                     self.filter();
-                    damage(self.panel);
+                    damage(before.union(&self.extent()));
                 }
             }
         }
@@ -377,11 +436,12 @@ impl Launcher {
             .apps
             .iter()
             .filter(|kind| kind.name().to_ascii_lowercase().contains(&query) || kind.description().to_ascii_lowercase().contains(&query))
-            .take(MAX_ROWS)
             .cloned()
             .collect();
+        self.scroll = 0;
         self.selected = 0;
         self.hover = (!self.matches.is_empty()).then_some(Item::App(0));
+        self.resize();
         crate::log::info!("desktop", "launcher search \"{}\" matches={}", self.query, self.matches.len());
     }
 
@@ -418,13 +478,15 @@ impl Launcher {
         {
             let mut c = outer.clipped(shown);
 
-            // Header.
+            // Header: the mark and product name on one line, the search field
+            // on the next. They must not overlap at any scale, so each gets its
+            // own band inside the header.
             let header = Rect::new(self.panel.x + PADDING, self.panel.y + PADDING, WIDTH - 2 * PADDING, HEADER_H - 6);
-            icons::draw_logo(&mut c, Rect::new(header.x + 4, header.y + 8, 40, 40), theme);
-            c.draw_text(Fonts::TITLE, Point::new(header.x + 56, header.y + 6), "StoatOS", palette::text());
+            icons::draw_logo(&mut c, Rect::new(header.x + 4, header.y + 3, 32, 32), theme);
+            c.draw_text(Fonts::TITLE, Point::new(header.x + 46, header.y + 2), "StoatOS", palette::text());
             // A real search field, rather than a line of hint text: the whole
             // header now says what the keyboard does and where typing goes.
-            let search = Rect::new(header.x + 4, header.y + 28, header.w - 8, 22);
+            let search = Rect::new(header.x + 4, header.y + 34, header.w - 8, 22);
             c.fill_rounded_rect(search, metrics::CONTROL_RADIUS, Color::BLACK.with_alpha(38));
             c.stroke_rounded_rect(
                 search,
@@ -444,22 +506,35 @@ impl Launcher {
             );
             separator(&mut c, header.x, header.bottom() + 2, header.w);
 
-            // Application rows.
-            for (i, kind) in self.matches.iter().enumerate() {
-                let row = self.row_rect(i);
+            // Application rows. Only the visible window of matches is drawn;
+            // `hover` and `selected` index the full match list.
+            let rows = self.visible_rows();
+            for (visible, (i, kind)) in self.matches.iter().enumerate().skip(self.scroll).take(rows).enumerate() {
+                let row = self.row_rect(visible);
                 if self.hover == Some(Item::App(i)) {
                     c.fill_rounded_rect(row, metrics::RADIUS_LG, theme.accent.with_alpha(30));
                     c.stroke_rounded_rect(row, metrics::RADIUS_LG, 1, theme.accent.with_alpha(90));
                     c.fill_rounded_rect(Rect::new(row.x, row.y + 7, 3, row.h - 14), 1, theme.accent);
                 }
-                let icon_rect = Rect::new(row.x + 10, row.y + (row.h - 36) / 2, 36, 36);
+                let icon_rect = Rect::new(row.x + 10, row.y + (row.h - 32) / 2, 32, 32);
                 match kind {
                     Entry::Installed { icon: Some(icon), .. } => icons::draw_rgba(&mut c, icon.width, icon.height, &icon.rgba, icon_rect),
                     _ => icons::draw_app_icon(&mut c, kind.icon(), icon_rect, theme),
                 }
-                c.draw_text(Fonts::BODY_MEDIUM, Point::new(row.x + 58, row.y + 5), kind.name(), palette::text());
-                c.draw_text(Fonts::SMALL, Point::new(row.x + 58, row.y + 23), kind.description(), palette::text_dim());
-                if kind.record().is_some_and(|record| self.pinned.contains(&record)) {
+                let pinned = kind.record().is_some_and(|record| self.pinned.contains(&record));
+                // Package descriptions can be any length. Clip them to the
+                // space this row actually owns instead of running under the
+                // Pinned tag and the panel edge.
+                let text_w = (row.right() - (row.x + 54) - if pinned { 58 } else { 4 }).max(40);
+                c.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(row.x + 54, row.y + 3, text_w, 16), Align::Left, kind.name(), palette::text());
+                c.draw_text_in(
+                    Fonts::SMALL,
+                    Rect::new(row.x + 54, row.y + 20, text_w, 14),
+                    Align::Left,
+                    kind.description(),
+                    palette::text_dim(),
+                );
+                if pinned {
                     let tag = Rect::new(row.right() - 54, row.y + (row.h - 18) / 2, 46, 18);
                     c.fill_rounded_rect(tag, metrics::RADIUS_SM, theme.accent.with_alpha(60));
                     c.draw_text_in(Fonts::CAPTION, tag, stoat_gfx::font::Align::Center, "Pinned", palette::text());
@@ -470,8 +545,17 @@ impl Launcher {
                 let (cx, cy) = (row.x + 22, row.y + 17);
                 c.stroke_circle_fx(cx * 16 + 8, cy * 16 + 8, 8 * 16, 32, palette::text_faint());
                 c.stroke_line(Point::new(cx + 7, cy + 7), Point::new(cx + 12, cy + 12), 2, palette::text_faint());
-                c.draw_text(Fonts::BODY_MEDIUM, Point::new(row.x + 44, row.y + 7), "No matching applications", palette::text_dim());
-                c.draw_text(Fonts::SMALL, Point::new(row.x + 44, row.y + 24), "Try a different name, or press Esc", palette::text_faint());
+                c.draw_text(Fonts::BODY_MEDIUM, Point::new(row.x + 44, row.y + 3), "No matching applications", palette::text_dim());
+                c.draw_text(Fonts::SMALL, Point::new(row.x + 44, row.y + 20), "Try a different name, or press Esc", palette::text_faint());
+            } else if self.matches.len() > rows {
+                // A slim scroll thumb says there is more than one screenful.
+                let track = Rect::new(self.panel.right() - 5, self.panel.y + PADDING + HEADER_H, 2, rows as i32 * ROW_H - 4);
+                c.fill_rect(track, Color::WHITE.with_alpha(22));
+                let total = self.matches.len() as i32;
+                let thumb_h = (track.h * rows as i32 / total).max(16);
+                let travel = (track.h - thumb_h).max(1);
+                let thumb_y = track.y + travel * self.scroll as i32 / (total - rows as i32).max(1);
+                c.fill_rounded_rect(Rect::new(track.x, thumb_y, track.w, thumb_h), 1, Color::WHITE.with_alpha(96));
             }
 
             // Power actions.

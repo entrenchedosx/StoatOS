@@ -4152,3 +4152,35 @@ the boot ELF/initramfs byte-identical at 3,231,072 / 1,515,520 bytes. Browser
 remains **BLOCKED** by the missing `build/ext/gecko-build/dist/bin/js`. Product
 initramfs 1,480 KiB against the unchanged 2,856 KiB budget. Raw runs and logs:
 `docs/evidence/phase75-launch-damage-precision/`.
+
+## Phase 76: product hardening and launcher usability (6 December 2026)
+
+The launcher kept only the first 12 entries while the product ships 14 built-in
+applications, so Image Viewer and PDF Reader were absent from the default list
+and could only be started by typing their names. Rows now size themselves from
+the taskbar position (14 rows, 680 px panel, 39 px pitch at 1280x800), all
+built-ins are visible, and installed applications beyond one screenful scroll
+with the wheel, PageUp/PageDown or the arrow keys. Row text is clipped to the
+width it owns, space is reserved for the Pinned tag, and the header places the
+mark and title on one band and the search field on the next instead of
+overlapping them. Shipped package descriptions were shortened to match the
+built-in one-line text.
+
+The full-screen StoatGlass comparison scene is now behind the `glass-lab` Cargo
+feature. A product build compiles the 238-line diagnostic out and has no
+`Ctrl+Alt+G` binding; `cargo xtask glasslab` still builds the image with the
+feature. The desktop tooltip path no longer unwraps a value it has only just
+checked, and Settings is described as "Appearance, desktop and mouse".
+
+The boot ELF is **3,226,376 bytes**, 4,696 bytes smaller than Phase 75's
+3,231,072, while the initramfs is byte-identical at 1,515,520 bytes (1,480 KiB)
+against the unchanged 2,856 KiB budget. Final-tree gates: build **PASS**, host
+**804/0 across 29 suites**, UX **389/0**, screenshot scenario **22/0**, visual
+**5/0**, boot limit **8/0** at 128 MiB, and package flow **102/0** with the boot
+ELF and initramfs byte-identical through install, update, removal and reboot.
+Browser remains **BLOCKED** by the pre-existing missing
+`build/ext/gecko-build/dist/bin/js`; `apps`, `adversarial` and `app-store` were
+not rerun because this pass does not touch their paths. The launcher was
+inspected in the captured frame `docs/evidence/phase76-product-hardening/launcher.png`.
+Repository-wide `cargo fmt --all -- --check` still reports pre-existing
+formatting in unrelated files; the launcher file itself is formatted.
