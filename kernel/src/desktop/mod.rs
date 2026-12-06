@@ -69,6 +69,8 @@ use stoat_util::datetime::DateTime;
 use stoat_util::dockpins::{self, PinRecord};
 use stoat_vfs::{VfsError, path};
 
+use crate::ui::wallpaper::WallpaperStyle;
+
 use crate::apps::{AppKind, Request};
 use crate::drivers::ps2;
 use crate::ui::cursor::{CursorKind, Cursors};
@@ -122,6 +124,9 @@ pub struct Desktop {
     screen: Rect,
     settings: Settings,
     applied: Settings,
+    /// Picture slot revision last rendered, so replacing the picture while the
+    /// style stays `Picture` still repaints the desktop.
+    picture_generation: u64,
     theme: Theme,
     wallpaper: Surface,
     cursors: Cursors,
@@ -218,6 +223,28 @@ macro_rules! env {
     };
 }
 
+/// Renders the wallpaper the settings ask for. A user picture is read from the
+/// kernel-owned slot, decoded by the same bounded JPEG decoder the Image Viewer
+/// used, and logged with its real source dimensions; a missing or damaged file
+/// falls back to Forest rather than leaving a blank desktop.
+fn wallpaper_surface(size: Size, settings: &Settings, theme: &Theme) -> Surface {
+    if settings.wallpaper == WallpaperStyle::Picture {
+        match crate::fs::with(|vfs| vfs.read_file(wallpaper::PICTURE_PATH)) {
+            Ok(bytes) => match wallpaper::render_picture(size, &bytes) {
+                Ok((surface, width, height)) => {
+                    crate::log::info!("desktop", "wallpaper picture path={} image={width}x{height}", wallpaper::PICTURE_PATH);
+                    return surface;
+                }
+                Err(error) => crate::log::warn!("desktop", "wallpaper picture refused: {error}"),
+            },
+            Err(error) => crate::log::warn!("desktop", "wallpaper picture unreadable: {error}"),
+        }
+        crate::log::warn!("desktop", "wallpaper picture unavailable, using Forest");
+        return wallpaper::render(size, WallpaperStyle::Forest, theme, taskbar::HEIGHT);
+    }
+    wallpaper::render(size, settings.wallpaper, theme, taskbar::HEIGHT)
+}
+
 impl Desktop {
     pub fn new(screen: Size, settings: Settings) -> Self {
         // The same-frame cache check is a deterministic fixture: springs that
@@ -239,7 +266,7 @@ impl Desktop {
         let anchor_top = taskbar.rect().y;
         let work_area = Rect::new(0, taskbar::PANEL_HEIGHT, screen.w, anchor_top - taskbar::PANEL_HEIGHT);
         let started = crate::time::uptime_ms();
-        let wallpaper = wallpaper::render(screen, settings.wallpaper, &theme, taskbar::HEIGHT);
+        let wallpaper = wallpaper_surface(screen, &settings, &theme);
         // The display's back buffer is the same size as the wallpaper.
         crate::accounting::DESKTOP_FIXED_BYTES.store(wallpaper.pixels().len() as u64 * 8, core::sync::atomic::Ordering::Relaxed);
         crate::log::info!("desktop", "wallpaper \"{}\" rendered in {} ms", settings.wallpaper.name(), crate::time::uptime_ms() - started);
@@ -259,6 +286,7 @@ impl Desktop {
             screen: Rect::new(0, 0, screen.w, screen.h),
             applied: settings.clone(),
             settings,
+            picture_generation: settings_channel::picture_generation(),
             theme,
             wallpaper,
             cursors: Cursors::new(),
@@ -1341,7 +1369,7 @@ impl Desktop {
     fn refresh_desktop(&mut self) {
         self.shortcuts.refresh();
         let size = Size::new(self.screen.w, self.screen.h);
-        self.wallpaper = wallpaper::render(size, self.settings.wallpaper, &self.theme, taskbar::HEIGHT);
+        self.wallpaper = wallpaper_surface(size, &self.settings, &self.theme);
         // Everything behind the windows was redrawn: every cached glass body
         // now refracts pixels that no longer exist.
         self.wm.invalidate_glass();
@@ -1495,7 +1523,7 @@ impl Desktop {
             self.submission = Some(generation);
             self.announce = true;
         }
-        if self.settings != self.applied {
+        if self.settings != self.applied || settings_channel::picture_generation() != self.picture_generation {
             self.apply_settings(now_ms);
         }
         if self.announce {
@@ -1565,10 +1593,13 @@ impl Desktop {
     fn apply_settings(&mut self, now_ms: u64) {
         let old = core::mem::replace(&mut self.applied, self.settings.clone());
         let new = self.settings.clone();
-        if new.accent != old.accent || new.wallpaper != old.wallpaper || new.light != old.light {
+        let picture = settings_channel::picture_generation();
+        let picture_changed = picture != self.picture_generation;
+        self.picture_generation = picture;
+        if new.accent != old.accent || new.wallpaper != old.wallpaper || new.light != old.light || picture_changed {
             self.theme = new.theme();
             let screen = Size::new(self.screen.w, self.screen.h);
-            self.wallpaper = wallpaper::render(screen, new.wallpaper, &self.theme, taskbar::HEIGHT);
+            self.wallpaper = wallpaper_surface(screen, &new, &self.theme);
             self.wm.invalidate_all();
             self.wm.invalidate_glass();
             self.taskbar.invalidate_panel();

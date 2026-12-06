@@ -98,6 +98,18 @@ pointer chevrons while the keyboard's Left/Right brings the selected page into
 view; Settings renders each thumbnail once per card size/accent and caches it.
 Changing the accent updates the shell wallpaper without a restart.
 
+A person's own picture joins that strip once it exists. From the Image Viewer,
+**Set wallpaper** hands the open JPEG to the kernel (`SET_WALLPAPER`, ABI 1.23);
+the kernel decodes it with the same bounded `stoat_gfx::jpeg` decoder the viewer
+used, copies it to `/home/stoat/.wallpaper.jpg` and selects `Picture` through the
+normal settings file, so the desktop redraws immediately and the choice survives
+a reboot. Settings appends **Your picture** as the tenth card on the second page
+(five per page is unchanged) while the slot exists or is selected, and selecting
+any built-in style afterwards reverts the desktop without deleting the picture,
+which stays available to pick again. The picture is read and sampled at desktop
+size on every apply; the log records the path and real source dimensions. PNG
+and BMP files remain viewable but only baseline JPEG is accepted as wallpaper.
+
 ## Design tokens and motion
 
 `kernel/src/ui/theme.rs` is the single token surface for the shell, the

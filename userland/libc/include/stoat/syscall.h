@@ -163,6 +163,7 @@ struct stoat_recvfrom2 {
  * byte ranges; an empty argument range means no argument. Requires the LAUNCH
  * capability. The launched package receives no capability. */
 #define STOAT_SYS_LAUNCH_PACKAGE 137
+#define STOAT_SYS_SET_WALLPAPER 138
 static inline long stoat_syscall(long number, long a, long b, long c, long d);
 static inline int stoat_set_gs_base(void *base)
 {

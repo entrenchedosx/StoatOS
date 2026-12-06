@@ -96,7 +96,10 @@ pub mod caps {
     pub const SETTINGS: u32 = 1 << 2;
     /// Ask the shell to open applications.
     pub const LAUNCH: u32 = 1 << 3;
-    pub const ALL: u32 = KILL_ANY | POWER | SETTINGS | LAUNCH;
+    /// Make a picture the desktop wallpaper (ABI 1.23). The kernel validates
+    /// and copies the file; the app never writes settings directly.
+    pub const WALLPAPER: u32 = 1 << 4;
+    pub const ALL: u32 = KILL_ANY | POWER | SETTINGS | LAUNCH | WALLPAPER;
 
     /// Capabilities the desktop grants to the application it launches as `kind`.
     pub const fn for_app(kind: u32) -> u32 {
@@ -105,6 +108,9 @@ pub mod caps {
             app_kind::FILES => LAUNCH,
             app_kind::SETTINGS => SETTINGS,
             app_kind::PROCESSES => KILL_ANY,
+            // The Image Viewer's Set wallpaper action submits a picture the
+            // person already opened; it cannot change any other setting.
+            app_kind::IMAGE_VIEWER => WALLPAPER,
             // Stoat Code starts the compiler and the built program with the
             // ordinary SPAWNV call, which needs no capability.
             app_kind::CODE => 0,

@@ -8,7 +8,7 @@
 StoatOS is an x86-64 operating system written from scratch in Rust. It boots
 through UEFI with Limine, runs its own kernel and drivers, and starts a graphical
 desktop with isolated Ring 3 applications. The workspace version is **3.1.0**
-and the userspace ABI is **1.22**.
+and the userspace ABI is **1.23**.
 
 ![StoatOS desktop running in QEMU](docs/images/stoatos/desktop.png)
 

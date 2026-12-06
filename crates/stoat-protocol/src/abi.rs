@@ -11,7 +11,7 @@
 //! use the Linux x86-64 values, which keeps ported source code unchanged.
 
 pub const ABI_MAJOR: u32 = 1;
-pub const ABI_MINOR: u32 = 22;
+pub const ABI_MINOR: u32 = 23;
 
 /// Syscall numbers added by ABI 1.1.
 pub mod syscall {
@@ -168,8 +168,14 @@ pub mod syscall {
     /// package still runs with no capabilities of its own.
     pub const LAUNCH_PACKAGE: u64 = 137;
 
+    /// ABI 1.23: make a picture the desktop wallpaper. `path` names a baseline
+    /// JPEG the caller can read; the kernel validates and copies it to the
+    /// user's wallpaper file, then applies it through the desktop settings.
+    /// Requires the WALLPAPER capability.
+    pub const SET_WALLPAPER: u64 = 138;
+
     /// Every ABI 1.x call with its C-header name, for the consistency test.
-    pub const ALL: [(&str, u64); 81] = [
+    pub const ALL: [(&str, u64); 82] = [
         ("ABI_INFO", ABI_INFO),
         ("OPEN", OPEN),
         ("CLOSE", CLOSE),
@@ -251,6 +257,7 @@ pub mod syscall {
         ("TRACE_KILL", TRACE_KILL),
         ("SET_GS_BASE", SET_GS_BASE),
         ("LAUNCH_PACKAGE", LAUNCH_PACKAGE),
+        ("SET_WALLPAPER", SET_WALLPAPER),
     ];
 }
 

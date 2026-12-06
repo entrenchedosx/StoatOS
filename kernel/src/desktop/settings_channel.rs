@@ -5,9 +5,11 @@
 //! looks, so a dragged slider cannot queue unbounded work.
 
 use alloc::string::String;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::settings::Settings;
 use crate::sync::SpinLock;
+use crate::ui::wallpaper::WallpaperStyle;
 
 /// Largest settings text a client may submit.
 pub const MAX_SUBMISSION: usize = 1024;
@@ -20,6 +22,15 @@ struct Shared {
 }
 
 static SHARED: SpinLock<Shared> = SpinLock::new("settings", Shared { applied: String::new(), pending: None, generation: 0 });
+
+/// Bumped whenever a new picture is installed. Wallpaper settings can stay
+/// identical (Picture -> a different Picture), so the desktop compares this
+/// counter instead of only the settings text.
+static PICTURE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub fn picture_generation() -> u64 {
+    PICTURE_GENERATION.load(Ordering::Acquire)
+}
 
 /// The settings now in force, as config text (what `SETTINGS_GET` returns).
 pub fn applied_text() -> String {
@@ -54,6 +65,20 @@ pub fn submit(text: &str) -> Result<u64, SubmitError> {
     shared.generation += 1;
     let generation = shared.generation;
     shared.pending = Some((parsed, generation));
+    Ok(generation)
+}
+
+/// Applies the picture the kernel has just installed in the user's wallpaper
+/// slot. The selection goes through the same settings text and persistence as
+/// every other appearance change; only the kernel writes the slot itself.
+pub fn submit_picture() -> Result<u64, SubmitError> {
+    let mut next = {
+        let shared = SHARED.lock();
+        shared.pending.as_ref().map_or_else(|| Settings::from_config_text(&shared.applied), |(pending, _)| pending.clone())
+    };
+    next.wallpaper = WallpaperStyle::Picture;
+    let generation = submit(&next.to_config_text())?;
+    PICTURE_GENERATION.fetch_add(1, Ordering::AcqRel);
     Ok(generation)
 }
 

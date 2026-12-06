@@ -4266,3 +4266,46 @@ out at 20 s on a loaded host while other gates were running, so it is not used
 as evidence; `bootlimit` was not rerun because the 128 MiB contract and module
 budget are unchanged. Raw numbers and hashes:
 `docs/evidence/phase78-wallpapers/`.
+
+## Phase 79: a user picture as the desktop wallpaper (6 December 2026)
+
+The Image Viewer can now make the baseline JPEG it has open the wallpaper. A
+new ABI 1.23 call, `SET_WALLPAPER` (138), requires the new `WALLPAPER` capability
+(bit 4), which is granted to the Image Viewer's process identity only. The
+kernel reads the file off the scheduler lock, decodes it with the same bounded
+`stoat_gfx::jpeg` decoder the viewer used, refuses anything that is not a
+baseline JPEG or is larger than 16 MiB, copies the bytes to
+`/home/stoat/.wallpaper.jpg`, and submits `wallpaper = Picture` through the
+existing settings channel. The desktop decodes the copy into its background
+cache and logs `wallpaper picture path=… image=WxH`; a missing or damaged file
+falls back to Forest and is logged.
+
+Settings appends **Your picture** as a tenth card, slot five of the second page,
+while the slot exists or is selected. The strip still pages five at a time and
+the Settings window and vertical layout are unchanged. Selecting a built-in
+style reverts without deleting the picture, which can be selected again. The
+selection persists in `stoat-desktop.conf` like every built-in style and is
+restored at boot; the picture itself is one fixed kernel-owned slot.
+
+The UX gate drives the real path: `photo.jpg` is opened from Pictures through
+Files, **Set wallpaper** is clicked, and the serial log shows
+`viewer: wallpaper set`, `desktop: wallpaper picture … image=32x24` and
+`wallpaper Picture`. It then selects Midnight, re-selects **Your picture** from
+page two and selects Midnight again. The same run still passes the nine built-in
+cards and page chevrons. Picker unit tests keep both tab orders (23 stops
+without a picture, 24 with it), and the live G8 pass clicks Midnight, the third
+card of page one - the same control the standalone click-the-third-card gate
+uses.
+
+Final-tree checks: `cargo xtask build` **PASS**; `cargo xtask test` **813/0**;
+`cargo xtask ux --tcg --mem 512` **396/0**, including the second boot;
+`cargo xtask apps --tcg --mem 512` **68/0**; `cargo xtask image` **PASS**. The
+final image has a **3,129,160-byte** boot ELF and a **1,534,464-byte (1,498 KiB)**
+initramfs against the unchanged **2,856 KiB** `MODULE_BUDGET_KIB`, leaving
+1,358 KiB of headroom; the reported boot payload is 4,554 KiB.
+
+Limitations: only baseline JPEG is accepted as wallpaper (PNG and BMP remain
+view-only); there is one fixed picture slot rather than a gallery; a picture
+that disappears after selection is logged and falls back to Forest while the
+stored selection is left intact. Raw log lines, hashes and sizes:
+`docs/evidence/phase79-user-wallpaper/`.

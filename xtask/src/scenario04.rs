@@ -1834,6 +1834,21 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
             format!("pixel=({x},{y}) actual={actual:?} expected={expected:?}"),
         );
     }
+    // The open picture can become the desktop wallpaper. The viewer only asks
+    // the kernel; the kernel validates the JPEG, copies it into the user's
+    // wallpaper slot and the desktop switches to the Picture style.
+    focus(&mut d, jpg_window)?;
+    let (viewer_x, viewer_y, _, _) = d.frame(jpg_window)?;
+    let viewer_client = (viewer_x + 1, viewer_y + d.layout.title_h);
+    let mark = d.mark();
+    d.click_at((viewer_client.0 + 322 + 58, viewer_client.1 + 9 + 15))?;
+    d.expect("V6b Set wallpaper hands the open JPEG to the kernel", mark, &format!("viewer: wallpaper set path={PICTURES}/photo.jpg"));
+    d.expect(
+        "V6b the desktop decodes the copied picture from the user wallpaper slot",
+        mark,
+        "desktop: wallpaper picture path=/home/stoat/.wallpaper.jpg image=32x24",
+    );
+    d.expect("V6b the desktop switches to the user picture", mark, "wallpaper Picture");
     focus(&mut d, jpg_window)?;
     let mark = d.mark();
     d.qmp.send_key(&["alt", "f4"], 60)?;
@@ -2361,9 +2376,11 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let settings = crate::scenario03::open_window(&mut d, terminal, "open settings", "Settings")?;
     focus(&mut d, settings)?;
     let mark = d.mark();
-    // Tab visits the light switch, seven accents, nine wallpapers and five
-    // transparency levels before Reduce animations.
-    for _ in 0..23 {
+    // Tab visits the light switch, seven accents, the nine built-in wallpapers,
+    // the user picture set in V6b and five transparency levels before Reduce
+    // animations. The picture is one more stop only because it now exists; the
+    // nine built-ins keep their order and pages.
+    for _ in 0..24 {
         d.qmp.send_key(&["tab"], 40)?;
     }
     d.qmp.send_key(&["spc"], 40)?;
@@ -2408,6 +2425,41 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.qmp.send_key(&["spc"], 40)?;
     d.expect("G2 Space switches it off again", mark, "desktop: reduced motion off");
     d.shot("04-11-settings-keyboard")?;
+
+    // The strip now has a tenth entry: the picture installed from the Image
+    // Viewer. It lives on the second page in the fifth slot, so the page still
+    // holds five cards and the window does not grow. Selecting it re-renders the
+    // desktop from the copied file; selecting Midnight afterwards persists a
+    // built-in style again and leaves the picture available to re-select.
+    let (frame_x, frame_y, frame_w, _) = d.frame(settings)?;
+    let client = (frame_x + 1, frame_y + d.layout.title_h);
+    let client_w = frame_w - 2;
+    let card_w = ((client_w - 2 * 28 - 2 * (20 + 6) - 4 * 12) / 5).clamp(56, 170);
+    let chevron = |right: bool| (if right { client.0 + client_w - 28 - 10 } else { client.0 + 28 + 10 }, client.1 + 142 + 38);
+    let first_card = (client.0 + 28 + 20 + 6 + card_w / 2, client.1 + 142 + 38);
+    let midnight_card = (first_card.0 + 2 * (card_w + 12), first_card.1);
+    let picture_card = (first_card.0 + 4 * (card_w + 12), first_card.1);
+    // Settings opens on the picture's page because Picture is current. Revert
+    // to Midnight first, then select the picture again from the strip; clicking
+    // the already-current style would correctly do nothing and prove less.
+    let mark = d.mark();
+    d.click_at(chevron(true))?;
+    d.click_at(midnight_card)?;
+    d.expect("G8 a built-in style still reverts the desktop", mark, "wallpaper Midnight");
+    let mark = d.mark();
+    d.click_at(chevron(true))?;
+    d.click_at(picture_card)?;
+    d.expect("G8 Settings lists the user picture as a selectable tenth entry", mark, "wallpaper Picture");
+    d.expect(
+        "G8 selecting it re-renders the desktop from the decoded picture",
+        mark,
+        "desktop: wallpaper picture path=/home/stoat/.wallpaper.jpg image=32x24",
+    );
+    let mark = d.mark();
+    d.click_at(chevron(false))?;
+    d.click_at(midnight_card)?;
+    d.expect("G8 a built-in style can be selected again afterwards", mark, "wallpaper Midnight");
+
     let mark = d.mark();
     d.qmp.send_key(&["alt", "f4"], 40)?;
     d.expect("G3 Alt+F4 closes Settings", mark, &format!("wm: close window {settings}"));

@@ -161,6 +161,16 @@ mod tests {
     }
 
     #[test]
+    fn a_user_picture_is_persisted_through_the_same_wallpaper_setting() {
+        let settings = Settings { wallpaper: WallpaperStyle::Picture, ..Settings::default() };
+        let text = settings.to_config_text();
+        assert!(text.contains("wallpaper = Picture"), "{text}");
+        assert_eq!(Settings::from_config_text(&text), settings);
+        let reverted = Settings { wallpaper: WallpaperStyle::Midnight, ..settings.clone() };
+        assert_eq!(Settings::from_config_text(&reverted.to_config_text()), reverted);
+    }
+
+    #[test]
     fn old_config_files_and_nonsense_fall_back_to_defaults() {
         let old = Settings::from_config_text("accent=2\nclock_24h=false\n");
         assert_eq!(old.glass, GlassQuality::Auto);

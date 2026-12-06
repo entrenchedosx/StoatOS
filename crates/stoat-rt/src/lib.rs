@@ -53,6 +53,7 @@ pub mod number {
     pub const WINDOW_CANCEL_CLOSE: usize = 39;
     pub const SETTINGS_GET: usize = 40;
     pub const SETTINGS_SET: usize = 41;
+    pub const SET_WALLPAPER: usize = 138;
     pub const PROCESS_MESSAGES: usize = 42;
     pub const SURFACE_MAP: usize = 43;
     pub const SURFACE_PRESENT: usize = 44;
@@ -364,6 +365,12 @@ pub fn settings_get(output: &mut [u8]) -> Result<usize> {
 /// revision number the change will be announced with.
 pub fn settings_set(text: &str) -> Result<usize> {
     call(number::SETTINGS_SET, text.as_ptr() as usize, text.len(), 0, 0)
+}
+/// Makes a baseline JPEG the desktop wallpaper (requires the WALLPAPER
+/// capability). The kernel copies the file into the user's wallpaper slot, so
+/// later edits or deletion of the source do not break the desktop.
+pub fn set_wallpaper(path: &str) -> Result<usize> {
+    call(number::SET_WALLPAPER, path.as_ptr() as usize, path.len(), 0, 0)
 }
 /// Status lines graphical processes published with GUI_TEXT, as records of
 /// `pid`, newline, message, then the ASCII record separator 0x1E.

@@ -4080,6 +4080,28 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                 }
                 Ok(woken as i64)
             }
+            138 => {
+                require(&s, caps::WALLPAPER)?;
+                let source = user_path(&s, a, b)?;
+                // Off the scheduler lock: read the chosen file, prove the shared
+                // JPEG decoder accepts it, copy it into the one kernel-owned
+                // wallpaper slot, then submit the selection through the same
+                // settings channel every appearance change uses.
+                s.defer_fs(
+                    i,
+                    Box::new(move || {
+                        let result = crate::fs::with(|vfs| vfs.read_file(&source)).map_err(fs_error).and_then(|bytes| {
+                            if bytes.len() > 16 * 1024 * 1024 {
+                                return Err(-27);
+                            }
+                            crate::ui::wallpaper::picture_dimensions(&bytes).map_err(|_| -22)?;
+                            crate::fs::write_file(crate::ui::wallpaper::PICTURE_PATH, &bytes).map_err(fs_error)?;
+                            crate::desktop::settings_channel::submit_picture().map_err(|_| -22)
+                        });
+                        FsOutcome::Done(result.map(|generation| generation as i64))
+                    }),
+                )
+            }
             41 => {
                 require(&s, caps::SETTINGS)?;
                 if b > crate::desktop::settings_channel::MAX_SUBMISSION as u64 {

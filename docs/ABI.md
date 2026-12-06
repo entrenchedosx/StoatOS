@@ -1,7 +1,13 @@
-# StoatOS userspace ABI 1.22
+# StoatOS userspace ABI 1.23
 
 ABI **major version 1** is unchanged: syscall 0 still returns `1`, and every call
 and number of version 1.0 (0-56) keeps its arguments, results and behaviour.
+**Minor version 23** adds call 138, `SET_WALLPAPER`; see
+[ABI 1.23](#abi-123-user-picture-wallpaper) below. The Image Viewer uses it to
+make the picture the person opened the desktop wallpaper. It requires the new
+`WALLPAPER` capability (bit 4), which only the Image Viewer's process identity
+receives; the kernel validates and copies the file, so an application can never
+write arbitrary wallpaper metadata or another app's settings.
 **Minor version 22** adds call 137, `LAUNCH_PACKAGE`, with feature bit 31
 (`PACKAGE_LAUNCH`); see [ABI 1.22](#abi-122-installed-package-launch) below.
 It starts a signed installed package by id with an optional path argument and
@@ -1296,6 +1302,34 @@ not implemented. Closing the last descriptor releases the timer.
 
 `mremaptest` and `timerfdtest` are the guest regression tests; both are part of
 the 67-check `cargo xtask ctest` run.
+
+## ABI 1.23: user picture wallpaper
+
+ABI minor version 23 adds one call. The nine built-in wallpaper styles are
+compiled in; this call lets the picture a person already opened in the Image
+Viewer become the tenth, personal style without giving applications the
+Settings capability or a way to name an arbitrary config value.
+
+| Call | Number | Arguments | Result |
+| --- | ---: | --- | --- |
+| `SET_WALLPAPER` | 138 | `path*`, `path_len` | Settings revision the change was queued with, or a negative error |
+
+`path` is a normalised user path in the same namespace rules as `OPEN`, and the
+caller needs `caps::WALLPAPER` (bit 4). The kernel reads the file off the
+scheduler lock, decodes it with the shared bounded `stoat_gfx::jpeg` decoder
+(the same one the viewer used to display it), and rejects anything that is not
+a baseline JPEG or is larger than 16 MiB. A valid picture is copied to
+`/home/stoat/.wallpaper.jpg`; the source file can then be edited or deleted
+without breaking the desktop. The kernel submits `wallpaper = Picture` through
+the ordinary settings channel, so the choice is persisted in
+`stoat-desktop.conf` like every built-in style and is restored on the next
+boot. If the file is later missing or damaged, the desktop logs it and falls
+back to Forest rather than leaving a blank backdrop.
+
+`WALLPAPER` is granted by process identity to `IMAGE_VIEWER` only. The PDF mode
+of the same executable has no such capability, and installed packages receive
+no capabilities. The viewer shows the action only for a JPEG it decoded
+successfully; PNG and BMP remain viewable but are not accepted as wallpaper.
 
 ## ABI 1.22: installed package launch
 

@@ -49,6 +49,7 @@ enum Target {
     Actual,
     ZoomOut,
     ZoomIn,
+    Wallpaper,
 }
 
 #[derive(Clone, Copy)]
@@ -59,6 +60,7 @@ struct Layout {
     actual: Rect,
     zoom_out: Rect,
     zoom_in: Rect,
+    wallpaper: Rect,
     view: Rect,
     status: Rect,
 }
@@ -74,12 +76,15 @@ impl Layout {
             actual: button(PAD + 184, 58),
             zoom_out: button(PAD + 248, 30),
             zoom_in: button(PAD + 284, 30),
+            wallpaper: button(PAD + 322, 116),
             view: Rect::new(0, TOOLBAR_H, size.w, view_h),
             status: Rect::new(0, size.h - STATUS_H, size.w, STATUS_H),
         }
     }
 
-    fn target_at(self, p: Point) -> Option<Target> {
+    /// `pictures` is false in the PDF mode of the same window, which has no
+    /// wallpaper action and must not claim a toolbar hit for one.
+    fn target_at(self, p: Point, pictures: bool) -> Option<Target> {
         for (rect, target) in [
             (self.previous, Target::Previous),
             (self.next, Target::Next),
@@ -87,7 +92,11 @@ impl Layout {
             (self.actual, Target::Actual),
             (self.zoom_out, Target::ZoomOut),
             (self.zoom_in, Target::ZoomIn),
+            (self.wallpaper, Target::Wallpaper),
         ] {
+            if target == Target::Wallpaper && !pictures {
+                continue;
+            }
             if rect.contains(p) {
                 return Some(target);
             }
@@ -105,6 +114,11 @@ pub struct ImageViewer {
     index: Option<usize>,
     image: Option<Surface>,
     image_size: Option<(u32, u32)>,
+    /// The open file is a baseline JPEG, the one format the wallpaper slot
+    /// accepts (it is what the shared bounded decoder supports for photos).
+    jpeg: bool,
+    /// Short result of the last Set wallpaper action, shown in the status bar.
+    notice: Option<String>,
     error: Option<String>,
     pdf: Option<PdfDocument>,
     pdf_page: usize,
@@ -129,6 +143,8 @@ impl ImageViewer {
             index: None,
             image: None,
             image_size: None,
+            jpeg: false,
+            notice: None,
             error: None,
             pdf: None,
             pdf_page: 0,
@@ -171,6 +187,8 @@ impl ImageViewer {
         self.index = None;
         self.image = None;
         self.image_size = None;
+        self.jpeg = false;
+        self.notice = None;
         self.error = None;
         self.pdf = None;
         self.pdf_render = None;
@@ -210,6 +228,7 @@ impl ImageViewer {
             Err(reason) => return self.fail(format!("Couldn't display {basename}: {reason}"), full),
         };
         crate::log::info!("viewer", "decoded path={} image={}x{} bytes={}", full, decoded.1, decoded.2, bytes.len());
+        self.jpeg = is_jpeg(&bytes);
         self.image_size = Some((decoded.1, decoded.2));
         self.image = Some(decoded.0);
         self.error = None;
@@ -229,6 +248,8 @@ impl ImageViewer {
         self.index = None;
         self.image = None;
         self.image_size = None;
+        self.jpeg = false;
+        self.notice = None;
         self.pdf = None;
         self.pdf_render = None;
         self.pdf_warnings.clear();
@@ -271,6 +292,8 @@ impl ImageViewer {
         self.error = Some(message);
         self.image = None;
         self.image_size = None;
+        self.jpeg = false;
+        self.notice = None;
         self.pdf_render = None;
         self.last_state.clear();
     }
@@ -407,6 +430,29 @@ impl ImageViewer {
             Target::Actual => self.set_actual(),
             Target::ZoomOut => self.zoom_by(-1),
             Target::ZoomIn => self.zoom_by(1),
+            Target::Wallpaper => self.set_wallpaper(),
+        }
+    }
+
+    /// Hands the open picture to the kernel, which validates and copies it into
+    /// the user's wallpaper slot before the desktop switches to it. The viewer
+    /// never writes settings itself; it only asks for the one wallpaper change.
+    fn set_wallpaper(&mut self) {
+        let Some(path) = self.current_path().map(str::to_string) else { return };
+        if !self.jpeg {
+            self.notice = Some(String::from("Only JPEG pictures can be wallpaper"));
+            crate::log::info!("viewer", "wallpaper refused path={} reason=not-jpeg", path);
+            return;
+        }
+        match stoat_rt::set_wallpaper(&path) {
+            Ok(revision) => {
+                self.notice = Some(String::from("Wallpaper set"));
+                crate::log::info!("viewer", "wallpaper set path={} revision={revision}", path);
+            }
+            Err(error) => {
+                self.notice = Some(String::from("Couldn't set wallpaper"));
+                crate::log::info!("viewer", "wallpaper failed path={} error={}", path, error.0);
+            }
         }
     }
 
@@ -445,11 +491,11 @@ impl ImageViewer {
         let layout = Layout::new(self.size);
         let p = Point::new(ev.x, ev.y);
         match ev.kind {
-            PointerKind::Move => self.hover = layout.target_at(p),
-            PointerKind::ButtonDown(Button::Left) => self.pressed = layout.target_at(p),
+            PointerKind::Move => self.hover = layout.target_at(p, self.kind != AppKind::PdfViewer),
+            PointerKind::ButtonDown(Button::Left) => self.pressed = layout.target_at(p, self.kind != AppKind::PdfViewer),
             PointerKind::ButtonUp(Button::Left) => {
                 if let Some(target) = self.pressed.take()
-                    && layout.target_at(p) == Some(target)
+                    && layout.target_at(p, self.kind != AppKind::PdfViewer) == Some(target)
                 {
                     self.activate(target);
                 }
@@ -652,6 +698,9 @@ impl App for ImageViewer {
         widgets::button(canvas, layout.actual, "100%", ButtonKind::Normal, state(Target::Actual), ctx.theme);
         widgets::button(canvas, layout.zoom_out, "−", ButtonKind::Normal, state(Target::ZoomOut), ctx.theme);
         widgets::button(canvas, layout.zoom_in, "+", ButtonKind::Normal, state(Target::ZoomIn), ctx.theme);
+        if self.kind != AppKind::PdfViewer {
+            widgets::button(canvas, layout.wallpaper, "Set wallpaper", ButtonKind::Normal, state(Target::Wallpaper), ctx.theme);
+        }
 
         canvas.fill_rect(layout.view, palette::surface_sunken());
         if let Some(error) = &self.error {
@@ -707,7 +756,7 @@ impl App for ImageViewer {
         }
 
         canvas.fill_rect(layout.status, palette::surface_raised());
-        let status = if let Some(error) = &self.error {
+        let mut status = if let Some(error) = &self.error {
             error.clone()
         } else if self.kind == AppKind::PdfViewer {
             match &self.pdf {
@@ -736,6 +785,10 @@ impl App for ImageViewer {
         } else {
             String::from("No picture open")
         };
+        if let Some(note) = &self.notice {
+            status.push_str(" · ");
+            status.push_str(note);
+        }
         canvas.draw_text_in(
             Fonts::SMALL,
             Rect::new(PAD, layout.status.y + 5, self.size.w - 2 * PAD, 18),
@@ -744,6 +797,13 @@ impl App for ImageViewer {
             if self.error.is_some() { palette::danger() } else { palette::text_dim() },
         );
     }
+}
+
+/// True for the baseline JPEG stream the shared decoder accepts. The wallpaper
+/// action checks this before asking the kernel, so a PNG or BMP gets an
+/// immediate, explained refusal instead of an error from the other side.
+fn is_jpeg(data: &[u8]) -> bool {
+    data.starts_with(&[0xFF, 0xD8])
 }
 
 /// Decodes the small, deliberately supported image set. Both decoders enforce
@@ -840,6 +900,26 @@ mod tests {
         assert_eq!((image.1, image.2), (2, 1));
         assert_eq!(image.0.get(0, 0), Some(0xffff_0000));
         assert_eq!(image.0.get(1, 0), Some(0xff00_00ff));
+    }
+
+    #[test]
+    fn wallpaper_button_is_hit_only_in_the_picture_mode() {
+        let layout = Layout::new(Size::new(720, 480));
+        let p = layout.wallpaper.centered(4, 4).origin();
+        let inside = Point::new(p.x + 2, p.y + 2);
+        assert_eq!(layout.target_at(inside, true), Some(Target::Wallpaper));
+        assert_eq!(layout.target_at(inside, false), None, "the PDF viewer has no wallpaper action");
+        assert_eq!(layout.target_at(layout.zoom_in.centered(4, 4).origin(), true), Some(Target::ZoomIn));
+    }
+
+    #[test]
+    fn a_jpeg_is_recognised_and_decodes_to_its_real_size() {
+        assert!(is_jpeg(&[0xFF, 0xD8, 0xFF, 0xE0]));
+        assert!(!is_jpeg(&[0x89, b'P', b'N', b'G']));
+        let photo = include_bytes!("../../../stoat-gfx/testdata/photo.jpg");
+        assert!(is_jpeg(photo));
+        let (_, width, height) = decode_image(photo).expect("the viewer decodes the wallpaper test photo");
+        assert_eq!((width, height), (32, 24));
     }
 
     #[test]

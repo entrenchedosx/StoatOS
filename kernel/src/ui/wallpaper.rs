@@ -32,7 +32,15 @@ pub enum WallpaperStyle {
     Rainforest,
     Meadow,
     Lagoon,
+    /// The person's own picture, copied to [`PICTURE_PATH`] by the Image
+    /// Viewer's Set wallpaper action. It is not in [`Self::ALL`]: the picker
+    /// only lists it when that file exists.
+    Picture,
 }
+
+/// The one picture slot. The kernel writes it when the person sets a wallpaper
+/// from the Image Viewer; Settings reads it for the entry and its preview.
+pub const PICTURE_PATH: &str = "/home/stoat/.wallpaper.jpg";
 
 /// The `(full, preview)` JPEGs for one photographic wallpaper. A build without
 /// the shell's full-wallpaper feature embeds the preview twice, which keeps the
@@ -71,6 +79,7 @@ impl WallpaperStyle {
             Self::Rainforest => "Rainforest",
             Self::Meadow => "Meadow",
             Self::Lagoon => "Lagoon",
+            Self::Picture => "Picture",
         }
     }
 
@@ -80,6 +89,9 @@ impl WallpaperStyle {
         }
         if name.eq_ignore_ascii_case("Graphite") {
             return Some(Self::Coast);
+        }
+        if name.eq_ignore_ascii_case("Picture") {
+            return Some(Self::Picture);
         }
         Self::ALL.into_iter().find(|style| style.name().eq_ignore_ascii_case(name))
     }
@@ -142,7 +154,7 @@ impl WallpaperStyle {
             // Photographic styles never reach this path: `render` decodes the
             // embedded JPEG. The Forest scene is the fallback if a decode ever
             // fails, so a damaged asset still paints a complete desktop.
-            Self::Coast | Self::Alpine | Self::Rainforest | Self::Meadow | Self::Lagoon => Self::Forest.scene(),
+            Self::Coast | Self::Alpine | Self::Rainforest | Self::Meadow | Self::Lagoon | Self::Picture => Self::Forest.scene(),
         }
     }
 }
@@ -213,6 +225,48 @@ pub fn render(size: Size, style: WallpaperStyle, theme: &Theme, _reserved_bottom
     let mut surface = Surface::new(size.w, size.h);
     paint_landscape(&mut surface.canvas(), Rect::new(0, 0, size.w, size.h), style, theme);
     surface
+}
+
+/// Decodes a user picture and samples it into a wallpaper surface, returning the
+/// source dimensions so the caller can log what is really on screen. The same
+/// bounded decoder the Image Viewer used to show the file handles the copy, so
+/// the wallpaper is the exact picture that was opened.
+/// Validates a picture without keeping its pixels: the kernel uses this before
+/// copying a file into the wallpaper slot, so a bad file never replaces a good
+/// wallpaper. Returns the decoded dimensions for the caller's log.
+pub fn picture_dimensions(bytes: &[u8]) -> Result<(i32, i32), &'static str> {
+    let image = stoat_gfx::jpeg::decode_jpeg(bytes).map_err(|_| "not a baseline JPEG")?;
+    Ok((image.width as i32, image.height as i32))
+}
+
+pub fn render_picture(size: Size, bytes: &[u8]) -> Result<(Surface, i32, i32), &'static str> {
+    let image = stoat_gfx::jpeg::decode_jpeg(bytes).map_err(|_| "not a baseline JPEG")?;
+    let width = image.width as i32;
+    let height = image.height as i32;
+    Ok((sample(size, &image.surface), width, height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picture_is_explicit_and_never_a_builtin_style() {
+        assert_eq!(WallpaperStyle::from_name("Picture"), Some(WallpaperStyle::Picture));
+        assert_eq!(WallpaperStyle::Picture.name(), "Picture");
+        assert!(!WallpaperStyle::ALL.contains(&WallpaperStyle::Picture));
+        assert_eq!(WallpaperStyle::ALL.len(), 9);
+    }
+
+    #[test]
+    fn a_user_jpeg_decodes_through_the_shared_decoder_at_desktop_size() {
+        let photo = include_bytes!("../../../crates/stoat-gfx/testdata/photo.jpg");
+        assert_eq!(picture_dimensions(photo), Ok((32, 24)), "the same bounded decoder the viewer used");
+        let (surface, width, height) = render_picture(Size::new(320, 180), photo).expect("decode the user picture");
+        assert_eq!((width, height), (32, 24));
+        assert_eq!((surface.width(), surface.height()), (320, 180));
+        assert!(picture_dimensions(b"not a jpeg").is_err());
+    }
 }
 
 /// Paints the same artwork on the desktop and in the Settings preview.

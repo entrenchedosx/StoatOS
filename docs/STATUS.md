@@ -6,7 +6,7 @@ README quick start and the vocabulary in the
 while implementation details stay in the linked feature documents.
 
 Current release: **3.1.0**. Current ABI and feature bits: [ABI.md](ABI.md)
-(ABI 1.22). Do not infer the
+(ABI 1.23). Do not infer the
 current ABI from historical prose in this page or the README.
 
 Statuses: **WORKING**, **PARTIAL**, **UNTESTED**, **NOT IMPLEMENTED**; **MISSING**
@@ -363,7 +363,7 @@ isolated and is labelled so in System Information.
 | Terminal | WORKING | commands/history/completion/scrollback; programs run in the foreground with live output and keyboard input (Ctrl+D ends input, Ctrl+C ends the program), pipes, `<`, `>`, `>>`, `$NAME`/`$?`/`~`, `export`/`env`/`which`; error output is merged into the output. No selection or copy of output, no `;`/`&&`/globbing/job control, no tty (a program sees pipes). See [DESKTOP_0.8.md](DESKTOP_0.8.md) |
 | Files | WORKING | browse/preview/create/rename/open, Ctrl+L path editing, Alt back/forward/Up/Home and ELF launch; Duplicate, New text file, a pasted name that is taken is renamed instead of overwritten; cross-window move/Ctrl-copy and copy/cut/paste; Name/Type/Size sorting; Delete moves to a persistent Trash with Ctrl+Z restore, per-item restore and confirmed permanent deletion/Empty Trash. F2 renames, Ctrl+N makes a folder, Ctrl+Shift+N a file (as the menu says). Per-window tabs preserve each tab's folder, selected row, scroll and history (Ctrl+T/W/Tab/Shift+Tab/Shift+T plus visible +, close and reopen controls); the File systems sidebar is built from `/sys/mounts` and navigates through the same VFS as Ctrl+L. `.zip` opens a bounded Archive window with list/extract; Ctrl+Shift+A creates a stored ZIP from the selection. Creation is stored-only and there is no encryption/ZIP64. Desktop-shortcut drops into Files remain unsupported; no thumbnails, tab persistence, removable-media mount/unmount or hot-plug; the last tab is closed with the window |
 | Notes | WORKING | typing, selection, clipboard, auto-indent, scrolling; save, Save As (Ctrl+Shift+S), undo/redo grouped by word, exact reopen after a complete restart; opening or creating over unsaved edits, and saving over another file, need a second press; right-click menu. double click, triple click and Shift+click verified in the guest; drag auto-scroll is implemented but **UNVERIFIED**; no word wrap |
-| Settings | WORKING | Ring 3; a real mouse click on a swatch changes the desktop accent through SETTINGS_SET, other open apps adopt it, and it survives a complete reboot (smoke02). Wallpaper, shortcuts, clock format and pointer speed use the same path but have no end-to-end check |
+| Settings | WORKING | Ring 3; a real mouse click on a swatch changes the desktop accent through SETTINGS_SET, other open apps adopt it, and it survives a complete reboot (smoke02). Wallpaper, shortcuts, clock format and pointer speed use the same path; the wallpaper strip now also lists a user picture installed from the Image Viewer, and the UX gate drives that whole path |
 | System Information | WORKING | Ring 3; every value parsed from `/sys` text (host-tested parsers); renders with real data in smoke02 |
 | Processes | WORKING | Ring 3 StoatUI app: table with selection, End Process (Delete or button; the first press asks, the second ends), status worker (Ctrl+R), send-input; keyboard start and end of a child verified in smoke02. Pointer clicks on its buttons and rows are covered only by host tests of the control models |
 
@@ -1204,7 +1204,23 @@ acceptance evidence and `docs/BOOT_MEMORY.md` for the size work.
 | Picker paging | WORKING, GUEST-VERIFIED. Five cards per page with pointer chevrons; Tab and Left/Right reveal the selected page. The Settings layout is unchanged. UX **389/0**, including the 23-tab order through nine wallpapers. |
 | Boot budget | **3,055 KiB** boot ELF, **1,496 KiB** initramfs, **4,552 KiB** payload. `MODULE_BUDGET_KIB` remains **2,856 KiB** (1,360 KiB headroom). Five photographs replace 748,800 bytes of RGB565 and shrink the boot ELF by 97,264 bytes. |
 
-Limitation: the picker ships built-in wallpaper styles only. Setting an
-arbitrary user picture as the wallpaper is still not implemented; the shared
-decoder, the bounded 2 MP / 16 MiB limits and the existing full-image path are
-the pieces that a future Files/Wallpaper action would use.
+Limitation (closed by Phase 79 below): this pass shipped built-in wallpaper
+styles only. The shared decoder, the bounded 2 MP / 16 MiB limits and the
+existing full-image path became the basis of the Image Viewer's Set wallpaper
+action in the next pass.
+
+## Your own picture as wallpaper (6 December 2026)
+
+| Item | Result |
+| --- | --- |
+| User wallpaper | WORKING, GUEST-VERIFIED. The Image Viewer's **Set wallpaper** action sends the open baseline JPEG through ABI 1.23 `SET_WALLPAPER` (capability `WALLPAPER`, bit 4). The kernel validates and decodes it with the shared `stoat_gfx::jpeg` decoder, copies it to `/home/stoat/.wallpaper.jpg`, and submits `wallpaper = Picture` through the ordinary settings channel. |
+| Desktop render | WORKING, GUEST-VERIFIED. The desktop reads and decodes the copy, logs `wallpaper picture path=… image=WxH`, and redraws. A missing or damaged file falls back to Forest and is logged. |
+| Picker entry | WORKING, GUEST-VERIFIED. **Your picture** is the tenth card, slot five of page two, listed only while the picture exists or is selected. Ten entries still fit two pages of five, so the window and vertical layout are unchanged. |
+| Revert and persistence | WORKING, GUEST-VERIFIED. Selecting Midnight from page one restores a built-in style without deleting the picture; selecting the picture again re-renders it. `wallpaper = Picture` goes through the existing `stoat-desktop.conf` persistence and is restored at boot. |
+| Existing picker gates | PASS. Host tests cover nine built-in styles, both pages and the 23/24-Tab orders without/with a picture; the live UX pass re-selects Midnight, the third card of page one, so the click-the-third-card path still selects the same built-in style. |
+| Boot budget | **3,055 KiB** boot ELF (3,129,160 bytes), **1,498 KiB** initramfs (1,534,464 bytes), **4,554 KiB** payload. `MODULE_BUDGET_KIB` remains **2,856 KiB**, 1,358 KiB headroom. |
+| Evidence | UX **396 checks, 0 failed** on the final image (including the reboot); host **813/0**; package apps **68/0**; build and image PASS. Details and hashes: `docs/evidence/phase79-user-wallpaper/`. |
+
+Limitation: only baseline JPEG can become wallpaper (PNG and BMP stay
+view-only), and there is one fixed picture slot rather than a gallery of
+several user pictures.
