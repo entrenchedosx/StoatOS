@@ -1016,6 +1016,12 @@ fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>,
     if path == "/quadrants.png" {
         return (200, "image/png", vec![], include_bytes!("../../tests/fixtures/browser/quadrants.png").to_vec());
     }
+    if path == "/quadrants.gif" {
+        return (200, "image/gif", vec![], include_bytes!("../../tests/fixtures/browser/quadrants.gif").to_vec());
+    }
+    if path == "/photo.jpg" {
+        return (200, "image/jpeg", vec![], include_bytes!("../../crates/stoat-gfx/testdata/photo.jpg").to_vec());
+    }
     if path == "/webapi-gzip" {
         use std::io::Write;
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
@@ -1054,6 +1060,18 @@ fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>,
             page(
                 "Image Page",
                 "<h1>Image</h1><p>Below is a 64 by 48 PNG with four coloured quadrants.</p><img src=\"/quadrants.png\" alt=\"four quadrants\">",
+            ),
+        ),
+        "/media.html" => (
+            200,
+            "text/html",
+            vec![],
+            page(
+                "Media Page",
+                "<style>body{margin:8px;background:#fff}</style><h1>Media</h1>\
+                 <img src=\"/photo.jpg\" width=\"128\" height=\"96\" alt=\"jpeg quadrants\">\
+                 <img src=\"/quadrants.gif\" width=\"128\" height=\"96\" alt=\"gif quadrants\">\
+                 <div data-probe=bg style=\"width:160px;height:120px;background-image:url('/photo.jpg?bg=1');background-size:cover;background-position:center\"></div>",
             ),
         ),
         "/advanced.html" => (200, "text/html", vec![], advanced_page()),
@@ -1632,7 +1650,12 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>, cors_seen: &Arc<
     d.expect(
         "the PNG image is decoded at its intrinsic size",
         mark,
-        &format!("browser: image http://10.0.2.2:{PORT}/quadrants.png 64x48 decoded"),
+        &format!("browser: image http://10.0.2.2:{PORT}/quadrants.png 64x48 png decoded"),
+    );
+    d.expect(
+        "an unsized image schedules one relayout for its intrinsic size",
+        mark,
+        &format!("browser: image http://10.0.2.2:{PORT}/quadrants.png 64x48 png decoded layout=full"),
     );
     d.report.check(
         "the host server saw the image request",
@@ -1648,6 +1671,71 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>, cors_seen: &Arc<
         quadrants.iter().all(|colour| image_shot.contains_color(0, 0, iw, ih, *colour, 8)),
         "",
     );
+
+    // 4b-2. Real encodings: a baseline JPEG, a palette GIF, and a CSS
+    // background-image cover fit. All three are fetched by the browser itself,
+    // decoded at their true size and sampled from the framebuffer.
+    let mark = d.mark();
+    go(d, &format!("10.0.2.2:{PORT}/media.html"), "title=\"Media Page\"", "the JPEG/GIF/background fixture loads")?;
+    d.expect(
+        "the baseline JPEG is decoded at its intrinsic size",
+        mark,
+        &format!("browser: image http://10.0.2.2:{PORT}/photo.jpg 32x24 jpeg decoded"),
+    );
+    d.expect(
+        "a pre-sized JPEG does not relayout the page",
+        mark,
+        &format!("browser: image http://10.0.2.2:{PORT}/photo.jpg 32x24 jpeg decoded layout=preserved"),
+    );
+    d.expect(
+        "the GIF first frame is decoded at its intrinsic size",
+        mark,
+        &format!("browser: image http://10.0.2.2:{PORT}/quadrants.gif 64x48 gif decoded"),
+    );
+    d.expect(
+        "a pre-sized GIF does not relayout the page",
+        mark,
+        &format!("browser: image http://10.0.2.2:{PORT}/quadrants.gif 64x48 gif decoded layout=preserved"),
+    );
+    d.expect(
+        "the CSS background-image bitmap is decoded",
+        mark,
+        &format!("browser: image http://10.0.2.2:{PORT}/photo.jpg?bg=1 32x24 jpeg decoded"),
+    );
+    std::thread::sleep(Duration::from_millis(1500));
+    let media = d.shot("b04c-real-images")?;
+    let (mx, my) = page_origin(d, window)?;
+    let in_page = |colour: [u8; 3], tolerance: u8| {
+        media.contains_color(
+            mx.max(0) as usize,
+            my.max(0) as usize,
+            (mx + 640).max(0) as usize,
+            (my + 420).max(0) as usize,
+            colour,
+            tolerance,
+        )
+    };
+    d.report.check(
+        "the JPEG's red, green and blue quadrants are painted",
+        in_page([0xf0, 0x14, 0x14], 45) && in_page([0x14, 0xdc, 0x14], 45) && in_page([0x14, 0x14, 0xe6], 45),
+        "",
+    );
+    d.report.check("the GIF's four palette quadrants are painted", quadrants.iter().all(|colour| in_page(*colour, 8)), "");
+    let media_log = d.guest.log();
+    if let Some(bg) = probe_from_log(&media_log, mark, "bg") {
+        let point = |dx: i32, dy: i32, colour: [u8; 3]| {
+            let sx = (mx + bg.0 + dx).max(0) as usize;
+            let sy = (my + bg.1 + dy).max(0) as usize;
+            media.contains_color(sx.saturating_sub(3), sy.saturating_sub(3), sx + 3, sy + 3, colour, 45)
+        };
+        d.report.check(
+            "the CSS background-image is scaled to cover its box",
+            point(24, 24, [0xf0, 0x14, 0x14]) && point(bg.2 - 24, 24, [0x14, 0xdc, 0x14]),
+            format!("bg={bg:?}"),
+        );
+    } else {
+        d.report.check("the CSS background-image is scaled to cover its box", false, "probe bg missing");
+    }
 
     // 4c. Modern layout and paint: wrapping, positioning, transforms, gradients,
     // rounded corners, shadows, opacity and stacking. Geometry comes from the

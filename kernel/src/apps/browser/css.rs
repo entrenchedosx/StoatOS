@@ -205,6 +205,16 @@ pub enum BackgroundClip {
     Text,
 }
 
+/// How a `background-image: url(...)` bitmap is fitted into its box. `Auto`
+/// keeps the intrinsic pixel size; `Stretch` is `background-size: 100% 100%`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackgroundSize {
+    Auto,
+    Cover,
+    Contain,
+    Stretch,
+}
+
 /// One cascaded CSS transition. `property` is stored by name because the
 /// transition set is small and this keeps unknown properties inert rather than
 /// pretending to animate them.
@@ -439,6 +449,13 @@ pub struct Style {
     /// Horizontal and vertical transform origin.
     pub transform_origin: [Len; 2],
     pub gradient: Option<Gradient>,
+    /// A `background-image: url(...)` source, unresolved against the document.
+    /// Only one bitmap layer is modelled.
+    pub background_image: Option<String>,
+    pub background_size: BackgroundSize,
+    /// Horizontal and vertical `background-position`, as percentages of the
+    /// leftover space (0 = left/top, 50 = centre, 100 = right/bottom).
+    pub background_position: [f32; 2],
     pub shadow: Option<Shadow>,
     /// `background-clip` / `-webkit-background-clip`. `Text` means the element's
     /// background is a glyph mask, not a box fill.
@@ -499,6 +516,9 @@ impl Style {
             transform: Vec::new(),
             transform_origin: [Len::Percent(50.0), Len::Percent(50.0)],
             gradient: None,
+            background_image: None,
+            background_size: BackgroundSize::Auto,
+            background_position: [0.0, 0.0],
             shadow: None,
             background_clip: BackgroundClip::BorderBox,
             text_fill: None,
@@ -1371,6 +1391,55 @@ fn resolve_vars(value: &str, vars: &[(String, String)], stack: &mut Vec<String>,
 /// Applies one normal declaration after resolving `var()` against the element's
 /// already-cascaded custom properties. Custom declarations are handled by the
 /// cascade itself and never reach a property parser.
+/// Extracts the first `url(...)` token from a background value. Quoted and
+/// bare forms are accepted; data URLs are left to the network layer to refuse.
+fn parse_url_value(value: &str) -> Option<String> {
+    let lower = value.to_ascii_lowercase();
+    let start = lower.find("url(")? + 4;
+    let rest = value[start..].trim_start();
+    let src = if let Some(stripped) = rest.strip_prefix('"') {
+        &stripped[..stripped.find('"')?]
+    } else if let Some(stripped) = rest.strip_prefix('\'') {
+        &stripped[..stripped.find('\'')?]
+    } else {
+        rest[..rest.find(')')?].trim()
+    };
+    let src = src.trim();
+    if src.is_empty() || src.len() > 2048 { None } else { Some(String::from(src)) }
+}
+
+fn parse_background_size(value: &str) -> BackgroundSize {
+    let tokens: Vec<&str> = value.split_whitespace().collect();
+    match tokens.as_slice() {
+        [one] if one.eq_ignore_ascii_case("cover") => BackgroundSize::Cover,
+        [one] if one.eq_ignore_ascii_case("contain") => BackgroundSize::Contain,
+        [first, second] if first.trim() == "100%" && second.trim() == "100%" => BackgroundSize::Stretch,
+        _ => BackgroundSize::Auto,
+    }
+}
+
+fn parse_background_position(value: &str) -> [f32; 2] {
+    let keyword = |token: &str| -> Option<f32> {
+        match token.trim().to_ascii_lowercase().as_str() {
+            "left" | "top" => Some(0.0),
+            "center" => Some(50.0),
+            "right" | "bottom" => Some(100.0),
+            other => other.strip_suffix('%')?.parse::<f32>().ok().map(|v| v.clamp(0.0, 100.0)),
+        }
+    };
+    let tokens: Vec<&str> = split_ws_top_level(value).into_iter().filter(|token| !token.is_empty()).collect();
+    match tokens.as_slice() {
+        [] => [0.0, 0.0],
+        [one] => match one.to_ascii_lowercase().as_str() {
+            "top" => [50.0, 0.0],
+            "bottom" => [50.0, 100.0],
+            _ => [keyword(one).unwrap_or(0.0), 50.0],
+        },
+        [x, y] => [keyword(x).unwrap_or(0.0), keyword(y).unwrap_or(50.0)],
+        _ => [keyword(tokens[0]).unwrap_or(0.0), keyword(tokens[1]).unwrap_or(50.0)],
+    }
+}
+
 fn apply_declaration(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) {
     if name.starts_with("--") {
         return;
@@ -2812,6 +2881,9 @@ fn copy_animated_field(out: &mut Style, sampled: &Style, name: &str) {
         "background" | "background-color" | "background-image" | "background-position" => {
             out.background = sampled.background;
             out.gradient = sampled.gradient.clone();
+            out.background_image = sampled.background_image.clone();
+            out.background_size = sampled.background_size;
+            out.background_position = sampled.background_position;
         }
         "border-color" => out.border_color = sampled.border_color,
         "border" | "border-top" | "border-right" | "border-bottom" | "border-left" => {
@@ -3094,12 +3166,20 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
             }
         }
         "background" => {
-            // The shorthand resets background-clip, exactly as CSS does.
+            // The shorthand resets background-clip and every background layer,
+            // exactly as CSS does.
             style.background_clip = BackgroundClip::BorderBox;
+            style.background_image = None;
+            style.background_size = BackgroundSize::Auto;
+            style.background_position = [0.0, 0.0];
             if let Some(gradient) = parse_gradient(value, em, vw) {
                 style.background = gradient.stops.first().map(|(_, color)| *color);
                 style.gradient = Some(gradient);
             } else {
+                style.background_image = parse_url_value(value);
+                if style.background_image.is_some() {
+                    style.gradient = None;
+                }
                 for token in value.split_whitespace() {
                     if let Some(color) = parse_color(token) {
                         style.background = color;
@@ -3110,6 +3190,28 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
         "background-image" => {
             if let Some(gradient) = parse_gradient(value, em, vw) {
                 style.gradient = Some(gradient);
+                style.background_image = None;
+            } else if let Some(src) = parse_url_value(value) {
+                style.background_image = Some(src);
+                style.gradient = None;
+            } else if value.trim().eq_ignore_ascii_case("none") {
+                style.background_image = None;
+            }
+        }
+        "background-size" => style.background_size = parse_background_size(value),
+        "background-position" => {
+            style.background_position = parse_background_position(value);
+            // Only the horizontal percentage is meaningful for the gradient
+            // phase the renderer implements. A percentage shifts the sampled
+            // gradient; `background-size` is still not modelled for gradients.
+            if let Some(gradient) = style.gradient.as_mut() {
+                let first = value.split([',', ' ']).find(|part| !part.trim().is_empty()).unwrap_or("");
+                if let Some(percent) = first.trim().strip_suffix('%').and_then(|p| p.parse::<f32>().ok()) {
+                    // A full 0..100% shift would slide the gradient off a box
+                    // that is not twice as wide; a quarter-range shift keeps all
+                    // of the colours on screen while the animation still moves.
+                    gradient.phase = (percent / 400.0).clamp(0.0, 0.25);
+                }
             }
         }
         "background-clip" | "-webkit-background-clip" => {
@@ -3126,21 +3228,6 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
             Some(None) => style.text_fill = Some(Color::TRANSPARENT),
             None => {}
         },
-        "background-position" => {
-            // Only the horizontal percentage is meaningful for the gradient
-            // phase the renderer implements. A percentage shifts the sampled
-            // gradient; `background-size` is still not modelled.
-            if let Some(gradient) = style.gradient.as_mut() {
-                let first = value.split([',', ' ']).find(|part| !part.trim().is_empty()).unwrap_or("");
-                if let Some(percent) = first.trim().strip_suffix('%').and_then(|p| p.parse::<f32>().ok()) {
-                    // `background-size` is not modelled, so the full 0..100%
-                    // position range would slide the whole gradient off a box
-                    // that is not twice as wide. A quarter-range shift keeps all
-                    // of the colours on screen while the animation still moves.
-                    gradient.phase = (percent / 400.0).clamp(0.0, 0.25);
-                }
-            }
-        }
         "transition" => {
             style.transitions = parse_transitions(value);
         }

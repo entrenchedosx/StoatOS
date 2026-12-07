@@ -4,7 +4,7 @@
 //! lays pages out with its own engine and paints them into a StoatGlass window.
 //! The engine is Stoat's own, not Gecko or any other: see `docs/BROWSER.md` for
 //! what it does and does not support (a bounded genuine JavaScript DOM shim;
-//! PNG images only).
+//! PNG, baseline JPEG and GIF images).
 
 // Nested `if let` blocks read better than let-chains in the event handlers here.
 #![allow(clippy::collapsible_if)]
@@ -76,9 +76,11 @@ const READ_BUDGET_PER_TICK: usize = 256 * 1024;
 /// cannot exhaust a small guest's memory.
 const MAX_SHEET_TEXT: usize = 2 * 1024 * 1024;
 const MAX_SHEET_TOTAL: usize = 8 * 1024 * 1024;
-/// Image subresources fetched at once, and the most a page may queue.
+/// Image subresources fetched at once, and the most a page may queue. The
+/// queue also carries CSS `background-image` bitmaps, so a real page with both
+/// inline pictures and decorative backgrounds is not cut short at 32.
 const MAX_IMAGE_CONNECTIONS: usize = 2;
-const MAX_IMAGES: usize = 32;
+const MAX_IMAGES: usize = 64;
 /// Decoded image bytes held by one tab. The guest can boot with 128 MiB.
 const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 /// Concurrent script fetch/XHR requests, and the total Web Storage quota per
@@ -758,7 +760,7 @@ impl Tab {
         let style_ms = clock_ms().saturating_sub(style_started);
         let layout_started = clock_ms();
         let styles: &[css::Style] = self.frame_styles.as_deref().or(self.base_styles.as_deref()).unwrap_or(&[]);
-        self.layout = layout::layout(doc, styles, width, height);
+        self.layout = layout::layout_with_base(doc, styles, width, height, self.url.as_ref());
         if animation_settled || transitions_settled {
             // The ordinary probe lines are written when a document is shown,
             // before an animation has run. Log the settled geometry once so a
@@ -1432,7 +1434,6 @@ impl Browser {
             tab.scroll = 0;
             tab.queued_sheets = queued;
             tab.seen_sheets = seen_sheets;
-            tab.queued_images = queued_images;
             tab.image_fetches.clear();
             tab.images.clear();
             tab.image_bytes = 0;
@@ -1454,6 +1455,22 @@ impl Browser {
                 entry.0 = text.clone();
             }
             let (css_ms, style_ms, layout_ms) = tab.relayout_timed(width, height);
+            // Decorative backgrounds are discovered from the finished display
+            // list: only images that a styled element actually uses are fetched.
+            let mut backgrounds: Vec<Url> = Vec::new();
+            collect_background_images(&tab.layout.items, &mut backgrounds);
+            for src in backgrounds {
+                let key = src.without_fragment();
+                if queued_images.len() >= MAX_IMAGES || seen_images.iter().any(|have| have == &key) {
+                    continue;
+                }
+                if !Self::may_open(&url, &src) {
+                    continue;
+                }
+                seen_images.push(key);
+                queued_images.push(QueuedImage { url: src, cors: false });
+            }
+            tab.queued_images = queued_images;
             (css_ms.saturating_add(inline_ms), style_ms, layout_ms)
         };
         {
@@ -2258,7 +2275,7 @@ impl Browser {
         if self.tabs[at].images.contains_key(&key) || self.tabs[at].image_bytes >= MAX_IMAGE_BYTES {
             return;
         }
-        let mut decoded = match image::decode_png(body) {
+        let mut decoded = match image::decode_image(body) {
             Ok(decoded) => decoded,
             Err(error) => {
                 crate::log::info!("browser", "image {key} rejected: {error}");
@@ -2273,7 +2290,7 @@ impl Browser {
             crate::log::info!("browser", "image {key} ignored: the page's image budget is full");
             return;
         }
-        let (width, height) = (decoded.width, decoded.height);
+        let (width, height, format) = (decoded.width, decoded.height, decoded.format);
         let base = self.tabs[at].url.clone();
         let mut nodes: Vec<usize> = Vec::new();
         if let (Some(doc), Some(base)) = (self.tabs[at].doc.as_ref(), base.as_ref()) {
@@ -2286,22 +2303,36 @@ impl Browser {
                 }
             }
         }
+        // An image whose element already declares both dimensions cannot change
+        // the page's geometry. The display list already carries the resolved
+        // source key, so a repaint is enough; a full relayout per image is the
+        // slowest part of loading a picture-heavy page. Only an auto-sized image
+        // needs the intrinsic size written back and a fresh layout.
+        let mut geometry_changed = false;
         let tab = &mut self.tabs[at];
         if let Some(doc) = tab.doc.as_mut() {
             for node in nodes {
                 doc.set_attr(node, "src", &key);
                 if doc.attr(node, "width").is_none() {
                     doc.set_attr(node, "width", &width.to_string());
+                    geometry_changed = true;
                 }
                 if doc.attr(node, "height").is_none() {
                     doc.set_attr(node, "height", &height.to_string());
+                    geometry_changed = true;
                 }
             }
         }
         tab.images.insert(key.clone(), decoded);
         tab.image_bytes = tab.image_bytes.saturating_add(bytes);
-        tab.layout_dirty = true;
-        crate::log::info!("browser", "image {key} {width}x{height} decoded");
+        if geometry_changed {
+            tab.layout_dirty = true;
+        }
+        crate::log::info!(
+            "browser",
+            "image {key} {width}x{height} {format} decoded layout={}",
+            if geometry_changed { "full" } else { "preserved" }
+        );
     }
 
     fn go_back(&mut self) {
@@ -4424,9 +4455,28 @@ fn key_name(key: &stoat_input::KeyEvent) -> String {
     })
 }
 
+/// Collects the absolute `background-image` URLs from a display list. The
+/// layout resolves them against the document, so no URL is parsed here.
+fn collect_background_images(items: &[Item], out: &mut Vec<Url>) {
+    for item in items {
+        match item {
+            Item::BackgroundImage { src, .. } => {
+                if let Some(url) = Url::parse(src) {
+                    if matches!(url.scheme.as_str(), "http" | "https" | "file") && !out.iter().any(|have| have.to_text() == url.to_text()) {
+                        out.push(url);
+                    }
+                }
+            }
+            Item::Group { children, .. } => collect_background_images(children, out),
+            _ => {}
+        }
+    }
+}
+
 fn paint_item_bounds(item: &Item) -> Rect {
     match item {
         Item::Rect { rect, .. }
+        | Item::BackgroundImage { rect, .. }
         | Item::Frame { rect, .. }
         | Item::Image { rect, .. }
         | Item::Canvas { rect, .. }
@@ -4513,6 +4563,31 @@ fn paint_items(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &Theme, ox
                     }
                 }
             }
+            Item::BackgroundImage { rect, src, size, position } => {
+                let Some(image) = tab.images.get(src) else { continue };
+                let r = rect.translate(ox, oy);
+                if r.w <= 0 || r.h <= 0 || image.width == 0 || image.height == 0 {
+                    continue;
+                }
+                // `f32::round` is not available in the no_std product build.
+                // Scale with truncating integer math; the sub-pixel error is
+                // invisible after nearest-neighbour sampling.
+                let (iw, ih) = (image.width as i64, image.height as i64);
+                let wide = r.w as i64 * ih >= r.h as i64 * iw;
+                let scale = |extent: i32, from: i64, to: i64| ((from * extent as i64 / to) as i32).max(1);
+                let (dw, dh) = match size {
+                    css::BackgroundSize::Auto => (image.width as i32, image.height as i32),
+                    css::BackgroundSize::Stretch => (r.w, r.h),
+                    css::BackgroundSize::Cover if wide => (r.w, scale(r.w, ih, iw)),
+                    css::BackgroundSize::Cover => (scale(r.h, iw, ih), r.h),
+                    css::BackgroundSize::Contain if wide => (scale(r.h, iw, ih), r.h),
+                    css::BackgroundSize::Contain => (r.w, scale(r.w, ih, iw)),
+                };
+                let off_x = ((r.w - dw) as f32 * position[0] / 100.0) as i32;
+                let off_y = ((r.h - dh) as f32 * position[1] / 100.0) as i32;
+                let mut view = canvas.clipped(r);
+                view.blit_image_scaled(&image.surface, Rect::new(r.x + off_x, r.y + off_y, dw, dh));
+            }
             Item::Canvas { rect, node } => {
                 let r = rect.translate(ox, oy);
                 if let Some(state) = tab.canvases.get(node) {
@@ -4563,7 +4638,7 @@ fn paint_items(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &Theme, ox
 /// `test = false`.
 #[cfg(test)]
 mod hostile_input_tests {
-    use super::{Tab, css, html, http, layout, paint_items, url};
+    use super::{Tab, css, html, http, image, layout, paint_items, url};
     use crate::ui::theme::Theme;
     use alloc::format;
     use alloc::string::String;
@@ -4742,6 +4817,27 @@ mod hostile_input_tests {
             layout_time.as_millis(),
             (parse + css_parse + compute + layout_time).as_millis()
         );
+    }
+
+    #[test]
+    fn background_image_cover_scales_and_clips_to_the_element() {
+        let source = Surface::filled(2, 2, Color::hex(0x1234_56));
+        let mut tab = Tab::new();
+        tab.images.insert(
+            String::from("https://example.com/bg.png"),
+            image::DecodedImage { width: 2, height: 2, format: "png", surface: source, origin: image::ImageOrigin::opaque() },
+        );
+        let items = [layout::Item::BackgroundImage {
+            rect: stoat_gfx::geom::Rect::new(0, 0, 40, 40),
+            src: String::from("https://example.com/bg.png"),
+            size: css::BackgroundSize::Cover,
+            position: [50.0, 50.0],
+        }];
+        let mut surface = Surface::filled(80, 80, Color::WHITE);
+        paint_items(&mut surface.canvas(), &items, &tab, &Theme::default(), 0, 0, 0);
+        let pixel = |x: i32, y: i32| Color(surface.get(x, y).expect("pixel"));
+        assert_eq!(pixel(20, 20), Color::hex(0x1234_56), "the cover bitmap fills the box");
+        assert_eq!(pixel(50, 20), Color::WHITE, "the bitmap is clipped to its element");
     }
 
     #[test]

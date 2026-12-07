@@ -15,8 +15,11 @@ use stoat_gfx::fonts::{
 };
 use stoat_gfx::geom::Rect;
 
-use super::css::{Affine, AlignContent, BackgroundClip, Cross, Display, Gradient, Justify, Len, Position, Style, TextAlign, Track, Wrap};
+use super::css::{
+    Affine, AlignContent, BackgroundClip, BackgroundSize, Cross, Display, Gradient, Justify, Len, Position, Style, TextAlign, Track, Wrap,
+};
 use super::html::{Document, NodeKind};
+use super::url::Url;
 
 const MAX_ITEMS: usize = 150_000;
 const MAX_DEPTH: usize = 60;
@@ -46,6 +49,10 @@ pub enum Item {
     },
     /// A replaced image: its box, resolved source URL and alternative text.
     Image { rect: Rect, src: String, alt: String },
+    /// A `background-image: url(...)` bitmap painted behind the element's
+    /// content. `position` is the horizontal/vertical background-position in
+    /// percent of the leftover space.
+    BackgroundImage { rect: Rect, src: String, size: BackgroundSize, position: [f32; 2] },
     /// A `<canvas>` backing store owned by the tab; the painter scales it into
     /// the element's layout box like a replaced image.
     Canvas { rect: Rect, node: usize },
@@ -227,6 +234,7 @@ struct Mark {
 struct BoxInfo {
     height: i32,
     background: Option<usize>,
+    background_image: Option<usize>,
     frame: Option<usize>,
     shadow: Option<usize>,
     mark: Mark,
@@ -257,13 +265,36 @@ struct Ctx<'a> {
     /// Nearest positioned ancestor's padding box, for absolute descendants.
     containing: Rect,
     groups: Vec<GroupRec>,
+    /// The document URL, used to make every image source absolute while the
+    /// display list is built. The painter then looks bitmaps up directly and
+    /// never parses a URL per frame.
+    base: Option<&'a Url>,
+}
+
+/// Resolves an image source against the document so the display list and the
+/// image cache share one key.
+fn source_url(base: Option<&Url>, raw: &str) -> String {
+    // An installed image already carries its absolute key. Returning it
+    // directly keeps animation frames from parsing every image URL again.
+    if !raw.contains('#') && (raw.starts_with("http://") || raw.starts_with("https://") || raw.starts_with("file://")) {
+        return String::from(raw);
+    }
+    match base.and_then(|base| base.join(raw)) {
+        Some(url) => url.without_fragment(),
+        None => String::from(raw),
+    }
 }
 
 /// Lays out `doc` for a viewport of `width` pixels.
 pub fn layout(doc: &Document, styles: &[Style], width: i32, height: i32) -> Layout {
+    layout_with_base(doc, styles, width, height, None)
+}
+
+/// Lays out `doc` with a base URL so image sources become absolute keys.
+pub fn layout_with_base(doc: &Document, styles: &[Style], width: i32, height: i32, base: Option<&Url>) -> Layout {
     let viewport = Rect::new(0, 0, width.max(50), height.max(50));
     let mut cx =
-        Ctx { doc, styles, out: Layout::default(), hrefs: Vec::new(), depth: 0, viewport, containing: viewport, groups: Vec::new() };
+        Ctx { doc, styles, out: Layout::default(), hrefs: Vec::new(), depth: 0, viewport, containing: viewport, groups: Vec::new(), base };
     let info = cx.layout_box(0, 0, 0, width.max(50), BoxOpts::default());
     cx.out.height = info.height;
     // The canvas takes the root element's background, else the body's.
@@ -401,6 +432,20 @@ impl<'a> Ctx<'a> {
         let background = (style.background_clip != BackgroundClip::Text)
             .then(|| fill.map(|fill| self.push(Item::Rect { rect: Rect::new(bx, y, border_w, 0), fill, radius })))
             .flatten();
+        let background_image = style
+            .background_image
+            .clone()
+            .filter(|src| !src.is_empty())
+            .map(|src| source_url(self.base, &src))
+            .filter(|_| style.background_clip != BackgroundClip::Text)
+            .map(|src| {
+                self.push(Item::BackgroundImage {
+                    rect: Rect::new(bx, y, border_w, 0),
+                    src,
+                    size: style.background_size,
+                    position: style.background_position,
+                })
+            });
         let has_frame = bt + br + bb + bl > 0;
         let frame = has_frame.then(|| {
             self.push(Item::Frame { rect: Rect::new(bx, y, border_w, 0), widths: [bt, br, bb, bl], color: style.border_color, radius })
@@ -445,7 +490,16 @@ impl<'a> Ctx<'a> {
             self.out.headings.push(Rect::new(bx, y, border_w, height));
             self.out.heading_fonts.push(style.font_px);
         }
-        let info = BoxInfo { height, background, frame, shadow, mark, end: self.out.items.len(), link_end: self.out.links.len() };
+        let info = BoxInfo {
+            height,
+            background,
+            background_image,
+            frame,
+            shadow,
+            mark,
+            end: self.out.items.len(),
+            link_end: self.out.links.len(),
+        };
         self.restretch(&info, bx, border_w, height);
         let mut offset = (0, 0);
         if style.position == Position::Relative {
@@ -516,6 +570,13 @@ impl<'a> Ctx<'a> {
                 rect.h = height;
             }
         }
+        if let Some(i) = info.background_image {
+            if let Item::BackgroundImage { rect, .. } = &mut self.out.items[i] {
+                rect.x = bx;
+                rect.w = width;
+                rect.h = height;
+            }
+        }
         if let Some(i) = info.frame {
             if let Item::Frame { rect, .. } = &mut self.out.items[i] {
                 rect.x = bx;
@@ -536,9 +597,11 @@ impl<'a> Ctx<'a> {
         if height <= info.height {
             return;
         }
-        for index in [info.background, info.frame, info.shadow].into_iter().flatten() {
+        for index in [info.background, info.background_image, info.frame, info.shadow].into_iter().flatten() {
             match &mut self.out.items[index] {
-                Item::Rect { rect, .. } | Item::Frame { rect, .. } | Item::Shadow { rect, .. } => rect.h = height,
+                Item::Rect { rect, .. } | Item::BackgroundImage { rect, .. } | Item::Frame { rect, .. } | Item::Shadow { rect, .. } => {
+                    rect.h = height
+                }
                 _ => {}
             }
         }
@@ -1025,7 +1088,7 @@ impl<'a> Ctx<'a> {
                             let _ = mark;
                         } else if cx_ctx.doc.tag(node) == Some("img") {
                             let alt = String::from(cx_ctx.doc.attr(node, "alt").unwrap_or(""));
-                            let src = String::from(cx_ctx.doc.attr(node, "src").unwrap_or(""));
+                            let src = source_url(cx_ctx.base, cx_ctx.doc.attr(node, "src").unwrap_or(""));
                             cx_ctx.push(Item::Image { rect: Rect::new(px, top, aw, ah), src, alt });
                         } else if cx_ctx.doc.tag(node) == Some("canvas") {
                             cx_ctx.push(Item::Canvas { rect: Rect::new(px, top, aw, ah), node });
@@ -1571,6 +1634,7 @@ fn resolve_height(len: Len) -> Option<i32> {
 fn shift_item(item: &mut Item, dx: i32, dy: i32) {
     match item {
         Item::Rect { rect, .. }
+        | Item::BackgroundImage { rect, .. }
         | Item::Frame { rect, .. }
         | Item::Shadow { rect, .. }
         | Item::Image { rect, .. }
@@ -1596,6 +1660,7 @@ fn shift_item(item: &mut Item, dx: i32, dy: i32) {
 fn item_bounds(item: &Item) -> Rect {
     match item {
         Item::Rect { rect, .. }
+        | Item::BackgroundImage { rect, .. }
         | Item::Frame { rect, .. }
         | Item::Image { rect, .. }
         | Item::Canvas { rect, .. }
@@ -1745,6 +1810,44 @@ mod tests {
         let sheets: Vec<_> = doc.style_sheets().iter().map(|s| parse_stylesheet(s, width as f32)).collect();
         let styles = compute_styles(&doc, &sheets, width as f32);
         layout(&doc, &styles, width, 800)
+    }
+
+    #[test]
+    fn background_images_keep_their_fit_and_resolve_against_the_page() {
+        let source = "<body style='margin:0'><div data-probe=bg style='width:120px;height:80px;background-image:url(/hero.jpg);background-size:cover;background-position:center'></div></body>";
+        let doc = parse(source);
+        let sheets: Vec<_> = doc.style_sheets().iter().map(|s| parse_stylesheet(s, 320.0)).collect();
+        let styles = compute_styles(&doc, &sheets, 320.0);
+        let base = Url::parse("https://example.com/page").expect("base url");
+        let page = layout_with_base(&doc, &styles, 320, 240, Some(&base));
+        let (rect, src, size, position) = page
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::BackgroundImage { rect, src, size, position } => Some((*rect, src.clone(), *size, *position)),
+                _ => None,
+            })
+            .expect("background image item");
+        assert_eq!(src, "https://example.com/hero.jpg");
+        assert_eq!(size, BackgroundSize::Cover);
+        assert_eq!(position, [50.0, 50.0]);
+        assert_eq!((rect.w, rect.h), (120, 80));
+    }
+
+    #[test]
+    fn image_sources_are_absolute_keys_in_the_display_list() {
+        let source = "<body style='margin:0'><img src='pics/a.png' width=20 height=10></body>";
+        let doc = parse(source);
+        let sheets: Vec<_> = doc.style_sheets().iter().map(|s| parse_stylesheet(s, 320.0)).collect();
+        let styles = compute_styles(&doc, &sheets, 320.0);
+        let base = Url::parse("https://example.com/dir/page.html").expect("base url");
+        let page = layout_with_base(&doc, &styles, 320, 240, Some(&base));
+        let src = page
+            .items
+            .iter()
+            .find_map(|item| if let Item::Image { src, .. } = item { Some(src.clone()) } else { None })
+            .expect("image item");
+        assert_eq!(src, "https://example.com/dir/pics/a.png");
     }
 
     fn texts(layout: &Layout) -> Vec<(i32, i32, String)> {

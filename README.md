@@ -81,7 +81,8 @@ the publisher's key, and use the matching public trust configuration. See
   XORSearch, xxhsum, jhead, rhash, dump-pe, cstool, passwdqc, stoat-pcap,
   stoat-hash, stoat-fuzz and brssl; see [SECURITY_SUITE.md](docs/SECURITY_SUITE.md).
 - **Browser:** the project's own HTML/CSS engine with a bounded JavaScript/Web
-  API layer, tabs, cookies, HTTPS and PNG images. It is not Firefox or Chromium.
+  API layer, tabs, cookies, HTTPS and PNG/JPEG/GIF images (including CSS
+  background images). It is not Firefox or Chromium.
 - **Windows compatibility:** StoatWin runs a tested subset of Win32 PE programs,
   including GUI fixtures and per-thread TEB/TLS. It is not a general Windows
   runtime.

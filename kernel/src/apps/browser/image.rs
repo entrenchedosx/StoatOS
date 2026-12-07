@@ -7,6 +7,7 @@
 //! resized, and every chunk CRC is verified. JPEG, GIF, WebP, APNG animation
 //! and 16-bit samples are deliberately refused rather than guessed at.
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use stoat_gfx::canvas::Surface;
@@ -19,8 +20,8 @@ pub const MAX_IMAGE_DIMENSION: u32 = 4096;
 /// Largest decoded image, in pixels (8 MiB of RGBA). The page's total decoded
 /// budget is enforced by the caller, which shares a small guest's memory.
 pub const MAX_IMAGE_PIXELS: u32 = 2_000_000;
-/// Largest compressed PNG accepted from the network.
-const MAX_PNG_BYTES: usize = 16 * 1024 * 1024;
+/// Largest compressed image accepted from the network.
+const MAX_IMAGE_FILE_BYTES: usize = 16 * 1024 * 1024;
 const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 
 /// Where a bitmap came from, for the canvas origin-cleanliness rule.
@@ -65,10 +66,35 @@ impl ImageOrigin {
 pub struct DecodedImage {
     pub width: u32,
     pub height: u32,
+    /// The raster format the bytes were decoded from (`png`, `jpeg` or `gif`).
+    pub format: &'static str,
     pub surface: Surface,
     /// The provenance of these pixels. Defaults to opaque (tainting); the
     /// browser sets it where the response is processed.
     pub origin: ImageOrigin,
+}
+
+/// Decodes one response body by its signature. PNG, baseline JPEG and the
+/// first frame of a GIF are accepted; anything else is refused with a short
+/// reason. Decoders share the browser's size and pixel bounds.
+pub fn decode_image(data: &[u8]) -> Result<DecodedImage, String> {
+    if data.len() >= SIGNATURE.len() && data[..SIGNATURE.len()] == SIGNATURE {
+        return decode_png(data).map_err(String::from);
+    }
+    if data.len() >= 2 && data[0] == 0xFF && data[1] == 0xD8 {
+        let decoded = stoat_gfx::jpeg::decode_jpeg(data)?;
+        return Ok(DecodedImage {
+            width: decoded.width,
+            height: decoded.height,
+            format: "jpeg",
+            surface: decoded.surface,
+            origin: ImageOrigin::opaque(),
+        });
+    }
+    if data.len() >= 6 && (data[..6] == *b"GIF87a" || data[..6] == *b"GIF89a") {
+        return decode_gif(data).map_err(String::from);
+    }
+    Err(String::from("unsupported image format"))
 }
 
 /// Decodes one PNG image. The error is a short reason suitable for the log.
@@ -76,7 +102,7 @@ pub fn decode_png(data: &[u8]) -> Result<DecodedImage, &'static str> {
     if data.len() < SIGNATURE.len() + 12 || data[..SIGNATURE.len()] != SIGNATURE {
         return Err("not a PNG image");
     }
-    if data.len() > MAX_PNG_BYTES {
+    if data.len() > MAX_IMAGE_FILE_BYTES {
         return Err("PNG image is too large");
     }
 
@@ -90,7 +116,7 @@ pub fn decode_png(data: &[u8]) -> Result<DecodedImage, &'static str> {
 
     while at + 12 <= data.len() {
         let len = u32::from_be_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]) as usize;
-        if len > MAX_PNG_BYTES {
+        if len > MAX_IMAGE_FILE_BYTES {
             return Err("PNG chunk is too large");
         }
         let end = at.checked_add(12).and_then(|v| v.checked_add(len)).ok_or("PNG chunk length overflows")?;
@@ -239,7 +265,232 @@ pub fn decode_png(data: &[u8]) -> Result<DecodedImage, &'static str> {
             }
         }
     }
-    Ok(DecodedImage { width, height, surface, origin: ImageOrigin::opaque() })
+    Ok(DecodedImage { width, height, format: "png", surface, origin: ImageOrigin::opaque() })
+}
+
+/// Decodes the first frame of a GIF87a/GIF89a image. Animation, later frames
+/// and local colour-table extensions beyond the first frame are ignored; the
+/// decoder is bounded by the same byte, dimension and pixel limits as PNG.
+pub fn decode_gif(data: &[u8]) -> Result<DecodedImage, &'static str> {
+    if data.len() < 13 || (data[..6] != *b"GIF87a" && data[..6] != *b"GIF89a") {
+        return Err("not a GIF image");
+    }
+    if data.len() > MAX_IMAGE_FILE_BYTES {
+        return Err("GIF image is too large");
+    }
+    let width = u16::from_le_bytes([data[6], data[7]]) as u32;
+    let height = u16::from_le_bytes([data[8], data[9]]) as u32;
+    if width == 0 || height == 0 || width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION {
+        return Err("GIF dimensions are out of range");
+    }
+    if u64::from(width) * u64::from(height) > u64::from(MAX_IMAGE_PIXELS) {
+        return Err("GIF has too many pixels");
+    }
+    let screen = data[10];
+    let mut at = 13usize;
+    let global = if screen & 0x80 != 0 { Some(table(data, &mut at, 2usize << (screen & 7))?) } else { None };
+    let mut transparent: Option<u8> = None;
+    loop {
+        let Some(&kind) = data.get(at) else { return Err("GIF has no image") };
+        match kind {
+            0x3B => return Err("GIF has no image"),
+            0x21 => {
+                let Some(&label) = data.get(at + 1) else { return Err("truncated GIF extension") };
+                at += 2;
+                if label == 0xF9 {
+                    if at + 6 > data.len() || data[at] < 4 {
+                        return Err("malformed GIF control block");
+                    }
+                    let flags = data[at + 1];
+                    transparent = if flags & 1 != 0 { Some(data[at + 4]) } else { None };
+                    at += 6;
+                }
+                at = skip_sub_blocks(data, at)?;
+            }
+            // The first image descriptor is enough: the browser paints a still
+            // frame, so later frames and the trailer need not be parsed.
+            0x2C => break,
+            _ => return Err("unsupported GIF block"),
+        }
+    }
+    if at + 10 > data.len() {
+        return Err("truncated GIF image header");
+    }
+    let left = i32::from(u16::from_le_bytes([data[at + 1], data[at + 2]]));
+    let top = i32::from(u16::from_le_bytes([data[at + 3], data[at + 4]]));
+    let frame_w = u16::from_le_bytes([data[at + 5], data[at + 6]]) as u32;
+    let frame_h = u16::from_le_bytes([data[at + 7], data[at + 8]]) as u32;
+    let flags = data[at + 9];
+    at += 10;
+    if frame_w == 0 || frame_h == 0 || frame_w > MAX_IMAGE_DIMENSION || frame_h > MAX_IMAGE_DIMENSION {
+        return Err("GIF frame dimensions are out of range");
+    }
+    if u64::from(frame_w) * u64::from(frame_h) > u64::from(MAX_IMAGE_PIXELS) {
+        return Err("GIF frame has too many pixels");
+    }
+    let local = if flags & 0x80 != 0 { Some(table(data, &mut at, 2usize << (flags & 7))?) } else { None };
+    let palette = local.or(global).ok_or("GIF has no colour table")?;
+    let Some(&min_code) = data.get(at) else { return Err("truncated GIF image data") };
+    if !(2..=8).contains(&min_code) {
+        return Err("unsupported GIF code size");
+    }
+    at += 1;
+    let mut compressed: Vec<u8> = Vec::new();
+    loop {
+        let Some(&len) = data.get(at) else { return Err("truncated GIF image data") };
+        at += 1;
+        if len == 0 {
+            break;
+        }
+        let len = usize::from(len);
+        let Some(chunk) = data.get(at..at + len) else { return Err("truncated GIF image data") };
+        compressed.try_reserve(len).map_err(|_| "out of memory decoding GIF")?;
+        compressed.extend_from_slice(chunk);
+        at += len;
+    }
+    let indices = gif_lzw(&compressed, min_code, (frame_w as usize).saturating_mul(frame_h as usize))?;
+    let mut surface = Surface::try_new(width as i32, height as i32).map_err(|_| "out of memory decoding GIF")?;
+    // Interlaced frames store rows in four passes. Build the mapping from the
+    // stored row order to the display row once instead of per pixel.
+    let mut rows: Vec<usize> = (0..frame_h as usize).collect();
+    if flags & 0x40 != 0 {
+        rows.clear();
+        for (start, step) in [(0usize, 8usize), (4, 8), (2, 4), (1, 2)] {
+            let mut y = start;
+            while y < frame_h as usize {
+                rows.push(y);
+                y += step;
+            }
+        }
+    }
+    {
+        let pixels = surface.pixels_mut();
+        let transparent = transparent.map(usize::from);
+        for (index, &palette_index) in indices.iter().enumerate() {
+            let x = index % frame_w as usize;
+            let stored_row = index / frame_w as usize;
+            let y = rows.get(stored_row).copied().unwrap_or(stored_row);
+            let px = left + x as i32;
+            let py = top + y as i32;
+            if px < 0 || py < 0 || px >= width as i32 || py >= height as i32 {
+                continue;
+            }
+            let Some(entry) = palette.get(usize::from(palette_index)) else { continue };
+            let alpha = if transparent == Some(usize::from(palette_index)) { 0u32 } else { 255 };
+            let out = py as usize * width as usize + px as usize;
+            pixels[out] = (alpha << 24) | (u32::from(entry[0]) << 16) | (u32::from(entry[1]) << 8) | u32::from(entry[2]);
+        }
+    }
+    Ok(DecodedImage { width, height, format: "gif", surface, origin: ImageOrigin::opaque() })
+}
+
+fn table(data: &[u8], at: &mut usize, entries: usize) -> Result<Vec<[u8; 3]>, &'static str> {
+    let bytes = entries.checked_mul(3).ok_or("GIF colour table is too large")?;
+    let Some(raw) = data.get(*at..*at + bytes) else { return Err("truncated GIF colour table") };
+    let mut table: Vec<[u8; 3]> = Vec::new();
+    table.try_reserve_exact(entries).map_err(|_| "out of memory decoding GIF")?;
+    for entry in raw.chunks_exact(3) {
+        table.push([entry[0], entry[1], entry[2]]);
+    }
+    *at += bytes;
+    Ok(table)
+}
+
+fn skip_sub_blocks(data: &[u8], mut at: usize) -> Result<usize, &'static str> {
+    loop {
+        let Some(&len) = data.get(at) else { return Err("truncated GIF extension") };
+        at += 1;
+        if len == 0 {
+            return Ok(at);
+        }
+        at = at.checked_add(usize::from(len)).ok_or("GIF extension length overflows")?;
+        if at > data.len() {
+            return Err("truncated GIF extension");
+        }
+    }
+}
+
+/// Decodes GIF LZW codes into palette indices. The dictionary is bounded to
+/// 4,096 entries and the output to the frame's pixel count.
+fn gif_lzw(data: &[u8], min_code: u8, expected: usize) -> Result<Vec<u8>, &'static str> {
+    let clear = 1u16 << min_code;
+    let end = clear + 1;
+    let mut prefix = [0u16; 4096];
+    let mut suffix = [0u8; 4096];
+    let mut first = [0u8; 4096];
+    for index in 0..clear as usize {
+        suffix[index] = index as u8;
+        first[index] = index as u8;
+    }
+    let mut next = end + 1;
+    let mut code_size = u32::from(min_code) + 1;
+    let mut bit = 0usize;
+    let mut out: Vec<u8> = Vec::new();
+    out.try_reserve(expected.min(1 << 20)).map_err(|_| "out of memory decoding GIF")?;
+    let mut previous: Option<u16> = None;
+    let mut stack = [0u8; 4097];
+    loop {
+        let mut code = 0u16;
+        for shift in 0..code_size {
+            let byte = *data.get(bit / 8).ok_or("truncated GIF LZW data")?;
+            code |= u16::from((byte >> (bit % 8)) & 1) << shift;
+            bit += 1;
+        }
+        if code == clear {
+            next = end + 1;
+            code_size = u32::from(min_code) + 1;
+            previous = None;
+            continue;
+        }
+        if code == end {
+            break;
+        }
+        if code > next {
+            return Err("invalid GIF LZW code");
+        }
+        let mut at = 0usize;
+        let mut value = code;
+        if code == next {
+            let previous = previous.ok_or("invalid GIF LZW stream")?;
+            stack[at] = first[previous as usize];
+            at += 1;
+            value = previous;
+        }
+        while value >= clear {
+            if at >= stack.len() {
+                return Err("GIF LZW chain is too long");
+            }
+            stack[at] = suffix[value as usize];
+            at += 1;
+            value = prefix[value as usize];
+        }
+        stack[at] = value as u8;
+        at += 1;
+        let lead = stack[at - 1];
+        for index in (0..at).rev() {
+            out.push(stack[index]);
+        }
+        if let Some(previous) = previous {
+            if next < 4096 {
+                prefix[next as usize] = previous;
+                suffix[next as usize] = lead;
+                first[next as usize] = first[previous as usize];
+                next += 1;
+                if next == (1 << code_size) && code_size < 12 {
+                    code_size += 1;
+                }
+            }
+        }
+        previous = Some(code);
+        if out.len() >= expected {
+            break;
+        }
+    }
+    if out.len() < expected {
+        return Err("GIF frame data is incomplete");
+    }
+    out.truncate(expected);
+    Ok(out)
 }
 
 /// Reverses the per-scanline filters in place. `raw` holds `height` rows of a
@@ -299,6 +550,7 @@ fn crc32(kind: &[u8], body: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use stoat_gfx::color::Color;
 
     fn chunk(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
@@ -405,6 +657,37 @@ mod tests {
         // An explicit network grant is still honoured for an opaque document
         // only if the policy matched it; here the flag says it did not.
         assert!(ImageOrigin::from_response(a, true).readable_by(&local_document));
+    }
+
+    #[test]
+    fn jpeg_and_unsupported_bodies_dispatch_by_signature() {
+        let jpeg = decode_image(include_bytes!("../../../../crates/stoat-gfx/testdata/photo.jpg")).expect("jpeg");
+        assert_eq!((jpeg.width, jpeg.height, jpeg.format), (32, 24, "jpeg"));
+        let pixel = |x: i32, y: i32| Color(jpeg.surface.get(x, y).expect("pixel"));
+        // The fixture's four 16x12 quadrants are red, green, blue and white.
+        assert!(pixel(8, 6).r() > 200 && pixel(8, 6).g() < 60, "red quadrant: {:?}", pixel(8, 6));
+        assert!(pixel(24, 6).g() > 180 && pixel(24, 6).r() < 80, "green quadrant: {:?}", pixel(24, 6));
+        assert!(pixel(8, 18).b() > 180 && pixel(8, 18).r() < 80, "blue quadrant: {:?}", pixel(8, 18));
+        assert!(pixel(24, 18).r() > 220 && pixel(24, 18).g() > 220 && pixel(24, 18).b() > 220, "white quadrant");
+        assert!(decode_image(b"<html>not an image").is_err());
+        assert!(decode_image(b"GIF89a").is_err());
+    }
+
+    #[test]
+    fn gif_first_frame_decodes_with_its_palette() {
+        let gif = decode_image(include_bytes!("../../../../tests/fixtures/browser/quadrants.gif")).expect("gif");
+        assert_eq!((gif.width, gif.height, gif.format), (64, 48, "gif"));
+        let pixel = |x: i32, y: i32| Color(gif.surface.get(x, y).expect("pixel"));
+        assert_eq!(pixel(4, 4), Color::hex(0x1234_56));
+        assert_eq!(pixel(60, 4), Color::hex(0xabcd_ef));
+        assert_eq!(pixel(4, 44), Color::hex(0xfedc_ba));
+        assert_eq!(pixel(60, 44), Color::hex(0x11ee_22));
+
+        // A truncated body and a GIF whose pixel stream ends early are refused
+        // rather than producing a partially filled surface.
+        let full = include_bytes!("../../../../tests/fixtures/browser/quadrants.gif");
+        assert!(decode_gif(&full[..40]).is_err());
+        assert!(decode_gif(b"GIF89a\x40\x00\x40\x00\x80\x00\x00").is_err());
     }
 
     #[test]

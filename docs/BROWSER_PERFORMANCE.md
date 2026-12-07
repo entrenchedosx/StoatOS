@@ -320,3 +320,50 @@ hero's gradient is animated, so the stop-pixel counts vary between screenshots
 in the unchanged 800x64 box). The SVG rasteriser and `fill_mask` were not
 profiled separately, and there is no Firefox or hardware comparison. A JS
 engine is not embedded (the browser spawns the on-disk helper per document), so no JavaScript performance claim is made here.
+
+### Phase 55: real image formats, CSS backgrounds and relayout-free image arrival (7 December 2026)
+
+The image pipeline previously accepted PNG only and marked every decoded image
+`layout_dirty`, so a picture-heavy page paid a full layout pass per image even
+when the element already declared both dimensions. This pass:
+
+* dispatches PNG, baseline JPEG (the shared `stoat-gfx` decoder) and the first
+  frame of a GIF from the response signature;
+* resolves every `<img>` and `background-image: url(...)` source while the
+  display list is built, so the painter looks a bitmap up by key instead of
+  parsing a URL per frame;
+* paints a background bitmap with `background-size: cover`, `contain`,
+  `100% 100%` or intrinsic size and percentage `background-position`; and
+* only marks layout dirty when the decoded size changes the box (an image with
+  no `width`/`height` attributes). A pre-sized image is installed with a
+  repaint, not a relayout.
+
+Evidence for this pass:
+
+* host `cargo test -p stoat-client-apps --lib`: **203/203**, including JPEG
+  signature dispatch, a 64x48 palette GIF decode, absolute display-list image
+  keys, a cover paint sampled from a framebuffer, and background fit/URL
+  resolution;
+* guest `cargo xtask browser --tcg --mem 1024`: **not run on this machine**. The
+  gate stops during fixture setup because the prebuilt SpiderMonkey shell
+  `build/ext/gecko-build/dist/bin/js` is absent; the new media checks are
+  therefore not reported as passed. The fixture asserts that a pre-sized JPEG
+  and GIF log `... decoded layout=preserved`, the unsized PNG logs
+  `layout=full`, and that the JPEG, GIF and CSS-background quadrants appear in
+  the   framebuffer. That remains a future verification step on a machine with
+  the shell;
+* `cargo xtask shots --tcg --mem 512`: **22/22 checks, 0 failed**; the rebuilt
+  browser package launches from the desktop and its window attaches. This
+  proves the new binary still starts, not that the media fixture renders;
+* no page-load wall-time benchmark was run for this pass, and no percentage
+  speedup is claimed. The saved work is one full relayout per pre-sized image;
+  decoding itself is still synchronous on the UI thread.
+
+Limits: GIF paints only its first frame; WebP/APNG, progressive/arithmetic/CMYK
+JPEG, 16-bit and interlaced PNG are refused, and an unsupported image keeps its
+placeholder. A background bitmap has no intrinsic influence on layout and one
+layer only; there is no `background-repeat` tiling, multiple background layers,
+`image-set()`, rounded-corner clipping for the bitmap, or `object-fit`. The
+decode and paint bounds are unchanged (2,000,000 pixels, 16 MiB per page, 64
+queued images, 2 concurrent fetches), and the UI still decodes a response in the
+browser process.
