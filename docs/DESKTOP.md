@@ -244,8 +244,9 @@ nothing.
 
 The product initramfs limit is `MODULE_BUDGET_KIB = 2856` in
 `xtask/src/main.rs`; the kernel-plus-initramfs payload limit is
-`PAYLOAD_BUDGET_KIB = 9216`. The committed product image is **2,837 KiB** with
-**19 KiB of headroom** and a **5,921 KiB** payload. `cargo xtask image` is the
+`PAYLOAD_BUDGET_KIB = 9216`. The validated product image at `164dc24b` is
+**1,516 KiB** with **1,340 KiB of headroom** and a **4,572 KiB** payload; the
+boot ELF is 3,129,160 bytes. `cargo xtask image` is the
 gate; `xtask/src/image.rs::build_initramfs` owns the archive and
 `verify_round_trip` proves every packed member still inflates to its original
 path and bytes.

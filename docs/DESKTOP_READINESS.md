@@ -26,19 +26,19 @@ TCG. Nothing in this document is a compatibility guarantee.
 | --- | --- | --- | --- |
 | StoatGlass desktop | VERIFIED | Boot to a desktop, use the launcher, taskbar, dock, desktop icons, window focus, drag, resize, snapping, minimising/maximising, Alt+Tab and notifications | `cargo xtask ux`, `interactions`, `smoke02`; no multiple monitors or HiDPI |
 | Terminal | VERIFIED | Run programs, use pipes, redirection, variables, history, completion and shell lists | `cargo xtask ux`; no job control or tty line discipline |
-| Files — browsing | VERIFIED | Browse Home, Desktop, Documents, Computer, temporary files, system files, programs; breadcrumbs, history, location entry, filter/search, sorting, multiple selection, preview and properties; real tabs keep independent folder, selection, scroll and history; the sidebar lists the kernel's actual mounts | `cargo xtask ux` T0–T9 (371 checks, 0 failed, `build/pdf-ux-final3.log`), `interactions`; no thumbnail grid |
+| Files — browsing | VERIFIED | Browse Home, Desktop, Documents, Computer, temporary files, system files, programs; breadcrumbs, history, location entry, filter/search, sorting, multiple selection, preview and properties; picture rows paint a decoded 28 x 22 thumbnail; real tabs keep independent folder, selection, scroll and history; the sidebar lists the kernel's actual mounts | `cargo xtask ux` T0–T9 and the V0 thumbnail checks (399 checks, 0 failed, run `debug-tcg-512m-ux-disk128m-run72`), `interactions`; no modification-time column; no removable-media mount/unmount |
 | Files — tabs | VERIFIED | Open, switch, close and reopen up to eight tabs per window. Each tab owns its folder, selection, scroll offset and back/forward stacks. Keyboard Ctrl+T / Ctrl+W / Ctrl+Tab / Ctrl+Shift+Tab / Ctrl+Shift+T and the visible +, close and reopen controls all drive the same state | `cargo xtask ux` T2–T9; last tab cannot be closed (use the window button); closed-tab history is per window, not persisted across a restart |
 | Files — mounted file systems | VERIFIED | The File systems section is rebuilt from `/sys/mounts`, labels each readable name and shows the real path; clicking a row navigates through the normal VFS path code. Entries whose root cannot be listed are omitted; no drive is fabricated | `cargo xtask ux` T0–T1; QEMU mounts root (`ramfs`), `/home` (`stoat-cow-v2`) and `/sys` (`sysfs`); no removable media is present in this VM; F5 rescans, there is no hot-plug event or unmount action |
 | Files — transfer | VERIFIED | Copy, cut, paste, duplicate, drag between Files windows (including a fast one-move drag), and recover copied/cut items from the system clipboard | `interactions` (116/116), `ux`; no desktop-shortcut-to-Files drop |
-| Files — safety | VERIFIED | Delete moves to Trash; Ctrl+Z restores the last move; Trash lists removed items, restores them without overwriting, and can be emptied only after confirmation | `cargo xtask ux` (371 checks, 0 failed, `build/pdf-ux-final3.log`) and `files` host tests (3/3); see below |
+| Files — safety | VERIFIED | Delete moves to Trash; Ctrl+Z restores the last move; Trash lists removed items, restores them without overwriting, and can be emptied only after confirmation | `cargo xtask ux` (399 checks, 0 failed, run `debug-tcg-512m-ux-disk128m-run72`) and `files` host tests (3/3); see below |
 | Files — ZIP archives | VERIFIED | Open a `.zip` through its association, list its entries, extract to a chosen folder, create a new `.zip` from a selection, edit an extracted document, round-trip it, and move the archive through Trash | `cargo xtask ux` H1–H10; `cargo test -p stoat-vfs zip --lib` (9/9); stored-only creation, bounded reader, no encryption/ZIP64; see below |
-| Image Viewer | VERIFIED | Double-click a PNG, JPEG or BMP in Files, launch Image Viewer from the launcher/search, or run `image <path>` in the Terminal. The unprivileged Ring 3 viewer decodes the real file bytes through the user VFS, fits the source with its aspect ratio, supports 100% and real zoom, previous/next in the same folder, and shows the filename plus decoded dimensions in the window title. Corrupt or unsupported files produce an in-window error | `cargo xtask ux` V0–V8 (371 checks, 0 failed, `build/pdf-ux-final3.log`); framebuffer samples of the PNG/BMP quadrants and a real 32x24 JPEG's quadrants; no EXIF/pan; see below |
-| PDF Reader | VERIFIED | Double-click a `.pdf` in Files or launch PDF Reader from the launcher/search. The unprivileged viewer parses the document from disk, renders text, vector paths and embedded JPEG/Flate images into a real page surface, supports next/previous/first/last, scrolling, Fit/100%/real zoom (each zoom re-renders), and reports malformed/encrypted/unsupported content in-window | `cargo xtask ux` P0–P10 in 371 checks, 0 failed (`build/pdf-ux-final3.log`); page 1/2 framebuffer mismatch 123,170 pixels, zoom mismatch 157,648, embedded JPEG pixel and malformed/encrypted errors asserted; see below |
-| StoatSheet | VERIFIED | Open the spreadsheet from the launcher or double-click a `.csv` in Files. Enter text, numbers and real formulas (`=SUM`, `=AVERAGE`, `=MIN`, `=MAX`, cell references, `+ - * /` and parentheses); dependent cells recalculate as a referenced cell is edited. Rectangular ranges, row/column insert and delete, Save/Save As/Open through the native picker and an overwrite guard are provided. Out-of-range, circular, divide-by-zero, non-numeric and malformed formulas become visible cell errors and never crash the desktop | `cargo xtask ux` W0–W9 in 371 checks, 0 failed (`build/pdf-ux-final3.log`); framebuffer crop changes from `15` to `24` after editing B2, a 95-byte CSV is read back through the VFS, and a Files double-click restores the values; see below |
+| Image Viewer | VERIFIED | Double-click a PNG, JPEG or BMP in Files, launch Image Viewer from the launcher/search, or run `image <path>` in the Terminal. The unprivileged Ring 3 viewer decodes the real file bytes through the user VFS, fits the source with its aspect ratio, supports 100% and real zoom, previous/next in the same folder, shows the filename plus decoded dimensions in the window title, and can make a baseline JPEG the desktop wallpaper. Corrupt or unsupported files produce an in-window error | `cargo xtask ux` V0–V8 and the Set-wallpaper path (399 checks, 0 failed, run `debug-tcg-512m-ux-disk128m-run72`); framebuffer samples of the PNG/BMP quadrants and a real 32x24 JPEG's quadrants; no EXIF/pan; see below |
+| PDF Reader | VERIFIED | Double-click a `.pdf` in Files or launch PDF Reader from the launcher/search. The unprivileged viewer parses the document from disk, renders text, vector paths and embedded JPEG/Flate images into a real page surface, supports next/previous/first/last, scrolling, Fit/100%/real zoom (each zoom re-renders), and reports malformed/encrypted/unsupported content in-window | `cargo xtask ux` P0–P10 in 399 checks, 0 failed (run `debug-tcg-512m-ux-disk128m-run72`); page 1/2 framebuffer mismatch 123,170 pixels, zoom mismatch 157,648, embedded JPEG pixel and malformed/encrypted errors asserted; see below |
+| StoatSheet | VERIFIED | Open the spreadsheet from the launcher or double-click a `.csv` in Files. Enter text, numbers and real formulas (`=SUM`, `=AVERAGE`, `=MIN`, `=MAX`, cell references, `+ - * /` and parentheses); dependent cells recalculate as a referenced cell is edited. Rectangular ranges, row/column insert and delete, Save/Save As/Open through the native picker and an overwrite guard are provided. Out-of-range, circular, divide-by-zero, non-numeric and malformed formulas become visible cell errors and never crash the desktop | `cargo xtask ux` W0–W9 in 399 checks, 0 failed (run `debug-tcg-512m-ux-disk128m-run72`); framebuffer crop changes from `15` to `24` after editing B2, a 95-byte CSV is read back through the VFS, and a Files double-click restores the values; see below |
 | Notes | VERIFIED | Edit, select, undo/redo, save/open through the native picker, discard guard, reopen exact bytes after a power cycle | `smoke02`, `ux`, `productivity` |
-| Apps / StoatPKG | VERIFIED | Browse ready packages, inspect publisher/signature/size/permissions, install, upgrade, uninstall, keep app data unless purged, launch from launcher/dock, survive reboot | `cargo xtask apps` (53/53), `pkgflow`, `diskfull`; no per-app capabilities |
+| Apps / StoatPKG | VERIFIED | Browse ready packages, inspect publisher/signature/size/permissions, install, upgrade, uninstall, keep app data unless purged, launch from launcher/dock, survive reboot | `cargo xtask apps` (68/68), `pkgflow`, `diskfull`; no per-app capabilities |
 | Browser | VERIFIED | Render HTML/CSS, run the bounded JavaScript subset, HTTPS with certificate validation, PNG, forms, cookies/storage, tabs and bookmarks | `cargo xtask browser`; own engine, not Firefox/Chromium |
-| Settings | VERIFIED (subset) | Accent, wallpaper, 12/24-hour clock, pointer speed, glass tier, reduce motion and desktop icons apply live and persist | `smoke02` (154/154); other pages are listed as missing below |
+| Settings | VERIFIED (subset) | Light/dark appearance, accent, ten wallpapers (nine built-in styles plus **Your picture** once a baseline JPEG has been set through the Image Viewer), 12/24-hour clock, pointer speed, glass tier, reduce motion and desktop icons apply live and persist | `smoke02` (154/154), wallpaper picker and Set-wallpaper checks in `ux` 399/399; other pages are listed as missing below |
 | Processes / System Information | VERIFIED | See live processes, end a program, read kernel/memory/storage/network/device facts | `smoke02`, `ux`; no invented CPU percentage |
 | Calculator, Help, Code | FUNCTIONAL | Calculator arithmetic, in-system help, C editing/building/running through the installed developer tools | No dedicated final-tree guest gate for Calculator/Help; Code is not asserted by an editing gate |
 | StoatWin | PARTIAL | Double-click compatible `.exe` files and run the implemented Win32/PE subset | `STOATWIN_COMPATIBILITY.md`, `c-stoatwin`; no CRT, process creation or general Win32 |
@@ -115,10 +115,11 @@ and EXIF-rotated JPEGs are refused rather than mis-rendered. PDF images are
 limited to 4096 px per edge and 2,000,000 pixels; a page is limited to the same
 surface bounds.
 
-**Image budget:** the shared `stoat-image` ELF is **206,881 bytes packed**
-(`bin/stoat-image.elf.z`) and the product initramfs is **2795 KiB**, leaving
-**60 KiB** below the unchanged **2856 KiB** budget; the UX image carrying the
-fixtures is **2838 KiB**. The final size was reached by keeping one runtime copy
+**Image budget at that pass:** the shared `stoat-image` ELF is **206,881 bytes
+packed** (`bin/stoat-image.elf.z`) and the product initramfs was **2795 KiB**,
+leaving **60 KiB** below the unchanged **2856 KiB** budget; the UX image
+carrying the fixtures was **2838 KiB**. On the current tree (Phase 80) the
+initramfs is **1,516 KiB** and the payload **4,572 KiB**. The final size was reached by keeping one runtime copy
 (no second PDF ELF), enabling lld identical-code folding and `opt-level = "z"`
 for the shared userspace application crate, and removing no product application
 or probe. The measured product/UX sizes are recorded in `BOOT_MEMORY.md`.
@@ -411,7 +412,7 @@ These are real gaps, not hidden by the implemented rows above.
 
 | Mission area | Status | Missing part |
 | --- | --- | --- |
-| Files | PARTIAL | Modification-time column (the VFS `DirEntry` has no timestamp), file-association editor, encrypted/ZIP64 archives, removable-media mount/unmount and hot-plug handling |
+| Files | PARTIAL | Modification-time column and sort (the VFS `DirEntry` has no timestamp), file-association editor, encrypted/ZIP64 archives, removable-media mount/unmount and hot-plug handling |
 | Document and media apps | PARTIAL | Music/video player, calendar and screenshot utility are missing. StoatSheet covers light CSV spreadsheet work; the Image Viewer covers PNG, baseline JPEG and BMP; PDF Reader covers a bounded document subset; Notes/Code cover text; Files opens and creates ZIP archives. EXIF orientation, progressive/CMYK JPEG, panning and image editing are not implemented |
 | Application Centre | PARTIAL | Discovery includes the signed repository on the writable volume and packages supplied to the image; there is no remote download, progress display or signed update feed. Install/remove/update of a supplied package is real |
 | Settings | PARTIAL | Display mode/resolution, audio device and volume, networking, storage, users, accessibility, power management and a keyboard layout editor. Resolution remains a boot parameter; volume lives in the top bar |
@@ -446,30 +447,28 @@ cargo xtask adversarial --tcg --mem 1024
 cargo xtask bootlimit
 ```
 
-Results on the final PDF/JPEG tree: `ux` **371 checks, 0 failed**
-(`build/pdf-ux-final3.log`), `interactions` **116 checks, 0 failed**
-(`build/pdf-interactions.log`), `browser` **316 checks, 0 failed**
-(`build/pdf-browser.log`), and `adversarial` **PASS**
-(`build/pdf-adversarial.log`). Host tests: `stoat-client-apps` **192/192**
-(3 PDF, 2 JPEG), `stoat-util` association **5/5**, and `stoat-protocol`
-**19/19**. `bootlimit` is **7 checks, 0 failed**
-(`build/pdf-bootlimit-final.log`): the 2855 KiB budget image boots at 128 MiB, an
-oversized image fails with a clear OOM panic and boots at 512 MiB, and a
-damaged compressed member still reaches the desktop. The product initramfs is
-**2795 KiB** and the UX image **2838 KiB** against the unchanged 2856 KiB
-budget, leaving **60 KiB** and **18 KiB** of headroom. The fault and adversarial
-suites keep the full probe set; the interaction and browser scenarios use the
-product set. The size reduction is from one shared viewer runtime, `-C
-opt-level=z`, and lld identical-code folding; no application or probe was
-removed.
+Current-tree results (6 December 2026, `164dc24b`): `ux` **399 checks, 0 failed**
+(run `debug-tcg-512m-ux-disk128m-run72`, including the second boot), `apps`
+**68 checks, 0 failed**, and host `cargo xtask test` **815 passed, 0 failed**.
+`cargo xtask ux` includes the Files thumbnail logs (PNG, JPEG, corrupt PNG),
+the Image Viewer Set-wallpaper path and the ten-card wallpaper picker. The
+product initramfs is **1,516 KiB** against the unchanged **2,856 KiB** budget
+(**1,340 KiB** headroom) with a **4,572 KiB** boot payload. `interactions`
+(116/116), `browser` (316/316), `adversarial` (PASS) and `bootlimit` (7/7) are
+the last recorded runs from the PDF/JPEG tree; they were not re-run for the
+wallpaper and thumbnail changes, so only the suites above are final-tree
+evidence. Their logs remain under `build/` and the exact counts are recorded in
+[VALIDATION.md](VALIDATION.md).
 
 ## Next priorities
 
-1. Removable-media mount/unmount and hot-plug events, now that the sidebar reads
-   the real mount table.
-2. Modification-time sorting once `DirEntry` carries a timestamp. Picture rows
-   now paint a bounded decoded thumbnail (PNG, JPEG and BMP), so only the
-   timestamp and sort column remain from this item.
+1. Modification-time sorting once `DirEntry` carries a timestamp; the Files
+   column, header and sort are the only missing part of that item now that
+   picture rows paint decoded thumbnails.
+2. Removable-media mount/unmount and hot-plug events. This is a multi-subsystem
+   project, not one increment: the tree has one virtio-blk queue and one data
+   volume, no USB mass-storage driver, no FAT or other foreign filesystem
+   reader, no VFS unmount, and no PCI/ACPI hot-plug path.
 3. JPEG EXIF orientation and progressive-photo handling, and image panning at
    high zoom, now that baseline JPEG and PDF page rendering exist.
 4. Settings pages only where a kernel or service interface exists; do not add

@@ -1,7 +1,7 @@
 # Liquid glass (Project StoatGlass)
 
-> **Current material and motion document.** The earlier frosted-glass implementation record is
-> [the archived frosted-glass design record](TIGERGLASS.md).
+> **Current material and motion document.** It supersedes the retired frosted-glass
+> design record, which remains in git history (see [HISTORY.md](HISTORY.md)).
 
 This page describes the desktop's material and motion system: what it does, how it is computed, what it costs
 (measured), and what is **not** done. Status words: **IMPLEMENTED AND VISUALLY VERIFIED** (I looked at real guest

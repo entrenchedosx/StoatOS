@@ -19,6 +19,13 @@ limits listed below. [STATUS.md](docs/STATUS.md) is the authoritative capability
 record; [DESKTOP_READINESS.md](docs/DESKTOP_READINESS.md) tracks the consumer
 desktop work and its acceptance evidence.
 
+**Verified state at the committed tree (`164dc24b`, 6 December 2026):** host
+tests **815 passed / 0 failed**; desktop UX **399 checks / 0 failed** including a
+second boot; package apps **68 checks / 0 failed**; `build` and `image` **PASS**.
+The boot ELF is **3,129,160 bytes** and the initramfs is **1,516 KiB** against
+the unchanged **2,856 KiB** `MODULE_BUDGET_KIB` (1,340 KiB headroom). All runs
+are QEMU/OVMF with software emulation (TCG); physical hardware is not verified.
+
 ## Requirements
 
 - A Rust toolchain installed with [rustup](https://rustup.rs) (the repository
@@ -55,14 +62,19 @@ the publisher's key, and use the matching public trust configuration. See
 
 - **Desktop:** launcher and system search, dock, notifications, window focus,
   drag, resize, snapping, minimise/maximise, Alt+Tab, clipboard, cross-window
-  file drag and drop, and a liquid-glass compositor.
-- **Files:** browsing, tabs, multi-select, decoded picture thumbnails, rename,
-  copy/cut/paste, Trash and restore, archive listing/extraction/creation, properties and file
-  associations.
+  file drag and drop, light and dark appearance, and a liquid-glass compositor.
+- **Files:** browsing, tabs, multi-select, decoded PNG/JPEG/BMP picture
+  thumbnails, rename, copy/cut/paste, Trash and restore, archive
+  listing/extraction/creation, properties and file associations.
 - **Everyday apps:** Terminal, Notes, Calculator, Help, Code (installable
   package, with the StoatDev compiler package), System Information, Processes,
-  Settings, Files, Apps, Browser, StoatSheet, Image Viewer and PDF Reader. PDF and JPEG support is real parsing and decoding, not
-  a placeholder. StoatSheet evaluates formulas and saves CSV.
+  Settings, Files, Apps, Browser, StoatSheet, Image Viewer and PDF Reader. PDF
+  and JPEG support is real parsing and decoding, not a placeholder. StoatSheet
+  evaluates formulas and saves CSV.
+- **Wallpaper:** ten choices — Forest, Winter, Midnight and Dunes (procedural),
+  Coast, Alpine, Rainforest, Meadow and Lagoon (photographic), plus **Your
+  picture** when a baseline JPEG is set from the Image Viewer. The picker pages
+  five cards at a time; the choice persists across reboots.
 - **Packages:** signed `.sapp` install, upgrade and uninstall; dependency
   metadata, publisher keys, disk-space checks and a graphical Apps window.
   The signed security catalogue includes ssdeep, foremost, pngcheck, argon2,
@@ -80,12 +92,29 @@ the publisher's key, and use the matching public trust configuration. See
   drive the real framebuffer and emulated input. See
   [VALIDATION.md](docs/VALIDATION.md).
 
-QEMU screenshots show [the launcher](docs/images/stoatos/launcher.png),
-[Files](docs/images/stoatos/files.png), [dark Settings](docs/images/stoatos/dark-settings.png),
-[light Settings](docs/images/stoatos/light-settings.png), [Terminal](docs/images/stoatos/terminal.png),
-[System Information](docs/images/stoatos/system-information.png), [Browser](docs/images/stoatos/browser.png),
-[Stoat Apps](docs/images/stoatos/apps.png), [Code](docs/images/stoatos/code-editor.png) and
-[the installer](docs/images/stoatos/installer.png).
+## Screenshots
+
+All shell and app captures below are from the 6 December 2026 QEMU/OVMF run at
+1280 x 800 on the committed tree. `code-editor.png` and `installer.png` are from
+the last run of those surfaces. They are emulator captures, not hardware
+photographs; the full set is in [docs/images/stoatos](docs/images/stoatos).
+
+| | |
+| --- | --- |
+| ![Launcher](docs/images/stoatos/launcher.png) | ![Files](docs/images/stoatos/files.png) |
+| Launcher with search | Files |
+| ![Dark Settings](docs/images/stoatos/dark-settings.png) | ![Light Settings](docs/images/stoatos/light-settings.png) |
+| Settings, dark appearance | Settings, light appearance |
+| ![Terminal](docs/images/stoatos/terminal.png) | ![Notes](docs/images/stoatos/notes.png) |
+| Terminal | Notes |
+| ![Processes](docs/images/stoatos/processes.png) | ![System Information](docs/images/stoatos/system-information.png) |
+| Processes | System Information |
+| ![Browser](docs/images/stoatos/browser.png) | ![Stoat Apps](docs/images/stoatos/apps.png) |
+| Browser | Stoat Apps |
+| ![Overlapping windows](docs/images/stoatos/overlapping-windows.png) | ![Code](docs/images/stoatos/code-editor.png) |
+| Glass and overlapping windows | Code editor |
+| ![Installer](docs/images/stoatos/installer.png) | |
+| Graphical installer | |
 
 ## Build and test
 
@@ -120,12 +149,12 @@ and accelerated runs are not verified.
   transparency groups, page rotation or arbitrary embedded fonts. JPEG is
   baseline sequential only.
 - The browser has no WebSocket, IndexedDB, service workers, media playback,
-  WebGL or full CORS isolation.
+  WebGL or CORS enforcement.
 - StoatWin does not provide a CRT, general Win32 API, process creation or
   arbitrary Windows application support.
-- Music/video playback, a screenshot utility, removable-media hot-plug and full
-  accessibility settings are still missing. No placeholder UI is shipped for
-  them.
+- Files has no modification-time column or removable-media mount/unmount and
+  hot-plug. Music/video playback, a screenshot utility and full accessibility
+  settings are still missing. No placeholder UI is shipped for them.
 
 ## Layout
 
@@ -146,7 +175,8 @@ Start with the [documentation map](docs/README.md). The core references are
 [STATUS.md](docs/STATUS.md), [VALIDATION.md](docs/VALIDATION.md),
 [ARCHITECTURE.md](docs/ARCHITECTURE.md), [ABI.md](docs/ABI.md),
 [SDK.md](docs/SDK.md), [DESKTOP.md](docs/DESKTOP.md) and
-[STOATWIN.md](docs/STOATWIN.md).
+[STOATWIN.md](docs/STOATWIN.md). Superseded snapshots are listed in
+[HISTORY.md](docs/HISTORY.md).
 
 ## License
 

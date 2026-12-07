@@ -12,7 +12,8 @@ nothing here should be presented as shipped.
   wrap.
 - Shared text input across applications, an Alt+Tab switcher overlay, terminal
   output selection and job control.
-- Accessibility controls, keyboard layout selection and light theme support.
+- Accessibility controls and keyboard layout selection. Light and dark
+  appearance already ship.
 - Taskbar previews and a quick-settings surface.
 
 ## Files and storage
