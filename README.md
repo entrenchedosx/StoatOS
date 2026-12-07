@@ -123,7 +123,7 @@ cargo xtask build                 # kernel ELF
 cargo xtask test                  # host tests for portable crates and tooling
 cargo xtask smoke --tcg           # end-to-end QEMU smoke test
 cargo xtask bench --tcg           # desktop frame/CPU/allocation benchmark vs bench/baseline-b0fc90b5.txt
-python scripts/check_branding.py  # source and asset identity check
+python scripts/check_branding.py  # live-file and asset identity audit
 cargo xtask ux --tcg --mem 1024   # desktop usability workflow
 cargo xtask browser --tcg --mem 1024
 cargo xtask bootlimit --tcg       # 128 MiB boot budget

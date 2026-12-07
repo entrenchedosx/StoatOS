@@ -148,6 +148,7 @@ inventory is [FEATURE_COMPLETENESS.md](FEATURE_COMPLETENESS.md).
 | `cargo xtask ux --tcg --mem 512` | **399 checks, 0 failed**, including the second boot | `build/phase80-ux.log`, run `debug-tcg-512m-ux-disk128m-run72` |
 | `cargo xtask apps --tcg --mem 512` | **68 checks, 0 failed** | `build/phase80-apps.log` |
 | `cargo xtask image` | PASS | `build/phase80-image.log` |
+| `python scripts/check_branding.py` | **PASS**, 0 findings | Audits every live file name and content; contents under `docs/evidence/` are exempt as immutable provenance, while those names are still checked |
 
 Boot artifacts from the validated image:
 
@@ -158,6 +159,9 @@ Boot artifacts from the validated image:
 | `MODULE_BUDGET_KIB` | 2,856 KiB, unchanged (1,340 KiB headroom) |
 | Boot payload | 4,572 KiB |
 | Disk image | 66 MiB |
+
+The branding exemption is narrow: retained evidence is not rewritten, and a
+deliberate old-name occurrence in a live file still fails the audit.
 
 The UX gate drives the real Pictures folder through Files and asserts the
 thumbnail log for PNG, JPEG, BMP and corrupt/unsupported files, then opens those

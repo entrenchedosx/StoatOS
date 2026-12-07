@@ -77,65 +77,6 @@
       "tigrcow2": 1
     }
   },
-  "docs/evidence/ambient-disclosure-and-dispatch-guard.md": {
-    "kind": "provenance",
-    "matches": {
-      "tigeros": 1
-    }
-  },
-  "docs/evidence/descriptor-boundary.md": {
-    "kind": "provenance",
-    "matches": {
-      "tiger_spawn_sandbox": 1
-    }
-  },
-  "docs/evidence/filesystem-report-scoping.md": {
-    "kind": "provenance",
-    "matches": {
-      "tiger_vfs": 1,
-      "tigeros": 1
-    }
-  },
-  "docs/evidence/frame-lifetime-and-parser-fixes.md": {
-    "kind": "provenance",
-    "matches": {
-      "tiger-kernel": 1,
-      "tiger-vfs": 3,
-      "tigeros_hw_only": 2
-    }
-  },
-  "docs/evidence/restricted-network-entrypoints.md": {
-    "kind": "provenance",
-    "matches": {
-      "tiger_spawn_sandbox": 1
-    }
-  },
-  "docs/evidence/scm-rights-and-inflate-fixes.md": {
-    "kind": "provenance",
-    "matches": {
-      "tiger-kernel": 1,
-      "tiger-vfs": 4,
-      "tigeros": 1
-    }
-  },
-  "docs/evidence/scm-rights-boundary.md": {
-    "kind": "provenance",
-    "matches": {
-      "tiger_fd": 2
-    }
-  },
-  "docs/evidence/sigreturn-regression-pre-fix.txt": {
-    "kind": "provenance",
-    "matches": {
-      "tigeros": 1
-    }
-  },
-  "docs/evidence/tlb-ack-sequence.md": {
-    "kind": "provenance",
-    "matches": {
-      "tigeros_hw_only": 1
-    }
-  },
   "docs/images/tigerglass-after-clean-128mib.png": {
     "kind": "provenance",
     "matches": {

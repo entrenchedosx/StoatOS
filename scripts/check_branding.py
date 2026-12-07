@@ -13,6 +13,13 @@ import zlib
 
 ROOT = Path(__file__).resolve().parent.parent
 ALLOWLIST = ROOT / "scripts/branding_allowlist.json"
+# Immutable records under docs/evidence/ preserve raw build-machine output
+# verbatim: absolute build-machine paths, original identifiers and
+# hash lists. They are historical provenance, not live source, docs, config or
+# shipped assets, and rewriting them would falsify the record. Their *names*
+# are still audited; only their contents are exempt. Every other file is
+# scanned in full. Do not widen this prefix to live documentation.
+IMMUTABLE_EVIDENCE_PREFIX = "docs/evidence/"
 # Related on-disk markers are included alongside the old product name.
 OLD = b"ti" + b"ger"
 LEGACY_MARKERS = (b"tigr" + b"cow2", b"tgr" + b"snap1", b".t" + b"app", b"t" + b"app-version", b"t" + b"app.manifest")
@@ -93,12 +100,22 @@ def main():
     allowlist = json.loads(ALLOWLIST.read_text(encoding="utf-8"))
     unexpected = 0
     checked = set()
+    immutable_evidence = 0
     for name in paths():
         path = ROOT / name
         if not path.is_file() or path == ALLOWLIST:
             continue
         checked.add(name)
-        found = occurrences(name.encode()) + file_occurrences(path.read_bytes())
+        found = occurrences(name.encode())
+        if name.startswith(IMMUTABLE_EVIDENCE_PREFIX):
+            # Content is intentionally retained verbatim; see the constant above.
+            # A retired name in the file's own path is still a finding.
+            immutable_evidence += 1
+            for token, count in found.items():
+                print(f"{name}: {token} ({count} unexpected in path)")
+                unexpected += count
+            continue
+        found += file_occurrences(path.read_bytes())
         expected = Counter(allowlist.get(name, {}).get("matches", {}))
         for token, count in (found - expected).items():
             print(f"{name}: {token} ({count} unexpected)")
@@ -109,6 +126,10 @@ def main():
     for name in sorted(allowlist.keys() - checked):
         print(f"{name}: obsolete allowlist path")
         unexpected += 1
+    for name in sorted(allowlist):
+        if name.startswith(IMMUTABLE_EVIDENCE_PREFIX):
+            print(f"{name}: allowlist entries are not used for immutable evidence")
+            unexpected += 1
     # Git tracks files, while the image builder also includes empty directories
     # from this tree. Catch retired paths left by a local rename.
     for path in (ROOT / "assets/initramfs").rglob("*"):
@@ -129,7 +150,8 @@ def main():
         except (OSError, ValueError, tarfile.TarError, zipfile.BadZipFile, zlib.error) as error:
             print(f"{path}: cannot audit artifact: {error}")
             unexpected += 1
-    print(f"Branding audit: {len(checked)} repository files, {len(options.artifact)} artifacts, {unexpected} findings")
+    exempted = f", {immutable_evidence} immutable evidence files exempt" if immutable_evidence else ""
+    print(f"Branding audit: {len(checked)} repository files{exempted}, {len(options.artifact)} artifacts, {unexpected} findings")
     return bool(unexpected)
 
 

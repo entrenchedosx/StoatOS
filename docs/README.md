@@ -18,8 +18,10 @@ does not repeat their numbers.
   Alpine, Rainforest, Meadow and Lagoon are photographic JPEGs; the person's own
   picture becomes the tenth entry when set from the Image Viewer.
 - **Verified at this tree.** Host tests **815/0**, desktop UX **399/0** including
-  a second boot, package apps **68/0**, build and image **PASS**. Boot ELF
-  3,129,160 bytes; initramfs 1,516 KiB against the unchanged 2,856 KiB budget.
+  a second boot, package apps **68/0**, build and image **PASS**, and the branding
+  audit **0 findings**. Boot ELF 3,129,160 bytes; initramfs 1,516 KiB against the
+  unchanged 2,856 KiB budget. The branding audit exempts only the verbatim
+  contents of immutable `docs/evidence/` records; live files are still scanned.
 - **Not there yet.** QEMU/TCG only, one user session, no GPU/HiDPI, no
   removable-media mount or hot-plug, no modification-time sort, no music/video
   playback. See [STATUS.md](STATUS.md) and [ROADMAP.md](ROADMAP.md).

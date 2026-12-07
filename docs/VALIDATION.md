@@ -60,7 +60,8 @@ The budget and its history are in [BOOT_MEMORY.md](BOOT_MEMORY.md).
 
 ## Gate index
 
-Commands exist in `xtask/src/main.rs`. Rows marked *not re-run at this HEAD* had
+QEMU commands exist in `xtask/src/main.rs`; the branding audit is
+`scripts/check_branding.py`. Rows marked *not re-run at this HEAD* had
 passing runs earlier in the project, but their retained output is from a
 different tree and must not be read as a result for `164dc24b`.
 
@@ -71,6 +72,7 @@ different tree and must not be read as a result for `164dc24b`.
 | `cargo xtask ux --tcg --mem 512` | Full desktop usability workflow across two boots: Terminal, Notes, Files, Image Viewer, PDF, StoatSheet, windows, input, settings | The everyday paths a person uses, on the real framebuffer | `build/phase80-ux.log`; `build/validation/debug-tcg-512m-ux-disk128m-run72/` |
 | `cargo xtask apps --tcg --mem 512` | SDK build, package install/upgrade/uninstall, launch, reboot | The signed application platform end to end | `build/phase80-apps.log` |
 | `cargo xtask image` | Builds the bootable disk image and packs the initramfs | The product image boots and every packed member round-trips | `build/phase80-image.log` |
+| `python scripts/check_branding.py` | Audits every tracked or untracked file name and live-file content for the retired product identity | **PASS**, 0 findings across 7,411 files. Contents of immutable records under `docs/evidence/` are exempt and retained verbatim; those names are still checked | local run |
 | `cargo xtask smoke --tcg` | Headless boot, QMP keyboard/pointer, launcher and basic windows | Boot, input and the legacy desktop path — *not re-run at this HEAD* | `build/validation/` (last retained run) |
 | `cargo xtask smoke02 --tcg --mem 1024` | Isolated Ring 3 apps, clipboard, settings, reboot persistence | Process isolation plus settings/persistence — *not re-run at this HEAD* | `build/validation/debug-tcg-512m-desktop02-disk128m-run3/` |
 | `cargo xtask interactions --tcg --mem 512` | Menus, selection, drag/drop, window controls | Pointer-driven desktop behaviour — *not re-run at this HEAD* | `build/validation/debug-tcg-512m-interactions-disk128m/` |
@@ -82,6 +84,10 @@ different tree and must not be read as a result for `164dc24b`.
 | `cargo xtask security --tcg` | Host tests, C pointer/signal/containment tests, SMP matrix | Security and fault-containment checks — *not re-run at this HEAD* | `build/validation/` (last retained run) |
 | `cargo xtask adversarial --tcg` | Hostile-input fuzzing and the guest sandbox/stress suite | Parser robustness and sandbox denial — *not re-run at this HEAD* | `build/validation/` (last retained run) |
 | `cargo xtask install-test --tcg --mem 1024` | Graphical install to a disposable SATA disk, then reboot | Installer write/verify path on emulated disks — *not re-run at this HEAD* | `build/validation/installer-debug-tcg-1024m/` |
+
+The branding exemption is content-only and scoped to `docs/evidence/`. A deliberate
+old-name occurrence in a live file still fails the audit; the rationale and the
+exact rule live in `scripts/check_branding.py`.
 
 ## How to reproduce
 
