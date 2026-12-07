@@ -1071,7 +1071,8 @@ fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>,
                 "<style>body{margin:8px;background:#fff}</style><h1>Media</h1>\
                  <img src=\"/photo.jpg\" width=\"128\" height=\"96\" alt=\"jpeg quadrants\">\
                  <img src=\"/quadrants.gif\" width=\"128\" height=\"96\" alt=\"gif quadrants\">\
-                 <div data-probe=bg style=\"width:160px;height:120px;background-image:url('/photo.jpg?bg=1');background-size:cover;background-position:center\"></div>",
+                 <div data-probe=bg style=\"width:160px;height:120px;background-image:url('/photo.jpg?bg=1');background-size:cover;background-position:center\"></div>\
+                 <div data-probe=bg2 style=\"width:160px;height:80px;background-image:url('/photo.jpg?bg=2');background-size:contain;background-position:center\"></div>",
             ),
         ),
         "/advanced.html" => (200, "text/html", vec![], advanced_page()),
@@ -1190,7 +1191,10 @@ fn serve(stop: Arc<AtomicBool>) -> Result<Arc<Mutex<Vec<String>>>> {
                     let request = String::from_utf8_lossy(&buffer[..n]).into_owned();
                     let mut lines = request.lines();
                     let first = lines.next().unwrap_or("");
-                    let path = first.split(' ').nth(1).unwrap_or("/").to_string();
+                    // Query strings select variants of the same fixture (the
+                    // cover-image test uses `/photo.jpg?bg=1`); routing matches
+                    // the path, while `seen` keeps the request exactly as sent.
+                    let path = first.split(' ').nth(1).unwrap_or("/").split('?').next().unwrap_or("/").to_string();
                     let cookie = request.lines().find_map(|l| l.strip_prefix("Cookie: ")).unwrap_or("").to_string();
                     log.lock().expect("log").push(format!("{} | {cookie}", first.trim_end_matches(" HTTP/1.1")));
                     if path == "/webapi-stream" || path == "/webapi-chunked" || path == "/webapi-slow" {
@@ -1262,14 +1266,32 @@ fn fixtures() -> std::path::PathBuf {
     crate::util::repo_root().join("tests").join("fixtures").join("tls")
 }
 
+/// The pinned, StoatOS-targeted SpiderMonkey shell used by the JavaScript
+/// fixtures. It is an external build artifact and is deliberately not tracked.
+pub fn js_helper_path() -> std::path::PathBuf {
+    crate::util::repo_root().join("build/ext/gecko-build/dist/bin/js")
+}
+
 /// Puts the genuine SpiderMonkey shell on the writable data disk instead of
 /// the boot initramfs. The browser verifies its pinned SHA-256 before every
 /// launch. This is test-fixture installation, not a product-image inclusion:
 /// `bootlimit` and the product image never carry this file.
-pub fn install_js_helper(data_image: &std::path::Path) -> crate::Result<()> {
+///
+/// Returns `false` when the external helper is absent. Callers must report the
+/// JavaScript fixtures as blocked; static HTML, CSS, image and network fixtures
+/// do not need it and still run.
+pub fn install_js_helper(data_image: &std::path::Path) -> crate::Result<bool> {
     use stoat_vfs::FileSystem;
-    let shell = crate::util::repo_root().join("build/ext/gecko-build/dist/bin/js");
-    let bytes = std::fs::read(&shell).map_err(|e| format!("cannot read the SpiderMonkey shell {}: {e}", shell.display()))?;
+    let shell = js_helper_path();
+    let bytes = match std::fs::read(&shell) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            println!("  [BLOCKED] JavaScript fixtures need the pinned SpiderMonkey helper at {}", shell.display());
+            println!("            the file is absent; static, CSS, image and network fixtures will still run");
+            return Ok(false);
+        }
+        Err(error) => return Err(format!("cannot read the SpiderMonkey shell {}: {error}", shell.display()).into()),
+    };
     if !bytes.starts_with(b"\x7fELF") {
         return crate::err("the SpiderMonkey shell is not an ELF executable");
     }
@@ -1296,7 +1318,7 @@ pub fn install_js_helper(data_image: &std::path::Path) -> crate::Result<()> {
     fs.write_file("/stoat/.stoat-browser/js", &bytes).map_err(|e| format!("cannot write the JS helper: {e}"))?;
     println!("helper install: helper written");
     println!("JavaScript helper on disk: {} ({} bytes, SHA-256 pinned by the browser)", data_image.display(), bytes.len());
-    Ok(())
+    Ok(true)
 }
 
 fn copy_home_seed(dir: &std::path::Path, target: &str, seed: &mut stoat_vfs::ramfs::RamFs) -> crate::Result<()> {
@@ -1550,7 +1572,7 @@ fn browser_window(d: &Driver<'_>) -> Option<u32> {
     }
 }
 
-pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
+pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, js_available: bool) -> Result<()> {
     guest.wait_for("desktop ready", Duration::from_secs(120))?;
     verify_userspace(guest, report)?;
     guest.wait_for("gui: attached", Duration::from_secs(60))?;
@@ -1566,13 +1588,13 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
     let mut d = Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
     let result = match perf {
         Some(perf) => perf_scenario(&mut d, &seen, &perf),
-        None => scenario(&mut d, &seen, &cors_seen),
+        None => scenario(&mut d, &seen, &cors_seen, js_available),
     };
     stop.store(true, Ordering::Relaxed);
     result
 }
 
-fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>, cors_seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
+fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>, cors_seen: &Arc<Mutex<Vec<String>>>, js_available: bool) -> Result<()> {
     std::thread::sleep(Duration::from_millis(1500));
     d.shot("b00-desktop")?;
 
@@ -1702,6 +1724,11 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>, cors_seen: &Arc<
         mark,
         &format!("browser: image http://10.0.2.2:{PORT}/photo.jpg?bg=1 32x24 jpeg decoded"),
     );
+    d.expect(
+        "the contain background bitmap is decoded",
+        mark,
+        &format!("browser: image http://10.0.2.2:{PORT}/photo.jpg?bg=2 32x24 jpeg decoded"),
+    );
     std::thread::sleep(Duration::from_millis(1500));
     let media = d.shot("b04c-real-images")?;
     let (mx, my) = page_origin(d, window)?;
@@ -1735,6 +1762,30 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>, cors_seen: &Arc<
         );
     } else {
         d.report.check("the CSS background-image is scaled to cover its box", false, "probe bg missing");
+    }
+    if let Some(bg2) = probe_from_log(&media_log, mark, "bg2") {
+        let sample = |dx: i32, dy: i32| {
+            let sx = (mx + bg2.0 + dx).max(0) as usize;
+            let sy = (my + bg2.1 + dy).max(0) as usize;
+            media.contains_color(sx.saturating_sub(3), sy.saturating_sub(3), sx + 3, sy + 3, [0xff, 0xff, 0xff], 3)
+        };
+        let red = |dx: i32, dy: i32| {
+            let sx = (mx + bg2.0 + dx).max(0) as usize;
+            let sy = (my + bg2.1 + dy).max(0) as usize;
+            media.contains_color(sx.saturating_sub(3), sy.saturating_sub(3), sx + 3, sy + 3, [0xf0, 0x14, 0x14], 45)
+        };
+        let green = |dx: i32, dy: i32| {
+            let sx = (mx + bg2.0 + dx).max(0) as usize;
+            let sy = (my + bg2.1 + dy).max(0) as usize;
+            media.contains_color(sx.saturating_sub(3), sy.saturating_sub(3), sx + 3, sy + 3, [0x14, 0xdc, 0x14], 45)
+        };
+        d.report.check(
+            "the CSS background-image is contained with side bars, not stretched",
+            sample(4, 40) && red(40, 20) && green(bg2.2 - 40, 20) && sample(bg2.2 - 4, 40),
+            format!("bg2={bg2:?}"),
+        );
+    } else {
+        d.report.check("the CSS background-image is contained with side bars, not stretched", false, "probe bg2 missing");
     }
 
     // 4c. Modern layout and paint: wrapping, positioning, transforms, gradients,
@@ -1935,636 +1986,651 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>, cors_seen: &Arc<
         format!("tri={tri:?}"),
     );
 
-    // 4d-3. Real SpiderMonkey execution. The shell is on the writable data
-    // disk, not in the initramfs; the browser starts it per document and applies
-    // its protocol operations to the live DOM before the next layout.
-    let mark = d.mark();
-    go(d, &format!("10.0.2.2:{PORT}/scripts.html"), "title=\"Script DOM\"", "the JavaScript DOM fixture loads")?;
-    d.expect("the on-disk SpiderMonkey helper is started", mark, "browser: js engine started");
-    d.expect("the helper passed its pinned integrity check", mark, "sha256=verified");
-    d.expect("the JavaScript content process is kernel-sandboxed", mark, "browser: js sandbox root=/home/stoat/.stoat-browser");
-    d.expect("the kernel records the helper's restricted policy", mark, "restricted root=/home/stoat/.stoat-browser");
-    d.expect("the content process really has a file primitive to abuse", mark, "browser: js console: sandbox-file-api=function");
-    d.expect("a page script cannot read outside the content root", mark, "browser: js console: sandbox-file-denied");
-    let js_log = d.guest.log();
-    d.report.check(
-        "no page-script read escaped the content root",
-        !js_log.contains("sandbox-file-escape="),
-        "the content process read a file outside its sandbox root",
-    );
-    d.expect("the browser reports the inline script's console output", mark, "browser: js console: inline-one");
-    d.expect("the browser reports the external script's console output", mark, "browser: js console: external-two");
-    d.expect("an uncaught JavaScript exception is reported with its message", mark, "browser: js error: fixture-boom");
-    d.expect("the JavaScript DOM operations reached the live document", mark, "dom_changed=true");
-    d.expect("the shell entered its event loop after startup", mark, "browser: js ready");
-    std::thread::sleep(Duration::from_millis(500));
-    let js_shot = d.shot("b04m-js-dom")?;
-    let jlog = d.guest.log();
-    let jgeo = |name: &str| last_probe_from_log(&jlog, mark, name).unwrap_or_else(|| panic!("missing JavaScript probe {name}"));
-    let (target, jsbox) = (jgeo("target"), jgeo("jsbox"));
-    let jhit = |x: i32, y: i32, colour: [u8; 3], tolerance: u8, radius: i32| {
-        let sx = (vx + x).max(0) as usize;
-        let sy = (vy + y).max(0) as usize;
-        let r = radius.max(1) as usize;
-        js_shot.contains_color(sx.saturating_sub(r), sy.saturating_sub(r), sx + r, sy + r, colour, tolerance)
-    };
-    let inline_at = jlog.find("browser: js console: inline-one").unwrap_or(usize::MAX);
-    let external_at = jlog.find("browser: js console: external-two").unwrap_or(usize::MAX);
-    d.report.check(
-        "inline code executes before the external script in document order",
-        inline_at < external_at,
-        format!("inline_at={inline_at} external_at={external_at}"),
-    );
-    d.report.check(
-        "the script-driven class change repaints the existing element green",
-        target.2 == 300 && target.3 == 60 && jhit(target.0 + 10, target.1 + 10, [0x00, 0xc8, 0x53], 12, 4),
-        format!("target={target:?}"),
-    );
-    d.report.check(
-        "a script-created element is appended, styled and painted",
-        jsbox.2 == 120 && jsbox.3 == 40 && jhit(jsbox.0 + 10, jsbox.1 + 10, [0xff, 0x00, 0xff], 12, 4),
-        format!("jsbox={jsbox:?}"),
-    );
+    if js_available {
+        // 4d-3. Real SpiderMonkey execution. The shell is on the writable data
+        // disk, not in the initramfs; the browser starts it per document and applies
+        // its protocol operations to the live DOM before the next layout.
+        let mark = d.mark();
+        go(d, &format!("10.0.2.2:{PORT}/scripts.html"), "title=\"Script DOM\"", "the JavaScript DOM fixture loads")?;
+        d.expect("the on-disk SpiderMonkey helper is started", mark, "browser: js engine started");
+        d.expect("the helper passed its pinned integrity check", mark, "sha256=verified");
+        d.expect("the JavaScript content process is kernel-sandboxed", mark, "browser: js sandbox root=/home/stoat/.stoat-browser");
+        d.expect("the kernel records the helper's restricted policy", mark, "restricted root=/home/stoat/.stoat-browser");
+        d.expect("the content process really has a file primitive to abuse", mark, "browser: js console: sandbox-file-api=function");
+        d.expect("a page script cannot read outside the content root", mark, "browser: js console: sandbox-file-denied");
+        let js_log = d.guest.log();
+        d.report.check(
+            "no page-script read escaped the content root",
+            !js_log.contains("sandbox-file-escape="),
+            "the content process read a file outside its sandbox root",
+        );
+        d.expect("the browser reports the inline script's console output", mark, "browser: js console: inline-one");
+        d.expect("the browser reports the external script's console output", mark, "browser: js console: external-two");
+        d.expect("an uncaught JavaScript exception is reported with its message", mark, "browser: js error: fixture-boom");
+        d.expect("the JavaScript DOM operations reached the live document", mark, "dom_changed=true");
+        d.expect("the shell entered its event loop after startup", mark, "browser: js ready");
+        std::thread::sleep(Duration::from_millis(500));
+        let js_shot = d.shot("b04m-js-dom")?;
+        let jlog = d.guest.log();
+        let jgeo = |name: &str| last_probe_from_log(&jlog, mark, name).unwrap_or_else(|| panic!("missing JavaScript probe {name}"));
+        let (target, jsbox) = (jgeo("target"), jgeo("jsbox"));
+        let jhit = |x: i32, y: i32, colour: [u8; 3], tolerance: u8, radius: i32| {
+            let sx = (vx + x).max(0) as usize;
+            let sy = (vy + y).max(0) as usize;
+            let r = radius.max(1) as usize;
+            js_shot.contains_color(sx.saturating_sub(r), sy.saturating_sub(r), sx + r, sy + r, colour, tolerance)
+        };
+        let inline_at = jlog.find("browser: js console: inline-one").unwrap_or(usize::MAX);
+        let external_at = jlog.find("browser: js console: external-two").unwrap_or(usize::MAX);
+        d.report.check(
+            "inline code executes before the external script in document order",
+            inline_at < external_at,
+            format!("inline_at={inline_at} external_at={external_at}"),
+        );
+        d.report.check(
+            "the script-driven class change repaints the existing element green",
+            target.2 == 300 && target.3 == 60 && jhit(target.0 + 10, target.1 + 10, [0x00, 0xc8, 0x53], 12, 4),
+            format!("target={target:?}"),
+        );
+        d.report.check(
+            "a script-created element is appended, styled and painted",
+            jsbox.2 == 120 && jsbox.3 == 40 && jhit(jsbox.0 + 10, jsbox.1 + 10, [0xff, 0x00, 0xff], 12, 4),
+            format!("jsbox={jsbox:?}"),
+        );
 
-    // 4d-3b. Element-scoped selectors return live nodes. The fixture queries by
-    // class, id, attribute, descendant and child combinators, mutates class,
-    // style, attribute and text, then a real click on a queried button reaches
-    // its listener and repaints the queried node from green to orange.
-    let mark = d.mark();
-    go(d, &format!("10.0.2.2:{PORT}/selectors.html"), "title=\"Selectors Live\"", "the element-scoped selector fixture loads")?;
-    for expected in [
-        "browser: js console: selectors-start",
-        "browser: js console: query-count=1",
-        "browser: js console: query-id=querybox",
-        "browser: js console: query-miss=true",
-        "browser: js console: query-attr=1:querybox",
-        "browser: js console: query-desc=querybox",
-        "browser: js console: query-child=querybox",
-        "browser: js console: query-matches=true",
-        "browser: js console: query-closest=outer",
-        "browser: js console: query-classname=1",
-        "browser: js console: query-tag=4",
-        "browser: js console: query-each=querybox",
-        "browser: js console: query-scoped=querybox",
-        "browser: js console: query-rect=220",
-    ] {
-        d.expect("element-scoped query result", mark, expected);
+        // 4d-3b. Element-scoped selectors return live nodes. The fixture queries by
+        // class, id, attribute, descendant and child combinators, mutates class,
+        // style, attribute and text, then a real click on a queried button reaches
+        // its listener and repaints the queried node from green to orange.
+        let mark = d.mark();
+        go(d, &format!("10.0.2.2:{PORT}/selectors.html"), "title=\"Selectors Live\"", "the element-scoped selector fixture loads")?;
+        for expected in [
+            "browser: js console: selectors-start",
+            "browser: js console: query-count=1",
+            "browser: js console: query-id=querybox",
+            "browser: js console: query-miss=true",
+            "browser: js console: query-attr=1:querybox",
+            "browser: js console: query-desc=querybox",
+            "browser: js console: query-child=querybox",
+            "browser: js console: query-matches=true",
+            "browser: js console: query-closest=outer",
+            "browser: js console: query-classname=1",
+            "browser: js console: query-tag=4",
+            "browser: js console: query-each=querybox",
+            "browser: js console: query-scoped=querybox",
+            "browser: js console: query-rect=220",
+        ] {
+            d.expect("element-scoped query result", mark, expected);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let sel_before = d.shot("b04o-selectors-before")?;
+        let (sx, sy) = page_origin(d, window)?;
+        let slog = d.guest.log();
+        let sbox = |name: &str| last_probe_from_log(&slog, mark, name).unwrap_or_else(|| panic!("missing selector probe {name}"));
+        let (qbox, qbtn) = (sbox("querybox"), sbox("querybtn"));
+        let shit = |shot: &crate::smoke::Screenshot, x: i32, y: i32, colour: [u8; 3], tolerance: u8, radius: i32| {
+            let sx = (sx + x).max(0) as usize;
+            let sy = (sy + y).max(0) as usize;
+            let r = radius.max(1) as usize;
+            shot.contains_color(sx.saturating_sub(r), sy.saturating_sub(r), sx + r, sy + r, colour, tolerance)
+        };
+        d.report.check(
+            "querySelectorAll returns live nodes that classList and style repaint green",
+            qbox.2 == 180 && qbox.3 == 50 && shit(&sel_before, qbox.0 + 20, qbox.1 + 20, [0x00, 0xc8, 0x53], 12, 5),
+            format!("querybox={qbox:?} querybtn={qbtn:?}"),
+        );
+        d.click_at((sx + qbtn.0 + 20, sy + qbtn.1 + 20))?;
+        d.expect("a click on a queried node reaches its listener", mark, "browser: js console: query-click=querybtn");
+        std::thread::sleep(Duration::from_millis(500));
+        let sel_after = d.shot("b04o-selectors-after")?;
+        d.report.check(
+            "a queried live node is mutated and repainted orange by its click listener",
+            shit(&sel_after, qbox.0 + 20, qbox.1 + 20, [0xff, 0x98, 0x00], 12, 5),
+            format!("querybox={qbox:?}"),
+        );
+
+        // 4d-3c. The asynchronous web foundation: real fetch/XHR over the guest
+        // TLS stack, a streaming body, abort and bad-certificate rejection,
+        // host-backed storage/cookies across a reload, and a present-driven rAF
+        // loop whose colour changes are sampled from the framebuffer.
+        let mark = d.mark();
+        go(d, &format!("10.0.2.2:{PORT}/webapi.html"), "title=\"Async Web APIs\"", "the asynchronous web fixture loads")?;
+        d.expect("the fixture writes its storage and cookie state", mark, "browser: js console: storage-written=1");
+        d.expect("the fixture verifies Web Storage remove/clear/JSON round-trips", mark, "browser: js console: storage-clear=ok");
+        d.expect("the first rAF callback runs on the present clock", mark, "browser: js console: raf-frame=1");
+        d.expect("the second rAF frame is presented", mark, "browser: js console: raf-frame=2");
+        let (wx, wy) = page_origin(d, window)?;
+        let frame_a = d.shot("b04p-raf-frame2")?;
+        d.expect("the fourth rAF frame is presented", mark, "browser: js console: raf-frame=4");
+        let frame_b = d.shot("b04p-raf-frame4")?;
+        d.expect("the rAF loop stops after its final callback", mark, "browser: js console: raf-done=1");
+        let webapi_log = d.guest.log();
+        let rafbox = last_probe_from_log(&webapi_log, mark, "rafbox").unwrap_or_else(|| panic!("missing rAF probe"));
+        let raf_hit = |shot: &crate::smoke::Screenshot, colour: [u8; 3], tolerance: u8| {
+            let sx = (wx + rafbox.0 + 30).max(0) as usize;
+            let sy = (wy + rafbox.1 + 30).max(0) as usize;
+            let r = 6usize;
+            shot.contains_color(sx.saturating_sub(r), sy.saturating_sub(r), sx + r, sy + r, colour, tolerance)
+        };
+        d.report.check(
+            "rAF changes the painted element between successive presented frames",
+            raf_hit(&frame_a, [0x43, 0xa0, 0x47], 14) && raf_hit(&frame_b, [0xfd, 0xd8, 0x35], 14),
+            format!("rafbox={rafbox:?}"),
+        );
+        d.report.check(
+            "cancelAnimationFrame suppresses exactly the cancelled callback",
+            !webapi_log.contains("raf-cancelled-ran=1") && webapi_log.contains("raf-cancel-survivor=1"),
+            String::new(),
+        );
+        d.expect("promise and queueMicrotask run before the setTimeout macrotask", mark, "browser: js console: order-ok=1");
+        d.expect("setInterval runs and clearInterval stops it", mark, "browser: js console: interval-fired=1");
+        let completed =
+            wait_for_any(d, mark, &["browser: js console: webapi-done=1", "browser: js console: webapi-error="], Duration::from_secs(180));
+        d.report.check(
+            "the asynchronous fetch/XHR suite finishes without an uncaught error",
+            completed.as_deref() == Some("browser: js console: webapi-done=1"),
+            format!("{completed:?}"),
+        );
+        for expected in [
+            "browser: js console: fetch-status=200",
+            "browser: js console: fetch-ok=true",
+            "browser: js console: fetch-header=text/plain",
+            "browser: js console: fetch-body=ok",
+            "browser: js console: fetch-relative=ok",
+            "browser: js console: redirect-body=ok",
+            "browser: js console: redirect-flag=true",
+            "browser: js console: chunked-body=ok",
+            "browser: js console: gzip-body=ok",
+            "browser: js console: stream-body=ok",
+            "browser: js console: stream-increasing=true",
+            "browser: js console: abort-rejected=AbortError",
+            "browser: js console: badcert-rejected=TypeError",
+            "browser: js console: https-status=200",
+            "browser: js console: https-body=ok",
+            "browser: js console: xhr-status=200",
+            "browser: js console: xhr-ready=4",
+            "browser: js console: xhr-body=ok",
+        ] {
+            d.expect("async web assertion", mark, expected);
+        }
+        let async_log = d.guest.log();
+        let counts: Vec<usize> = async_log[mark..]
+            .lines()
+            .find_map(|line| line.split("stream-counts=").nth(1))
+            .map(|list| list.trim().split(',').filter_map(|value| value.parse().ok()).collect())
+            .unwrap_or_default();
+        d.report.check(
+            "the streaming body delivers more than one chunk with increasing cumulative bytes",
+            counts.len() >= 2 && counts.windows(2).all(|window| window[1] > window[0]),
+            format!("counts={counts:?}"),
+        );
+        let badcert_at = async_log[mark..].lines().find(|line| line.contains("badcert-message=")).unwrap_or("").to_ascii_lowercase();
+        d.report.check(
+            "the invalid-certificate fetch reports a certificate error",
+            badcert_at.contains("certificate") || badcert_at.contains("cert") || badcert_at.contains("expired"),
+            badcert_at.to_string(),
+        );
+        let xhr_progress = async_log[mark..]
+            .lines()
+            .find_map(|line| line.split("xhr-progress=").nth(1))
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        d.report.check("XHR reports progress before load", xhr_progress >= 1, format!("progress={xhr_progress}"));
+        let external =
+            async_log[mark..].lines().find(|line| line.contains("browser: js console: external=")).unwrap_or("external log missing");
+        d.report.check(
+            "the external HTTPS fetch either matches example.com or reports clean unreachability",
+            external.contains("external=ok") || external.contains("external=unreachable"),
+            external.to_string(),
+        );
+
+        // A reload starts a new shell process. localStorage is host-owned, session
+        // storage belongs to the tab, and cookies live in the browser jar, so all
+        // three must survive the document teardown.
+        let reload_mark = d.mark();
+        tap(d, "f5")?;
+        d.expect("F5 reloads the asynchronous fixture", reload_mark, "title=\"Async Web APIs\"");
+        d.expect("the reload starts a fresh document shell", reload_mark, "browser: js ready");
+        d.expect("localStorage, sessionStorage and cookies survive the reload", reload_mark, "browser: js console: storage-persist=ok");
+        d.expect("the reloaded page reads the persisted JSON value", reload_mark, "browser: js console: storage-local=ok");
+
+        // 4d-4b. Origin isolation. Origin A is http://10.0.2.2:8081 and origin B is
+        // http://10.0.2.2:8083: a different port is a different origin. The suite
+        // leads with an unpermitted cross-origin read that must be refused, then a
+        // granted read, a same-origin read, header exposure, credentials, and a
+        // real preflight. Storage is then checked across a genuine navigation to B
+        // and back.
+        let mark = d.mark();
+        go(d, &format!("10.0.2.2:{PORT}/cors-a.html"), "title=\"CORS Origin A\"", "the first origin loads")?;
+        d.expect("origin A starts its cross-origin suite", mark, "browser: js console: cors-a-page=1");
+        let finished =
+            wait_for_any(d, mark, &["browser: js console: cors-done=1", "browser: js console: cors-error="], Duration::from_secs(180));
+        d.report.check(
+            "the cross-origin suite finishes without an uncaught error",
+            finished.as_deref() == Some("browser: js console: cors-done=1"),
+            format!("{finished:?}"),
+        );
+        for (label, expected) in [
+            ("an explicit CORS grant allows the cross-origin read", "browser: js console: cors-allowed=ok"),
+            ("an unpermitted cross-origin read is refused with a TypeError", "browser: js console: cors-denied=rejected:TypeError"),
+            ("a same-origin read is unaffected", "browser: js console: cors-same-origin=ok"),
+            ("a cross-origin response exposes only its granted header", "browser: js console: cors-expose=ok"),
+            ("a cross-origin response hides an unexposed header", "browser: js console: cors-hidden=null"),
+            (
+                "the Origin header is browser-computed and cannot be spoofed by the page",
+                "browser: js console: cors-origin-header=http://10.0.2.2:8081",
+            ),
+            ("a credentialed cross-origin request round-trips its granted cookie", "browser: js console: cors-credentials=ok"),
+            ("a denied cross-origin response cannot plant a cookie", "browser: js console: cors-cookie-leak=none"),
+            ("a granted preflight lets the real request run", "browser: js console: cors-preflight=ok"),
+            ("a refused preflight stops the real request", "browser: js console: cors-preflight-denied=rejected:TypeError"),
+        ] {
+            d.expect(label, mark, expected);
+        }
+        let cors_log = d.guest.log();
+        d.report.check(
+            "an unpermitted cross-origin body never reaches the content process",
+            !cors_log[mark.min(cors_log.len())..].contains("origin-b-secret-body"),
+            String::new(),
+        );
+        let b_log = cors_seen.lock().expect("log").join("\n");
+        d.report.check(
+            "the granted preflight reached origin B with its requested method and header",
+            b_log.contains("OPTIONS /cors-preflight origin=http://10.0.2.2:8081 acrm=POST acrh=x-stoat"),
+            b_log.clone(),
+        );
+        d.report.check(
+            "the granted preflight was followed by the real cross-origin POST",
+            b_log.contains("POST /cors-preflight "),
+            b_log.clone(),
+        );
+        d.report.check("a denied preflight never sent the real request", !b_log.contains("POST /cors-preflight-denied"), b_log.clone());
+
+        // Origin B: A's local and session storage must be invisible, while B's own
+        // same-origin read must still work.
+        let b_mark = d.mark();
+        go(d, &format!("10.0.2.2:{CORS_PORT}/cors-b.html"), "title=\"CORS Origin B\"", "the second origin loads")?;
+        d.expect("origin B's script runs", b_mark, "browser: js console: cors-b-page=1");
+        d.expect("origin B cannot read origin A's localStorage", b_mark, "browser: js console: cors-b-local=null");
+        d.expect("origin B cannot read origin A's sessionStorage", b_mark, "browser: js console: cors-b-session=null");
+        d.expect("a same-origin read at origin B still works", b_mark, "browser: js console: cors-b-same-origin=ok");
+
+        // Back to A: its storage survived a cross-origin visit, and B's storage is
+        // invisible from here.
+        let back_mark = d.mark();
+        go(d, &format!("10.0.2.2:{PORT}/cors-a.html"), "title=\"CORS Origin A\"", "origin A reloads after the cross-origin visit")?;
+        d.expect("origin A's localStorage survived the navigation", back_mark, "browser: js console: cors-a-persist=aaa");
+        d.expect("origin A's sessionStorage survived the navigation", back_mark, "browser: js console: cors-a-session=asess");
+        d.expect("origin A cannot read origin B's localStorage", back_mark, "browser: js console: cors-a-b-local=null");
+
+        // 4d-4c. Canvas origin-cleanliness (TIG-ADV-014). A cross-origin image with
+        // no grant may be painted but never read; drawing the tainted canvas onward
+        // propagates the taint; a same-origin image and an explicitly granted CORS
+        // image stay readable. Success is the browser process refusing the read, not
+        // a page-side check: the gate also asserts the secret pixel never appears in
+        // the guest log at all.
+        let taint_mark = d.mark();
+        go(d, &format!("10.0.2.2:{PORT}/taint.html"), "title=\"Canvas Taint\"", "the canvas taint fixture loads")?;
+        let taint_finished = wait_for_any(
+            d,
+            taint_mark,
+            &["browser: js console: taint-done=1", "browser: js console: taint-timeout="],
+            Duration::from_secs(180),
+        );
+        d.report.check(
+            "the canvas taint suite finishes",
+            taint_finished.as_deref() == Some("browser: js console: taint-done=1"),
+            format!("{taint_finished:?}"),
+        );
+        for (label, expected) in [
+            (
+                "a cross-origin image without a CORS grant cannot be read through getImageData",
+                "browser: js console: taint-cross-no-grant=SecurityError",
+            ),
+            ("an explicitly granted cross-origin image reads back its exact pixels", "browser: js console: taint-granted=ok"),
+            ("a same-origin image stays readable", "browser: js console: taint-same-origin=ok"),
+            ("toDataURL on a tainted canvas throws SecurityError", "browser: js console: taint-dataurl=SecurityError"),
+            ("drawing a tainted canvas onward propagates the taint", "browser: js console: taint-propagate=SecurityError"),
+            ("a CORS image granted to another origin never paints", "browser: js console: taint-cors-denied=clean"),
+            (
+                "the browser refused the CORS image whose grant names another origin",
+                "browser: image CORS denied http://10.0.2.2:8083/img/bad-grant.png",
+            ),
+        ] {
+            d.expect(label, taint_mark, expected);
+        }
+        let taint_log = d.guest.log();
+        let taint_tail = &taint_log[taint_mark.min(taint_log.len())..];
+        d.report.check(
+            "no tainted pixel data reaches the content process or the gate log",
+            !taint_tail.contains("94,1,190") && !taint_tail.contains("LEAK") && !taint_tail.contains("data:image/png;base64"),
+            String::new(),
+        );
+        let taint_b_log = cors_seen.lock().expect("log").join("\n");
+        d.report.check(
+            "the plain cross-origin image was requested without a CORS Origin",
+            taint_b_log.contains("GET /img/secret.png origin= acrm="),
+            taint_b_log.clone(),
+        );
+        d.report.check(
+            "the CORS image request carried the drawing document's Origin",
+            taint_b_log.contains("GET /img/granted.png origin=http://10.0.2.2:8081 acrm="),
+            taint_b_log.clone(),
+        );
+
+        // 4d-5. ES modules: a real multi-file graph served over the harness's
+        // network path. SpiderMonkey parses and links the modules with its own
+        // module API; the driver resolves URLs and returns the import names.
+        let mark = d.mark();
+        go(d, &format!("10.0.2.2:{PORT}/modules.html"), "title=\"ES Modules\"", "the ES module fixture loads")?;
+        d.expect("module scripts finish before the document load event", mark, "browser: js ready");
+        for expected in [
+            "browser: js console: classic-before=1",
+            "browser: js console: classic-after=1",
+            "browser: js console: module-this-undefined=true",
+            "browser: js console: default=default-dep",
+            "browser: js console: named=named-dep",
+            "browser: js console: renamed=renamed-dep",
+            "browser: js console: namespace=true",
+            "browser: js console: re-named=named-dep",
+            "browser: js console: re-own=re-own",
+            "browser: js console: star-one=star-one",
+            "browser: js console: live-before=one",
+            "browser: js console: live-after=two",
+            "browser: js console: child=child-ok",
+            "browser: js console: child-up=up-ok",
+            "browser: js console: absolute=absolute-ok",
+            "browser: js console: full=full-ok",
+            "browser: js console: https=https-ok",
+            "browser: js console: cycle-values=a-ok,b-ok",
+            "browser: js console: cycle-a-ran",
+            "browser: js console: cycle-b-ran",
+            "browser: js console: inline-module=named-dep",
+            "browser: js console: module-after-bad=ok",
+            "browser: js console: module-dom=ok",
+            "browser: js console: modules-done=1",
+            "browser: js console: module-leak=undefined",
+            "browser: js console: classic-dom=1",
+        ] {
+            d.expect("ES module assertion", mark, expected);
+        }
+        let module_log = d.guest.log();
+        let module_tail = &module_log[mark..];
+        d.report.check(
+            "a non-200 module dependency fails with a visible console error",
+            module_tail.contains("module load failed: http://10.0.2.2:8081/modules/missing.js") && module_tail.contains("HTTP 404"),
+            "",
+        );
+        d.report.check(
+            "a module body that is not valid JavaScript fails with a visible console error",
+            module_tail.contains("module load failed: http://10.0.2.2:8081/modules/syntax.js"),
+            "",
+        );
+        d.report.check(
+            "a failed module does not prevent a later module script from running",
+            module_tail.contains("browser: js console: module-after-bad=ok"),
+            "",
+        );
+        d.report.check(
+            "a failed module does not prevent a later classic script from running",
+            module_tail.contains("browser: js console: classic-after=1"),
+            "",
+        );
+        let dep_fetches = seen.lock().expect("log").iter().filter(|r| r.starts_with("GET /modules/dep.js")).count();
+        d.report.check(
+            "a module URL imported by several modules is fetched exactly once",
+            dep_fetches == 1,
+            format!("GET /modules/dep.js count={dep_fetches}"),
+        );
+        let dep_evaluations = module_tail.lines().filter(|line| line.contains("js console: dep-evaluated=")).count();
+        d.report.check(
+            "a shared module is evaluated exactly once",
+            dep_evaluations == 1 && module_tail.contains("dep-evaluated=1"),
+            format!("dep-evaluated lines={dep_evaluations}"),
+        );
+        let https_module = seen.lock().expect("log").iter().any(|r| r == "TLS8443 GET /modules/https.js");
+        d.report.check("a full https module URL is fetched over verified TLS", https_module, "");
+
+        // 4d-6. HTML canvas 2D. The shell forwards context calls; the browser
+        // rasterises them into a real backing store and composites it at the
+        // element's layout box. Expected pixels are derived from the canvas
+        // specification (rectangles, paths, gradients, transforms, text, images)
+        // and sampled from the guest framebuffer, not from engine output.
+        let mark = d.mark();
+        go(d, &format!("10.0.2.2:{PORT}/canvas.html"), "title=\"Canvas 2D\"", "the canvas 2D fixture loads")?;
+        d.expect("the canvas image wait finishes", mark, "browser: js console: canvas-done=1");
+        for expected in [
+            "browser: js console: canvas-solid=ok",
+            "browser: js console: canvas-path=ok",
+            "browser: js console: canvas-gradient=ok",
+            "browser: js console: canvas-transform=ok",
+            "browser: js console: canvas-measure=ok",
+            "browser: js console: canvas-image=ok",
+            "browser: js console: canvas-pixels=ok",
+            "browser: js console: canvas-png=ok",
+            "browser: js console: canvas-resize-clear=1",
+            "browser: js console: canvas-ctx-same=1",
+            "browser: js console: canvas-webgl=null",
+            "browser: js console: canvas-default=300x150",
+            "browser: js console: canvas-size=300x150,200x150",
+        ] {
+            d.expect("canvas assertion", mark, expected);
+        }
+        std::thread::sleep(Duration::from_millis(800));
+        let canvas_log = d.guest.log();
+        let cgeo = |name: &str| last_probe_from_log(&canvas_log, mark, name).unwrap_or_else(|| panic!("missing canvas probe {name}"));
+        let csolid = cgeo("csolid");
+        let cpath = cgeo("cpath");
+        let cgrad = cgeo("cgrad");
+        let ctrans = cgeo("ctrans");
+        let ctext = cgeo("ctext");
+        let cimage = cgeo("cimage");
+        let cscale = cgeo("cscale");
+        d.report.check(
+            "canvas layout boxes use their width/height attributes and CSS size",
+            csolid.2 == 140 && csolid.3 == 50 && cscale.2 == 140 && cscale.3 == 60,
+            format!("csolid={csolid:?} cscale={cscale:?}"),
+        );
+        let canvas_shot = d.shot("b04q-canvas")?;
+        let (px, py) = page_origin(d, window)?;
+        let chit = |probe: (i32, i32, i32, i32), x: i32, y: i32, colour: [u8; 3], tolerance: u8, radius: i32| {
+            let sx = (px + probe.0 + x).max(0) as usize;
+            let sy = (py + probe.1 + y).max(0) as usize;
+            let r = radius.max(1) as usize;
+            canvas_shot.contains_color(sx.saturating_sub(r), sy.saturating_sub(r), sx + r, sy + r, colour, tolerance)
+        };
+        d.report.check(
+            "canvas fillRect and clearRect paint and clear the framebuffer",
+            chit(csolid, 20, 15, [0xff, 0x00, 0x00], 10, 3)
+                && chit(csolid, 32, 22, [0xff, 0xff, 0xff], 6, 2)
+                && chit(csolid, 70, 15, [0xff, 0xff, 0xff], 6, 2),
+            "",
+        );
+        d.report.check(
+            "canvas path fill and stroke reach the framebuffer",
+            chit(cpath, 70, 35, [0x00, 0xaa, 0x00], 12, 4) && chit(cpath, 70, 42, [0x00, 0x00, 0xff], 12, 3),
+            "",
+        );
+        d.report.check(
+            "a linear gradient interpolates across the canvas",
+            chit(cgrad, 4, 20, [0xff, 0x00, 0x00], 18, 4)
+                && chit(cgrad, 136, 20, [0x00, 0x00, 0xff], 18, 4)
+                && chit(cgrad, 70, 20, [0x7f, 0x00, 0x80], 28, 6),
+            "",
+        );
+        d.report.check(
+            "canvas transforms rotate the painted rectangle",
+            chit(ctrans, 70, 5, [0xff, 0x88, 0x00], 10, 4) && chit(ctrans, 20, 20, [0xff, 0xff, 0xff], 6, 4),
+            "",
+        );
+        let text_dark = canvas_shot.count_color(
+            (px + ctext.0 + 4).max(0) as usize,
+            (py + ctext.1 + 2).max(0) as usize,
+            (px + ctext.0 + 74).max(0) as usize,
+            (py + ctext.1 + 28).max(0) as usize,
+            [0, 0, 0],
+            70,
+        );
+        d.report.check("fillText rasterises glyph pixels inside its box", text_dark > 20, format!("dark={text_dark}"));
+        d.report.check(
+            "drawImage paints all four source quadrants",
+            chit(cimage, 15, 10, [0x12, 0x34, 0x56], 10, 3)
+                && chit(cimage, 115, 10, [0xab, 0xcd, 0xef], 10, 3)
+                && chit(cimage, 15, 35, [0xfe, 0xdc, 0xba], 10, 3)
+                && chit(cimage, 115, 35, [0x11, 0xee, 0x22], 10, 3),
+            "",
+        );
+        d.report.check(
+            "CSS size scales the canvas backing store into its layout box",
+            chit(cscale, 130, 50, [0x00, 0xc0, 0xff], 10, 3) && chit(cscale, 20, 10, [0x00, 0xc0, 0xff], 10, 3),
+            "",
+        );
+
+        // Scroll and repaint: canvases below the fold must stay unpainted until the
+        // viewport reaches them, then composite correctly with the rest of the page.
+        let mark = d.mark();
+        go(d, &format!("10.0.2.2:{PORT}/canvas-scroll.html"), "title=\"Canvas Scroll\"", "the canvas scroll fixture loads")?;
+        d.expect("the scroll fixture draws its canvases", mark, "browser: js console: canvas-scroll-done=1");
+        std::thread::sleep(Duration::from_millis(600));
+        let before = d.shot("b04r-canvas-scroll-before")?;
+        d.report.check(
+            "a below-the-fold canvas is not painted before scrolling",
+            before.count_color(0, 0, before.width, before.height, [0xff, 0x00, 0xff], 8) == 0,
+            "",
+        );
+        tap(d, "pgdn")?;
+        std::thread::sleep(Duration::from_millis(900));
+        let after = d.shot("b04s-canvas-scroll-after")?;
+        let magenta = after.count_color(0, 0, after.width, after.height, [0xff, 0x00, 0xff], 8);
+        let cyan = after.count_color(0, 0, after.width, after.height, [0x00, 0xc0, 0xff], 8);
+        d.report.check(
+            "scrolling reveals the below-the-fold canvases without corrupting them",
+            magenta > 100 && cyan > 100,
+            format!("magenta={magenta} cyan={cyan}"),
+        );
+
+        // 4d-4. A persistent event loop: parser load events, browser-routed click and
+        // keyboard input, native promise microtasks, a measured timer, deferred and
+        // async external scripts, and listener exceptions. Pixels are sampled before
+        // and after the input/timer mutations, not inferred from log strings.
+        let mark = d.mark();
+        go(d, &format!("10.0.2.2:{PORT}/interactive.html"), "title=\"Interactive Events\"", "the interactive event fixture loads")?;
+        d.expect("the event-loop shell reaches its ready state", mark, "browser: js ready");
+        d.expect("DOMContentLoaded reaches a script listener", mark, "browser: js console: load-dom");
+        d.expect("load reaches a window listener", mark, "browser: js console: load-window");
+        d.expect("the external defer script runs", mark, "browser: js console: defer-ran");
+        d.expect("the external async script runs", mark, "browser: js console: async-ran");
+        std::thread::sleep(Duration::from_millis(500));
+        let pre = d.shot("b04n-events-before")?;
+        let (px, py) = page_origin(d, window)?;
+        let ilog = d.guest.log();
+        let ibox = |name: &str| last_probe_from_log(&ilog, mark, name).unwrap_or_else(|| panic!("missing event probe {name}"));
+        let (clickbox, timerbox, throwbox) = (ibox("clickbox"), ibox("timerbox"), ibox("throwbox"));
+        let ihit = |shot: &crate::smoke::Screenshot, x: i32, y: i32, colour: [u8; 3], tolerance: u8, radius: i32| {
+            let sx = (px + x).max(0) as usize;
+            let sy = (py + y).max(0) as usize;
+            let r = radius.max(1) as usize;
+            shot.contains_color(sx.saturating_sub(r), sy.saturating_sub(r), sx + r, sy + r, colour, tolerance)
+        };
+        d.report.check(
+            "the interactive elements have the expected pre-event geometry and colours",
+            clickbox.2 == 180
+                && clickbox.3 == 50
+                && timerbox.2 == 180
+                && timerbox.3 == 40
+                && ihit(&pre, clickbox.0 + 20, clickbox.1 + 20, [0xee, 0xee, 0xee], 10, 5)
+                && ihit(&pre, timerbox.0 + 20, timerbox.1 + 20, [0xee, 0xee, 0xee], 10, 5),
+            format!("clickbox={clickbox:?} timerbox={timerbox:?} throwbox={throwbox:?}"),
+        );
+        let defer_at = ilog.find("browser: js console: defer-ran").unwrap_or(usize::MAX);
+        let async_at = ilog.find("browser: js console: async-ran").unwrap_or(usize::MAX);
+        let defer_geo = ibox("deferbox");
+        let async_geo = ibox("asyncbox");
+        d.report.check(
+            "deferred and async scripts run after the classic script and mutate the DOM",
+            defer_at < async_at && defer_geo.2 == 140 && defer_geo.3 == 24 && async_geo.2 == 150 && async_geo.3 == 30,
+            format!("defer_at={defer_at} async_at={async_at} defer={defer_geo:?} async={async_geo:?}"),
+        );
+
+        // Real guest pointer input: the browser hit-tests this node from layout and
+        // sends click on release; the shell dispatches it to the page listener.
+        d.click_at((px + clickbox.0 + 20, py + clickbox.1 + 20))?;
+        d.expect(
+            "a real click reaches the script listener with the painted target",
+            mark,
+            "browser: js console: click-fired target=clickbox",
+        );
+        d.expect("capture listeners run before the target listener", mark, "browser: js console: click-capture target=clickbox");
+        d.expect("preventDefault is honoured", mark, "browser: js console: prevented=true");
+        d.expect("bubble listeners run after the target listener", mark, "browser: js console: click-bubble target=clickbox");
+        let order = d.guest.log();
+        let capture_at = order.find("browser: js console: click-capture target=clickbox").unwrap_or(usize::MAX);
+        let target_at = order.find("browser: js console: click-fired target=clickbox").unwrap_or(usize::MAX);
+        let prevented_at = order.find("browser: js console: prevented=true").unwrap_or(usize::MAX);
+        let bubble_at = order.find("browser: js console: click-bubble target=clickbox").unwrap_or(usize::MAX);
+        d.report.check(
+            "click dispatch follows capture, target, then bubble order",
+            capture_at < target_at && target_at < prevented_at && prevented_at < bubble_at,
+            format!("capture={capture_at} target={target_at} prevented={prevented_at} bubble={bubble_at}"),
+        );
+        std::thread::sleep(Duration::from_millis(500));
+        let clicked = d.shot("b04n-events-click")?;
+        d.report.check(
+            "the click listener mutation repaints the element green",
+            ihit(&clicked, clickbox.0 + 20, clickbox.1 + 20, [0x00, 0xc8, 0x53], 12, 5),
+            format!("clickbox={clickbox:?}"),
+        );
+        // The focused tabindex element receives browser-routed keyboard events too.
+        tap(d, "spc")?;
+        d.expect("a real keydown reaches the focused document element", mark, "browser: js console: keydown-fired key=");
+        d.expect("the matching keyup reaches the focused document element", mark, "browser: js console: keyup-fired key=");
+
+        // A listener throw is reported but must not stop the second listener or the
+        // page. The second listener's cyan mutation is sampled after the click.
+        d.click_at((px + throwbox.0 + 20, py + throwbox.1 + 20))?;
+        d.expect("an exception in one listener is reported with its message", mark, "browser: js error: listener-boom");
+        d.expect("a later listener still runs after the throwing listener", mark, "browser: js console: throw-second");
+        d.report.check(
+            "stopPropagation prevents the throwing target's ancestors from running",
+            !d.guest.log().contains("browser: js console: click-bubble target=throwbox"),
+            String::new(),
+        );
+        std::thread::sleep(Duration::from_millis(500));
+        let thrown = d.shot("b04n-events-throw")?;
+        d.report.check(
+            "the later listener's DOM mutation still repaints after the throw",
+            ihit(&thrown, throwbox.0 + 20, throwbox.1 + 20, [0x00, 0xbc, 0xd4], 12, 5),
+            format!("throwbox={throwbox:?}"),
+        );
+
+        // The timer was scheduled before the click; wait for its measured deadline.
+        d.expect("the timer callback runs after its delay", mark, "browser: js console: timer-fired");
+        // Both log lines exist now, so this is a real ordering assertion rather
+        // than a comparison against a timer that has not run yet.
+        let ordered = d.guest.log();
+        let micro_at = ordered.find("browser: js console: microtask-before-timer").unwrap_or(usize::MAX);
+        let timer_at = ordered.find("browser: js console: timer-fired").unwrap_or(usize::MAX);
+        d.report.check(
+            "a native promise microtask drains before the timer macrotask",
+            micro_at != usize::MAX && timer_at != usize::MAX && micro_at < timer_at,
+            format!("micro_at={micro_at} timer_at={timer_at}"),
+        );
+        std::thread::sleep(Duration::from_millis(400));
+        let timed = d.shot("b04n-events-timer")?;
+        d.report.check(
+            "the timer-scheduled mutation is painted orange after the delay",
+            ihit(&timed, timerbox.0 + 20, timerbox.1 + 20, [0xff, 0x98, 0x00], 12, 5),
+            format!("timerbox={timerbox:?}"),
+        );
+    } else {
+        d.report.block(
+            "JavaScript DOM, selectors, Web APIs, modules, canvas and event fixtures",
+            format!(
+                "the pinned SpiderMonkey helper is absent at {}; restore the 18,312,192-byte StoatOS ELF there (the browser verifies its SHA-256) or rebuild it with the documented toolchain/mozilla steps",
+                js_helper_path().display()
+            ),
+        );
     }
-    std::thread::sleep(Duration::from_millis(500));
-    let sel_before = d.shot("b04o-selectors-before")?;
-    let (sx, sy) = page_origin(d, window)?;
-    let slog = d.guest.log();
-    let sbox = |name: &str| last_probe_from_log(&slog, mark, name).unwrap_or_else(|| panic!("missing selector probe {name}"));
-    let (qbox, qbtn) = (sbox("querybox"), sbox("querybtn"));
-    let shit = |shot: &crate::smoke::Screenshot, x: i32, y: i32, colour: [u8; 3], tolerance: u8, radius: i32| {
-        let sx = (sx + x).max(0) as usize;
-        let sy = (sy + y).max(0) as usize;
-        let r = radius.max(1) as usize;
-        shot.contains_color(sx.saturating_sub(r), sy.saturating_sub(r), sx + r, sy + r, colour, tolerance)
-    };
-    d.report.check(
-        "querySelectorAll returns live nodes that classList and style repaint green",
-        qbox.2 == 180 && qbox.3 == 50 && shit(&sel_before, qbox.0 + 20, qbox.1 + 20, [0x00, 0xc8, 0x53], 12, 5),
-        format!("querybox={qbox:?} querybtn={qbtn:?}"),
-    );
-    d.click_at((sx + qbtn.0 + 20, sy + qbtn.1 + 20))?;
-    d.expect("a click on a queried node reaches its listener", mark, "browser: js console: query-click=querybtn");
-    std::thread::sleep(Duration::from_millis(500));
-    let sel_after = d.shot("b04o-selectors-after")?;
-    d.report.check(
-        "a queried live node is mutated and repainted orange by its click listener",
-        shit(&sel_after, qbox.0 + 20, qbox.1 + 20, [0xff, 0x98, 0x00], 12, 5),
-        format!("querybox={qbox:?}"),
-    );
-
-    // 4d-3c. The asynchronous web foundation: real fetch/XHR over the guest
-    // TLS stack, a streaming body, abort and bad-certificate rejection,
-    // host-backed storage/cookies across a reload, and a present-driven rAF
-    // loop whose colour changes are sampled from the framebuffer.
-    let mark = d.mark();
-    go(d, &format!("10.0.2.2:{PORT}/webapi.html"), "title=\"Async Web APIs\"", "the asynchronous web fixture loads")?;
-    d.expect("the fixture writes its storage and cookie state", mark, "browser: js console: storage-written=1");
-    d.expect("the fixture verifies Web Storage remove/clear/JSON round-trips", mark, "browser: js console: storage-clear=ok");
-    d.expect("the first rAF callback runs on the present clock", mark, "browser: js console: raf-frame=1");
-    d.expect("the second rAF frame is presented", mark, "browser: js console: raf-frame=2");
-    let (wx, wy) = page_origin(d, window)?;
-    let frame_a = d.shot("b04p-raf-frame2")?;
-    d.expect("the fourth rAF frame is presented", mark, "browser: js console: raf-frame=4");
-    let frame_b = d.shot("b04p-raf-frame4")?;
-    d.expect("the rAF loop stops after its final callback", mark, "browser: js console: raf-done=1");
-    let webapi_log = d.guest.log();
-    let rafbox = last_probe_from_log(&webapi_log, mark, "rafbox").unwrap_or_else(|| panic!("missing rAF probe"));
-    let raf_hit = |shot: &crate::smoke::Screenshot, colour: [u8; 3], tolerance: u8| {
-        let sx = (wx + rafbox.0 + 30).max(0) as usize;
-        let sy = (wy + rafbox.1 + 30).max(0) as usize;
-        let r = 6usize;
-        shot.contains_color(sx.saturating_sub(r), sy.saturating_sub(r), sx + r, sy + r, colour, tolerance)
-    };
-    d.report.check(
-        "rAF changes the painted element between successive presented frames",
-        raf_hit(&frame_a, [0x43, 0xa0, 0x47], 14) && raf_hit(&frame_b, [0xfd, 0xd8, 0x35], 14),
-        format!("rafbox={rafbox:?}"),
-    );
-    d.report.check(
-        "cancelAnimationFrame suppresses exactly the cancelled callback",
-        !webapi_log.contains("raf-cancelled-ran=1") && webapi_log.contains("raf-cancel-survivor=1"),
-        String::new(),
-    );
-    d.expect("promise and queueMicrotask run before the setTimeout macrotask", mark, "browser: js console: order-ok=1");
-    d.expect("setInterval runs and clearInterval stops it", mark, "browser: js console: interval-fired=1");
-    let completed =
-        wait_for_any(d, mark, &["browser: js console: webapi-done=1", "browser: js console: webapi-error="], Duration::from_secs(180));
-    d.report.check(
-        "the asynchronous fetch/XHR suite finishes without an uncaught error",
-        completed.as_deref() == Some("browser: js console: webapi-done=1"),
-        format!("{completed:?}"),
-    );
-    for expected in [
-        "browser: js console: fetch-status=200",
-        "browser: js console: fetch-ok=true",
-        "browser: js console: fetch-header=text/plain",
-        "browser: js console: fetch-body=ok",
-        "browser: js console: fetch-relative=ok",
-        "browser: js console: redirect-body=ok",
-        "browser: js console: redirect-flag=true",
-        "browser: js console: chunked-body=ok",
-        "browser: js console: gzip-body=ok",
-        "browser: js console: stream-body=ok",
-        "browser: js console: stream-increasing=true",
-        "browser: js console: abort-rejected=AbortError",
-        "browser: js console: badcert-rejected=TypeError",
-        "browser: js console: https-status=200",
-        "browser: js console: https-body=ok",
-        "browser: js console: xhr-status=200",
-        "browser: js console: xhr-ready=4",
-        "browser: js console: xhr-body=ok",
-    ] {
-        d.expect("async web assertion", mark, expected);
-    }
-    let async_log = d.guest.log();
-    let counts: Vec<usize> = async_log[mark..]
-        .lines()
-        .find_map(|line| line.split("stream-counts=").nth(1))
-        .map(|list| list.trim().split(',').filter_map(|value| value.parse().ok()).collect())
-        .unwrap_or_default();
-    d.report.check(
-        "the streaming body delivers more than one chunk with increasing cumulative bytes",
-        counts.len() >= 2 && counts.windows(2).all(|window| window[1] > window[0]),
-        format!("counts={counts:?}"),
-    );
-    let badcert_at = async_log[mark..].lines().find(|line| line.contains("badcert-message=")).unwrap_or("").to_ascii_lowercase();
-    d.report.check(
-        "the invalid-certificate fetch reports a certificate error",
-        badcert_at.contains("certificate") || badcert_at.contains("cert") || badcert_at.contains("expired"),
-        badcert_at.to_string(),
-    );
-    let xhr_progress = async_log[mark..]
-        .lines()
-        .find_map(|line| line.split("xhr-progress=").nth(1))
-        .and_then(|value| value.trim().parse::<usize>().ok())
-        .unwrap_or(0);
-    d.report.check("XHR reports progress before load", xhr_progress >= 1, format!("progress={xhr_progress}"));
-    let external = async_log[mark..].lines().find(|line| line.contains("browser: js console: external=")).unwrap_or("external log missing");
-    d.report.check(
-        "the external HTTPS fetch either matches example.com or reports clean unreachability",
-        external.contains("external=ok") || external.contains("external=unreachable"),
-        external.to_string(),
-    );
-
-    // A reload starts a new shell process. localStorage is host-owned, session
-    // storage belongs to the tab, and cookies live in the browser jar, so all
-    // three must survive the document teardown.
-    let reload_mark = d.mark();
-    tap(d, "f5")?;
-    d.expect("F5 reloads the asynchronous fixture", reload_mark, "title=\"Async Web APIs\"");
-    d.expect("the reload starts a fresh document shell", reload_mark, "browser: js ready");
-    d.expect("localStorage, sessionStorage and cookies survive the reload", reload_mark, "browser: js console: storage-persist=ok");
-    d.expect("the reloaded page reads the persisted JSON value", reload_mark, "browser: js console: storage-local=ok");
-
-    // 4d-4b. Origin isolation. Origin A is http://10.0.2.2:8081 and origin B is
-    // http://10.0.2.2:8083: a different port is a different origin. The suite
-    // leads with an unpermitted cross-origin read that must be refused, then a
-    // granted read, a same-origin read, header exposure, credentials, and a
-    // real preflight. Storage is then checked across a genuine navigation to B
-    // and back.
-    let mark = d.mark();
-    go(d, &format!("10.0.2.2:{PORT}/cors-a.html"), "title=\"CORS Origin A\"", "the first origin loads")?;
-    d.expect("origin A starts its cross-origin suite", mark, "browser: js console: cors-a-page=1");
-    let finished =
-        wait_for_any(d, mark, &["browser: js console: cors-done=1", "browser: js console: cors-error="], Duration::from_secs(180));
-    d.report.check(
-        "the cross-origin suite finishes without an uncaught error",
-        finished.as_deref() == Some("browser: js console: cors-done=1"),
-        format!("{finished:?}"),
-    );
-    for (label, expected) in [
-        ("an explicit CORS grant allows the cross-origin read", "browser: js console: cors-allowed=ok"),
-        ("an unpermitted cross-origin read is refused with a TypeError", "browser: js console: cors-denied=rejected:TypeError"),
-        ("a same-origin read is unaffected", "browser: js console: cors-same-origin=ok"),
-        ("a cross-origin response exposes only its granted header", "browser: js console: cors-expose=ok"),
-        ("a cross-origin response hides an unexposed header", "browser: js console: cors-hidden=null"),
-        (
-            "the Origin header is browser-computed and cannot be spoofed by the page",
-            "browser: js console: cors-origin-header=http://10.0.2.2:8081",
-        ),
-        ("a credentialed cross-origin request round-trips its granted cookie", "browser: js console: cors-credentials=ok"),
-        ("a denied cross-origin response cannot plant a cookie", "browser: js console: cors-cookie-leak=none"),
-        ("a granted preflight lets the real request run", "browser: js console: cors-preflight=ok"),
-        ("a refused preflight stops the real request", "browser: js console: cors-preflight-denied=rejected:TypeError"),
-    ] {
-        d.expect(label, mark, expected);
-    }
-    let cors_log = d.guest.log();
-    d.report.check(
-        "an unpermitted cross-origin body never reaches the content process",
-        !cors_log[mark.min(cors_log.len())..].contains("origin-b-secret-body"),
-        String::new(),
-    );
-    let b_log = cors_seen.lock().expect("log").join("\n");
-    d.report.check(
-        "the granted preflight reached origin B with its requested method and header",
-        b_log.contains("OPTIONS /cors-preflight origin=http://10.0.2.2:8081 acrm=POST acrh=x-stoat"),
-        b_log.clone(),
-    );
-    d.report.check(
-        "the granted preflight was followed by the real cross-origin POST",
-        b_log.contains("POST /cors-preflight "),
-        b_log.clone(),
-    );
-    d.report.check("a denied preflight never sent the real request", !b_log.contains("POST /cors-preflight-denied"), b_log.clone());
-
-    // Origin B: A's local and session storage must be invisible, while B's own
-    // same-origin read must still work.
-    let b_mark = d.mark();
-    go(d, &format!("10.0.2.2:{CORS_PORT}/cors-b.html"), "title=\"CORS Origin B\"", "the second origin loads")?;
-    d.expect("origin B's script runs", b_mark, "browser: js console: cors-b-page=1");
-    d.expect("origin B cannot read origin A's localStorage", b_mark, "browser: js console: cors-b-local=null");
-    d.expect("origin B cannot read origin A's sessionStorage", b_mark, "browser: js console: cors-b-session=null");
-    d.expect("a same-origin read at origin B still works", b_mark, "browser: js console: cors-b-same-origin=ok");
-
-    // Back to A: its storage survived a cross-origin visit, and B's storage is
-    // invisible from here.
-    let back_mark = d.mark();
-    go(d, &format!("10.0.2.2:{PORT}/cors-a.html"), "title=\"CORS Origin A\"", "origin A reloads after the cross-origin visit")?;
-    d.expect("origin A's localStorage survived the navigation", back_mark, "browser: js console: cors-a-persist=aaa");
-    d.expect("origin A's sessionStorage survived the navigation", back_mark, "browser: js console: cors-a-session=asess");
-    d.expect("origin A cannot read origin B's localStorage", back_mark, "browser: js console: cors-a-b-local=null");
-
-    // 4d-4c. Canvas origin-cleanliness (TIG-ADV-014). A cross-origin image with
-    // no grant may be painted but never read; drawing the tainted canvas onward
-    // propagates the taint; a same-origin image and an explicitly granted CORS
-    // image stay readable. Success is the browser process refusing the read, not
-    // a page-side check: the gate also asserts the secret pixel never appears in
-    // the guest log at all.
-    let taint_mark = d.mark();
-    go(d, &format!("10.0.2.2:{PORT}/taint.html"), "title=\"Canvas Taint\"", "the canvas taint fixture loads")?;
-    let taint_finished = wait_for_any(
-        d,
-        taint_mark,
-        &["browser: js console: taint-done=1", "browser: js console: taint-timeout="],
-        Duration::from_secs(180),
-    );
-    d.report.check(
-        "the canvas taint suite finishes",
-        taint_finished.as_deref() == Some("browser: js console: taint-done=1"),
-        format!("{taint_finished:?}"),
-    );
-    for (label, expected) in [
-        (
-            "a cross-origin image without a CORS grant cannot be read through getImageData",
-            "browser: js console: taint-cross-no-grant=SecurityError",
-        ),
-        ("an explicitly granted cross-origin image reads back its exact pixels", "browser: js console: taint-granted=ok"),
-        ("a same-origin image stays readable", "browser: js console: taint-same-origin=ok"),
-        ("toDataURL on a tainted canvas throws SecurityError", "browser: js console: taint-dataurl=SecurityError"),
-        ("drawing a tainted canvas onward propagates the taint", "browser: js console: taint-propagate=SecurityError"),
-        ("a CORS image granted to another origin never paints", "browser: js console: taint-cors-denied=clean"),
-        (
-            "the browser refused the CORS image whose grant names another origin",
-            "browser: image CORS denied http://10.0.2.2:8083/img/bad-grant.png",
-        ),
-    ] {
-        d.expect(label, taint_mark, expected);
-    }
-    let taint_log = d.guest.log();
-    let taint_tail = &taint_log[taint_mark.min(taint_log.len())..];
-    d.report.check(
-        "no tainted pixel data reaches the content process or the gate log",
-        !taint_tail.contains("94,1,190") && !taint_tail.contains("LEAK") && !taint_tail.contains("data:image/png;base64"),
-        String::new(),
-    );
-    let taint_b_log = cors_seen.lock().expect("log").join("\n");
-    d.report.check(
-        "the plain cross-origin image was requested without a CORS Origin",
-        taint_b_log.contains("GET /img/secret.png origin= acrm="),
-        taint_b_log.clone(),
-    );
-    d.report.check(
-        "the CORS image request carried the drawing document's Origin",
-        taint_b_log.contains("GET /img/granted.png origin=http://10.0.2.2:8081 acrm="),
-        taint_b_log.clone(),
-    );
-
-    // 4d-5. ES modules: a real multi-file graph served over the harness's
-    // network path. SpiderMonkey parses and links the modules with its own
-    // module API; the driver resolves URLs and returns the import names.
-    let mark = d.mark();
-    go(d, &format!("10.0.2.2:{PORT}/modules.html"), "title=\"ES Modules\"", "the ES module fixture loads")?;
-    d.expect("module scripts finish before the document load event", mark, "browser: js ready");
-    for expected in [
-        "browser: js console: classic-before=1",
-        "browser: js console: classic-after=1",
-        "browser: js console: module-this-undefined=true",
-        "browser: js console: default=default-dep",
-        "browser: js console: named=named-dep",
-        "browser: js console: renamed=renamed-dep",
-        "browser: js console: namespace=true",
-        "browser: js console: re-named=named-dep",
-        "browser: js console: re-own=re-own",
-        "browser: js console: star-one=star-one",
-        "browser: js console: live-before=one",
-        "browser: js console: live-after=two",
-        "browser: js console: child=child-ok",
-        "browser: js console: child-up=up-ok",
-        "browser: js console: absolute=absolute-ok",
-        "browser: js console: full=full-ok",
-        "browser: js console: https=https-ok",
-        "browser: js console: cycle-values=a-ok,b-ok",
-        "browser: js console: cycle-a-ran",
-        "browser: js console: cycle-b-ran",
-        "browser: js console: inline-module=named-dep",
-        "browser: js console: module-after-bad=ok",
-        "browser: js console: module-dom=ok",
-        "browser: js console: modules-done=1",
-        "browser: js console: module-leak=undefined",
-        "browser: js console: classic-dom=1",
-    ] {
-        d.expect("ES module assertion", mark, expected);
-    }
-    let module_log = d.guest.log();
-    let module_tail = &module_log[mark..];
-    d.report.check(
-        "a non-200 module dependency fails with a visible console error",
-        module_tail.contains("module load failed: http://10.0.2.2:8081/modules/missing.js") && module_tail.contains("HTTP 404"),
-        "",
-    );
-    d.report.check(
-        "a module body that is not valid JavaScript fails with a visible console error",
-        module_tail.contains("module load failed: http://10.0.2.2:8081/modules/syntax.js"),
-        "",
-    );
-    d.report.check(
-        "a failed module does not prevent a later module script from running",
-        module_tail.contains("browser: js console: module-after-bad=ok"),
-        "",
-    );
-    d.report.check(
-        "a failed module does not prevent a later classic script from running",
-        module_tail.contains("browser: js console: classic-after=1"),
-        "",
-    );
-    let dep_fetches = seen.lock().expect("log").iter().filter(|r| r.starts_with("GET /modules/dep.js")).count();
-    d.report.check(
-        "a module URL imported by several modules is fetched exactly once",
-        dep_fetches == 1,
-        format!("GET /modules/dep.js count={dep_fetches}"),
-    );
-    let dep_evaluations = module_tail.lines().filter(|line| line.contains("js console: dep-evaluated=")).count();
-    d.report.check(
-        "a shared module is evaluated exactly once",
-        dep_evaluations == 1 && module_tail.contains("dep-evaluated=1"),
-        format!("dep-evaluated lines={dep_evaluations}"),
-    );
-    let https_module = seen.lock().expect("log").iter().any(|r| r == "TLS8443 GET /modules/https.js");
-    d.report.check("a full https module URL is fetched over verified TLS", https_module, "");
-
-    // 4d-6. HTML canvas 2D. The shell forwards context calls; the browser
-    // rasterises them into a real backing store and composites it at the
-    // element's layout box. Expected pixels are derived from the canvas
-    // specification (rectangles, paths, gradients, transforms, text, images)
-    // and sampled from the guest framebuffer, not from engine output.
-    let mark = d.mark();
-    go(d, &format!("10.0.2.2:{PORT}/canvas.html"), "title=\"Canvas 2D\"", "the canvas 2D fixture loads")?;
-    d.expect("the canvas image wait finishes", mark, "browser: js console: canvas-done=1");
-    for expected in [
-        "browser: js console: canvas-solid=ok",
-        "browser: js console: canvas-path=ok",
-        "browser: js console: canvas-gradient=ok",
-        "browser: js console: canvas-transform=ok",
-        "browser: js console: canvas-measure=ok",
-        "browser: js console: canvas-image=ok",
-        "browser: js console: canvas-pixels=ok",
-        "browser: js console: canvas-png=ok",
-        "browser: js console: canvas-resize-clear=1",
-        "browser: js console: canvas-ctx-same=1",
-        "browser: js console: canvas-webgl=null",
-        "browser: js console: canvas-default=300x150",
-        "browser: js console: canvas-size=300x150,200x150",
-    ] {
-        d.expect("canvas assertion", mark, expected);
-    }
-    std::thread::sleep(Duration::from_millis(800));
-    let canvas_log = d.guest.log();
-    let cgeo = |name: &str| last_probe_from_log(&canvas_log, mark, name).unwrap_or_else(|| panic!("missing canvas probe {name}"));
-    let csolid = cgeo("csolid");
-    let cpath = cgeo("cpath");
-    let cgrad = cgeo("cgrad");
-    let ctrans = cgeo("ctrans");
-    let ctext = cgeo("ctext");
-    let cimage = cgeo("cimage");
-    let cscale = cgeo("cscale");
-    d.report.check(
-        "canvas layout boxes use their width/height attributes and CSS size",
-        csolid.2 == 140 && csolid.3 == 50 && cscale.2 == 140 && cscale.3 == 60,
-        format!("csolid={csolid:?} cscale={cscale:?}"),
-    );
-    let canvas_shot = d.shot("b04q-canvas")?;
-    let (px, py) = page_origin(d, window)?;
-    let chit = |probe: (i32, i32, i32, i32), x: i32, y: i32, colour: [u8; 3], tolerance: u8, radius: i32| {
-        let sx = (px + probe.0 + x).max(0) as usize;
-        let sy = (py + probe.1 + y).max(0) as usize;
-        let r = radius.max(1) as usize;
-        canvas_shot.contains_color(sx.saturating_sub(r), sy.saturating_sub(r), sx + r, sy + r, colour, tolerance)
-    };
-    d.report.check(
-        "canvas fillRect and clearRect paint and clear the framebuffer",
-        chit(csolid, 20, 15, [0xff, 0x00, 0x00], 10, 3)
-            && chit(csolid, 32, 22, [0xff, 0xff, 0xff], 6, 2)
-            && chit(csolid, 70, 15, [0xff, 0xff, 0xff], 6, 2),
-        "",
-    );
-    d.report.check(
-        "canvas path fill and stroke reach the framebuffer",
-        chit(cpath, 70, 35, [0x00, 0xaa, 0x00], 12, 4) && chit(cpath, 70, 42, [0x00, 0x00, 0xff], 12, 3),
-        "",
-    );
-    d.report.check(
-        "a linear gradient interpolates across the canvas",
-        chit(cgrad, 4, 20, [0xff, 0x00, 0x00], 18, 4)
-            && chit(cgrad, 136, 20, [0x00, 0x00, 0xff], 18, 4)
-            && chit(cgrad, 70, 20, [0x7f, 0x00, 0x80], 28, 6),
-        "",
-    );
-    d.report.check(
-        "canvas transforms rotate the painted rectangle",
-        chit(ctrans, 70, 5, [0xff, 0x88, 0x00], 10, 4) && chit(ctrans, 20, 20, [0xff, 0xff, 0xff], 6, 4),
-        "",
-    );
-    let text_dark = canvas_shot.count_color(
-        (px + ctext.0 + 4).max(0) as usize,
-        (py + ctext.1 + 2).max(0) as usize,
-        (px + ctext.0 + 74).max(0) as usize,
-        (py + ctext.1 + 28).max(0) as usize,
-        [0, 0, 0],
-        70,
-    );
-    d.report.check("fillText rasterises glyph pixels inside its box", text_dark > 20, format!("dark={text_dark}"));
-    d.report.check(
-        "drawImage paints all four source quadrants",
-        chit(cimage, 15, 10, [0x12, 0x34, 0x56], 10, 3)
-            && chit(cimage, 115, 10, [0xab, 0xcd, 0xef], 10, 3)
-            && chit(cimage, 15, 35, [0xfe, 0xdc, 0xba], 10, 3)
-            && chit(cimage, 115, 35, [0x11, 0xee, 0x22], 10, 3),
-        "",
-    );
-    d.report.check(
-        "CSS size scales the canvas backing store into its layout box",
-        chit(cscale, 130, 50, [0x00, 0xc0, 0xff], 10, 3) && chit(cscale, 20, 10, [0x00, 0xc0, 0xff], 10, 3),
-        "",
-    );
-
-    // Scroll and repaint: canvases below the fold must stay unpainted until the
-    // viewport reaches them, then composite correctly with the rest of the page.
-    let mark = d.mark();
-    go(d, &format!("10.0.2.2:{PORT}/canvas-scroll.html"), "title=\"Canvas Scroll\"", "the canvas scroll fixture loads")?;
-    d.expect("the scroll fixture draws its canvases", mark, "browser: js console: canvas-scroll-done=1");
-    std::thread::sleep(Duration::from_millis(600));
-    let before = d.shot("b04r-canvas-scroll-before")?;
-    d.report.check(
-        "a below-the-fold canvas is not painted before scrolling",
-        before.count_color(0, 0, before.width, before.height, [0xff, 0x00, 0xff], 8) == 0,
-        "",
-    );
-    tap(d, "pgdn")?;
-    std::thread::sleep(Duration::from_millis(900));
-    let after = d.shot("b04s-canvas-scroll-after")?;
-    let magenta = after.count_color(0, 0, after.width, after.height, [0xff, 0x00, 0xff], 8);
-    let cyan = after.count_color(0, 0, after.width, after.height, [0x00, 0xc0, 0xff], 8);
-    d.report.check(
-        "scrolling reveals the below-the-fold canvases without corrupting them",
-        magenta > 100 && cyan > 100,
-        format!("magenta={magenta} cyan={cyan}"),
-    );
-
-    // 4d-4. A persistent event loop: parser load events, browser-routed click and
-    // keyboard input, native promise microtasks, a measured timer, deferred and
-    // async external scripts, and listener exceptions. Pixels are sampled before
-    // and after the input/timer mutations, not inferred from log strings.
-    let mark = d.mark();
-    go(d, &format!("10.0.2.2:{PORT}/interactive.html"), "title=\"Interactive Events\"", "the interactive event fixture loads")?;
-    d.expect("the event-loop shell reaches its ready state", mark, "browser: js ready");
-    d.expect("DOMContentLoaded reaches a script listener", mark, "browser: js console: load-dom");
-    d.expect("load reaches a window listener", mark, "browser: js console: load-window");
-    d.expect("the external defer script runs", mark, "browser: js console: defer-ran");
-    d.expect("the external async script runs", mark, "browser: js console: async-ran");
-    std::thread::sleep(Duration::from_millis(500));
-    let pre = d.shot("b04n-events-before")?;
-    let (px, py) = page_origin(d, window)?;
-    let ilog = d.guest.log();
-    let ibox = |name: &str| last_probe_from_log(&ilog, mark, name).unwrap_or_else(|| panic!("missing event probe {name}"));
-    let (clickbox, timerbox, throwbox) = (ibox("clickbox"), ibox("timerbox"), ibox("throwbox"));
-    let ihit = |shot: &crate::smoke::Screenshot, x: i32, y: i32, colour: [u8; 3], tolerance: u8, radius: i32| {
-        let sx = (px + x).max(0) as usize;
-        let sy = (py + y).max(0) as usize;
-        let r = radius.max(1) as usize;
-        shot.contains_color(sx.saturating_sub(r), sy.saturating_sub(r), sx + r, sy + r, colour, tolerance)
-    };
-    d.report.check(
-        "the interactive elements have the expected pre-event geometry and colours",
-        clickbox.2 == 180
-            && clickbox.3 == 50
-            && timerbox.2 == 180
-            && timerbox.3 == 40
-            && ihit(&pre, clickbox.0 + 20, clickbox.1 + 20, [0xee, 0xee, 0xee], 10, 5)
-            && ihit(&pre, timerbox.0 + 20, timerbox.1 + 20, [0xee, 0xee, 0xee], 10, 5),
-        format!("clickbox={clickbox:?} timerbox={timerbox:?} throwbox={throwbox:?}"),
-    );
-    let defer_at = ilog.find("browser: js console: defer-ran").unwrap_or(usize::MAX);
-    let async_at = ilog.find("browser: js console: async-ran").unwrap_or(usize::MAX);
-    let defer_geo = ibox("deferbox");
-    let async_geo = ibox("asyncbox");
-    d.report.check(
-        "deferred and async scripts run after the classic script and mutate the DOM",
-        defer_at < async_at && defer_geo.2 == 140 && defer_geo.3 == 24 && async_geo.2 == 150 && async_geo.3 == 30,
-        format!("defer_at={defer_at} async_at={async_at} defer={defer_geo:?} async={async_geo:?}"),
-    );
-
-    // Real guest pointer input: the browser hit-tests this node from layout and
-    // sends click on release; the shell dispatches it to the page listener.
-    d.click_at((px + clickbox.0 + 20, py + clickbox.1 + 20))?;
-    d.expect("a real click reaches the script listener with the painted target", mark, "browser: js console: click-fired target=clickbox");
-    d.expect("capture listeners run before the target listener", mark, "browser: js console: click-capture target=clickbox");
-    d.expect("preventDefault is honoured", mark, "browser: js console: prevented=true");
-    d.expect("bubble listeners run after the target listener", mark, "browser: js console: click-bubble target=clickbox");
-    let order = d.guest.log();
-    let capture_at = order.find("browser: js console: click-capture target=clickbox").unwrap_or(usize::MAX);
-    let target_at = order.find("browser: js console: click-fired target=clickbox").unwrap_or(usize::MAX);
-    let prevented_at = order.find("browser: js console: prevented=true").unwrap_or(usize::MAX);
-    let bubble_at = order.find("browser: js console: click-bubble target=clickbox").unwrap_or(usize::MAX);
-    d.report.check(
-        "click dispatch follows capture, target, then bubble order",
-        capture_at < target_at && target_at < prevented_at && prevented_at < bubble_at,
-        format!("capture={capture_at} target={target_at} prevented={prevented_at} bubble={bubble_at}"),
-    );
-    std::thread::sleep(Duration::from_millis(500));
-    let clicked = d.shot("b04n-events-click")?;
-    d.report.check(
-        "the click listener mutation repaints the element green",
-        ihit(&clicked, clickbox.0 + 20, clickbox.1 + 20, [0x00, 0xc8, 0x53], 12, 5),
-        format!("clickbox={clickbox:?}"),
-    );
-    // The focused tabindex element receives browser-routed keyboard events too.
-    tap(d, "spc")?;
-    d.expect("a real keydown reaches the focused document element", mark, "browser: js console: keydown-fired key=");
-    d.expect("the matching keyup reaches the focused document element", mark, "browser: js console: keyup-fired key=");
-
-    // A listener throw is reported but must not stop the second listener or the
-    // page. The second listener's cyan mutation is sampled after the click.
-    d.click_at((px + throwbox.0 + 20, py + throwbox.1 + 20))?;
-    d.expect("an exception in one listener is reported with its message", mark, "browser: js error: listener-boom");
-    d.expect("a later listener still runs after the throwing listener", mark, "browser: js console: throw-second");
-    d.report.check(
-        "stopPropagation prevents the throwing target's ancestors from running",
-        !d.guest.log().contains("browser: js console: click-bubble target=throwbox"),
-        String::new(),
-    );
-    std::thread::sleep(Duration::from_millis(500));
-    let thrown = d.shot("b04n-events-throw")?;
-    d.report.check(
-        "the later listener's DOM mutation still repaints after the throw",
-        ihit(&thrown, throwbox.0 + 20, throwbox.1 + 20, [0x00, 0xbc, 0xd4], 12, 5),
-        format!("throwbox={throwbox:?}"),
-    );
-
-    // The timer was scheduled before the click; wait for its measured deadline.
-    d.expect("the timer callback runs after its delay", mark, "browser: js console: timer-fired");
-    // Both log lines exist now, so this is a real ordering assertion rather
-    // than a comparison against a timer that has not run yet.
-    let ordered = d.guest.log();
-    let micro_at = ordered.find("browser: js console: microtask-before-timer").unwrap_or(usize::MAX);
-    let timer_at = ordered.find("browser: js console: timer-fired").unwrap_or(usize::MAX);
-    d.report.check(
-        "a native promise microtask drains before the timer macrotask",
-        micro_at != usize::MAX && timer_at != usize::MAX && micro_at < timer_at,
-        format!("micro_at={micro_at} timer_at={timer_at}"),
-    );
-    std::thread::sleep(Duration::from_millis(400));
-    let timed = d.shot("b04n-events-timer")?;
-    d.report.check(
-        "the timer-scheduled mutation is painted orange after the delay",
-        ihit(&timed, timerbox.0 + 20, timerbox.1 + 20, [0xff, 0x98, 0x00], 12, 5),
-        format!("timerbox={timerbox:?}"),
-    );
 
     // 4e. CSS keyframes: width, opacity, transform and colour animations run on
     // the browser's clock and settle at the keyframe end state.
@@ -2916,7 +2982,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>, cors_seen: &Arc<
             outcome.is_some(),
             detail,
         );
-        if slug == "kerncode-http" {
+        if slug == "kerncode-http" && js_available {
             // The `loaded` line is logged before the external stylesheet can
             // arrive, so it is not the final layout. Wait for the settle pass
             // and record what the stylesheet actually changed.
@@ -3002,6 +3068,13 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>, cors_seen: &Arc<
                 settled.to_string(),
             );
         }
+        if slug == "kerncode-http" && !js_available {
+            // Without the script helper there is no `js ready` wait, so let the
+            // external stylesheet arrive and the 0.8 s fade-in finish before
+            // sampling the hero. The gradient itself is CSS-only.
+            let _ = d.guest.wait_after(mark, "browser: settle", Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(1500));
+        }
         let shot = d.shot(&format!("b12b-{slug}"))?;
         if slug == "kerncode-http" {
             let log = d.guest.log();
@@ -3034,18 +3107,20 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>, cors_seen: &Arc<
             let typed_pixels = accent(&shot);
             let changed = d.guest.log()[mark..].matches("dom_changed=true").count();
             let text_writes = text_lengths.iter().filter(|&&len| len > 0).count();
-            d.report.check(
-                "kerncode's own DOMContentLoaded listener runs to completion without a bridge error",
-                script_clean,
-                script_result.clone(),
-            );
-            d.report.check(
-                "kerncode's typing timer mutates the live hero text and repaints it",
-                max_text_len >= 3 && text_writes >= 3 && changed >= 3 && typed_pixels > before_pixels + 10 && typed_pixels >= 40,
-                format!(
-                    "text len={max_text_len} successive writes={text_writes} lengths={text_lengths:?} dom_changed={changed} subtitle accent pixels before={before_pixels} after={typed_pixels}"
-                ),
-            );
+            if js_available {
+                d.report.check(
+                    "kerncode's own DOMContentLoaded listener runs to completion without a bridge error",
+                    script_clean,
+                    script_result.clone(),
+                );
+                d.report.check(
+                    "kerncode's typing timer mutates the live hero text and repaints it",
+                    max_text_len >= 3 && text_writes >= 3 && changed >= 3 && typed_pixels > before_pixels + 10 && typed_pixels >= 40,
+                    format!(
+                        "text len={max_text_len} successive writes={text_writes} lengths={text_lengths:?} dom_changed={changed} subtitle accent pixels before={before_pixels} after={typed_pixels}"
+                    ),
+                );
+            }
             // The site's logo/nav links are real `:hover` + `transition: all`
             // targets. Move onto the first logged link and require a transition
             // run, not just a repaint.

@@ -61,8 +61,22 @@ impl Report {
         self.rows.push((name.to_string(), ok, detail));
     }
 
+    /// Records a check whose external prerequisite is absent. It is printed
+    /// distinctly, is kept out of the ordinary failure count, and still forces a
+    /// nonzero exit with the precise missing artifact, so the gate cannot report
+    /// a false green.
+    pub(crate) fn block(&mut self, name: &str, why: impl Into<String>) {
+        let why = why.into();
+        println!("  [BLOCKED] {name} - {why}");
+        self.rows.push((name.to_string(), false, format!("BLOCKED: {why}")));
+    }
+
     pub(crate) fn failures(&self) -> usize {
-        self.rows.iter().filter(|r| !r.1).count()
+        self.rows.iter().filter(|(_, ok, detail)| !ok && !detail.starts_with("BLOCKED:")).count()
+    }
+
+    pub(crate) fn blocked(&self) -> usize {
+        self.rows.iter().filter(|(_, ok, detail)| !ok && detail.starts_with("BLOCKED:")).count()
     }
 }
 
@@ -454,9 +468,7 @@ pub fn run(opts: &Options) -> Result<()> {
         data_image = evidence_dir.join(format!("data-{attempt}.img"));
     }
     crate::image::ensure_data_image_mib(&data_image, opts.data_mib)?;
-    if opts.browser {
-        crate::scenario06::install_js_helper(&data_image)?;
-    }
+    let js_helper = if opts.browser { crate::scenario06::install_js_helper(&data_image)? } else { true };
 
     let config = qemu::Config {
         network: true,
@@ -481,7 +493,7 @@ pub fn run(opts: &Options) -> Result<()> {
         None if opts.ux => crate::scenario04::run(&mut guest, &shots, &mut report, opts.reboot),
         None if opts.shots && opts.liquid => crate::scenario16::run(&mut guest, &shots, &mut report),
         None if opts.shots => crate::scenario05::run(&mut guest, &shots, &mut report),
-        None if opts.browser => crate::scenario06::run(&mut guest, &shots, &mut report),
+        None if opts.browser => crate::scenario06::run(&mut guest, &shots, &mut report, js_helper),
         None if opts.productivity => crate::scenario08::run(&mut guest, &shots, &mut report),
         None if opts.visual => crate::scenario02::run_visual(&mut guest, &shots, &mut report),
         None if opts.graphical_apps => crate::scenario02::run(&mut guest, &shots, &mut report, opts.reboot),
@@ -547,12 +559,13 @@ pub fn run(opts: &Options) -> Result<()> {
             }
         }
     }
-    println!("\n{} checks, {} failed", report.rows.len(), report.failures());
+    println!("\n{} checks, {} failed, {} blocked", report.rows.len(), report.failures(), report.blocked());
     println!("screenshots: {}", shots.display());
     let mut evidence = format!(
-        "StoatOS QEMU integration: {} checks, {} failed\nprofile={} tcg={} memory={} MiB fault={:?} reboot={}\n        userspace_graphics={} interactions={} resolution={:?} data_size={} MiB second_boot={}\nboot_image_sha256={}\n",
+        "StoatOS QEMU integration: {} checks, {} failed, {} blocked\nprofile={} tcg={} memory={} MiB fault={:?} reboot={}\n        userspace_graphics={} interactions={} resolution={:?} data_size={} MiB second_boot={}\nboot_image_sha256={}\n",
         report.rows.len(),
         report.failures(),
+        report.blocked(),
         if opts.release { "release" } else { "debug" },
         opts.tcg,
         opts.memory_mib,
@@ -566,7 +579,14 @@ pub fn run(opts: &Options) -> Result<()> {
         boot_hash
     );
     for (name, ok, detail) in &report.rows {
-        evidence.push_str(&format!("[{}] {name} {detail}\n", if *ok { "PASS" } else { "FAIL" }));
+        let status = if *ok {
+            "PASS"
+        } else if detail.starts_with("BLOCKED:") {
+            "BLOCKED"
+        } else {
+            "FAIL"
+        };
+        evidence.push_str(&format!("[{status}] {name} {detail}\n"));
     }
     let scenario_name = opts
         .fault
@@ -597,6 +617,9 @@ pub fn run(opts: &Options) -> Result<()> {
     // configuration and a bounded amount of disposable artifacts, so repeated
     // suites cannot grow build/ without limit. The validation lock is held.
     crate::prune::compact_after_test();
+    if let Some((name, _, detail)) = report.rows.iter().find(|(_, ok, detail)| !ok && detail.starts_with("BLOCKED:")) {
+        return err(format!("{name}: {}", detail.trim_start_matches("BLOCKED: ")));
+    }
     if report.failures() > 0 {
         return err("smoke test failed");
     }

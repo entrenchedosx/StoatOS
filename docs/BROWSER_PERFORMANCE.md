@@ -344,14 +344,17 @@ Evidence for this pass:
   signature dispatch, a 64x48 palette GIF decode, absolute display-list image
   keys, a cover paint sampled from a framebuffer, and background fit/URL
   resolution;
-* guest `cargo xtask browser --tcg --mem 1024`: **not run on this machine**. The
-  gate stops during fixture setup because the prebuilt SpiderMonkey shell
-  `build/ext/gecko-build/dist/bin/js` is absent; the new media checks are
-  therefore not reported as passed. The fixture asserts that a pre-sized JPEG
-  and GIF log `... decoded layout=preserved`, the unsized PNG logs
-  `layout=full`, and that the JPEG, GIF and CSS-background quadrants appear in
-  the   framebuffer. That remains a future verification step on a machine with
-  the shell;
+* guest `cargo xtask browser --tcg --mem 1024`: **131 checks, 0 failed, 1 blocked**.
+  The pinned external SpiderMonkey shell
+  `build/ext/gecko-build/dist/bin/js` is absent on this machine, so the gate now
+  reports the JavaScript fixtures as blocked and names that artifact instead of
+  aborting during setup; every static, CSS, image, form, tab, TLS and
+  persistence check still ran. The guest serial log records `quadrants.png 64x48
+  png decoded layout=full`, `photo.jpg 32x24 jpeg decoded layout=preserved`,
+  `quadrants.gif 64x48 gif decoded layout=preserved`, and `?bg=1`/`?bg=2`
+  backgrounds with `layout=preserved`; the JPEG, GIF, cover and contain pixel
+  samples all passed, including contain's white side bars. The full
+  helper-backed JavaScript run still needs the helper restored on a machine that has it;
 * `cargo xtask shots --tcg --mem 512`: **22/22 checks, 0 failed**; the rebuilt
   browser package launches from the desktop and its window attaches. This
   proves the new binary still starts, not that the media fixture renders;
