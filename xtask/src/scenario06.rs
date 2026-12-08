@@ -1071,8 +1071,19 @@ fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>,
                 "<style>body{margin:8px;background:#fff}</style><h1>Media</h1>\
                  <img src=\"/photo.jpg\" width=\"128\" height=\"96\" alt=\"jpeg quadrants\">\
                  <img src=\"/quadrants.gif\" width=\"128\" height=\"96\" alt=\"gif quadrants\">\
-                 <div data-probe=bg style=\"width:160px;height:120px;background-image:url('/photo.jpg?bg=1');background-size:cover;background-position:center\"></div>\
-                 <div data-probe=bg2 style=\"width:160px;height:80px;background-image:url('/photo.jpg?bg=2');background-size:contain;background-position:center\"></div>",
+                 <div data-probe=bg style=\"width:160px;height:120px;background-image:url('/photo.jpg?bg=1');background-size:cover;background-position:center;background-repeat:no-repeat\"></div>\
+                 <div data-probe=bg2 style=\"width:160px;height:80px;background-image:url('/photo.jpg?bg=2');background-size:contain;background-position:center;background-repeat:no-repeat\"></div>",
+            ),
+        ),
+        "/tiles.html" => (
+            200,
+            "text/html",
+            vec![],
+            page(
+                "Tiled Backgrounds",
+                "<style>body{margin:8px;background:#fff}div{width:200px;height:120px;margin:8px 0}</style>\
+                 <div data-probe=tile style=\"background-image:url('/quadrants.png?tile=1');background-repeat:repeat\"></div>\
+                 <div data-probe=single style=\"background-image:url('/quadrants.png?tile=2');background-repeat:no-repeat\"></div>",
             ),
         ),
         "/advanced.html" => (200, "text/html", vec![], advanced_page()),
@@ -1786,6 +1797,44 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>, cors_seen: &Arc<
         );
     } else {
         d.report.check("the CSS background-image is contained with side bars, not stretched", false, "probe bg2 missing");
+    }
+
+    // 4b2. A repeated background tile covers the element, while the same bitmap
+    // with `no-repeat` paints once. The 64x48 fixture has four 32x24 quadrants,
+    // so the same quadrant reappears one tile to the right and one tile down.
+    let mark = d.mark();
+    go(d, &format!("10.0.2.2:{PORT}/tiles.html"), "title=\"Tiled Backgrounds\"", "the tiled background fixture loads")?;
+    std::thread::sleep(Duration::from_millis(1500));
+    let tiles = d.shot("b04b2-tiled-backgrounds")?;
+    let (tx, ty) = page_origin(d, window)?;
+    let tiles_log = d.guest.log();
+    let sample = |probe: (i32, i32, i32, i32), dx: i32, dy: i32| {
+        let x = (tx + probe.0 + dx).max(0) as usize;
+        let y = (ty + probe.1 + dy).max(0) as usize;
+        tiles.pixel(x, y)
+    };
+    if let Some(tile) = probe_from_log(&tiles_log, mark, "tile") {
+        let first = sample(tile, 24, 20);
+        let across = sample(tile, 88, 20);
+        let down = sample(tile, 24, 68);
+        d.report.check(
+            "a repeated background-image tiles horizontally and vertically",
+            first != [0xff, 0xff, 0xff] && across == first && down == first,
+            format!("tile={tile:?} first={first:?} across={across:?} down={down:?}"),
+        );
+    } else {
+        d.report.check("a repeated background-image tiles horizontally and vertically", false, "probe tile missing");
+    }
+    if let Some(single) = probe_from_log(&tiles_log, mark, "single") {
+        let first = sample(single, 24, 20);
+        let beyond = sample(single, 88, 20);
+        d.report.check(
+            "background-repeat:no-repeat paints one copy",
+            first != [0xff, 0xff, 0xff] && beyond == [0xff, 0xff, 0xff],
+            format!("single={single:?} first={first:?} beyond={beyond:?}"),
+        );
+    } else {
+        d.report.check("background-repeat:no-repeat paints one copy", false, "probe single missing");
     }
 
     // 4c. Modern layout and paint: wrapping, positioning, transforms, gradients,

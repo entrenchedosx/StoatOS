@@ -4406,6 +4406,9 @@ impl App for Browser {
 /// viewport before allocation, so a hostile huge transform cannot exhaust the
 /// kernel heap.
 const MAX_LAYER_PIXELS: i64 = 2_000_000;
+/// A repeated background must not turn one element into an unbounded number of
+/// blits; past this many tiles the painter falls back to a single fitted copy.
+const MAX_BACKGROUND_TILES: i64 = 8_192;
 
 /// Applies a script `style.property = value` write to the element's inline
 /// style. It is the same `style` attribute the cascade reads, so the next
@@ -4563,7 +4566,7 @@ fn paint_items(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &Theme, ox
                     }
                 }
             }
-            Item::BackgroundImage { rect, src, size, position } => {
+            Item::BackgroundImage { rect, src, size, position, repeat } => {
                 let Some(image) = tab.images.get(src) else { continue };
                 let r = rect.translate(ox, oy);
                 if r.w <= 0 || r.h <= 0 || image.width == 0 || image.height == 0 {
@@ -4585,8 +4588,48 @@ fn paint_items(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &Theme, ox
                 };
                 let off_x = ((r.w - dw) as f32 * position[0] / 100.0) as i32;
                 let off_y = ((r.h - dh) as f32 * position[1] / 100.0) as i32;
+                let repeat_x = matches!(repeat, css::BackgroundRepeat::Repeat | css::BackgroundRepeat::RepeatX);
+                let repeat_y = matches!(repeat, css::BackgroundRepeat::Repeat | css::BackgroundRepeat::RepeatY);
+                let visible = canvas.visible_local();
                 let mut view = canvas.clipped(r);
-                view.blit_image_scaled(&image.surface, Rect::new(r.x + off_x, r.y + off_y, dw, dh));
+                if !repeat_x && !repeat_y {
+                    view.blit_image_scaled(&image.surface, Rect::new(r.x + off_x, r.y + off_y, dw, dh));
+                } else {
+                    // `background-position` shifts the tile grid; wrapping it
+                    // into one tile keeps the first row/column on screen when
+                    // the offset is negative.
+                    let wrap = |value: i32, tile: i32| {
+                        let rem = value % tile;
+                        if rem < 0 { rem + tile } else { rem }
+                    };
+                    let tile_w = dw.max(1);
+                    let tile_h = dh.max(1);
+                    let start_x = if repeat_x { r.x + wrap(off_x, tile_w) - tile_w } else { r.x + off_x };
+                    let start_y = if repeat_y { r.y + wrap(off_y, tile_h) - tile_h } else { r.y + off_y };
+                    let area = r.intersection(&visible);
+                    if !area.is_empty() {
+                        let cols = if repeat_x { (area.w + tile_w - 1).div_euclid(tile_w) + 1 } else { 1 };
+                        let rows = if repeat_y { (area.h + tile_h - 1).div_euclid(tile_h) + 1 } else { 1 };
+                        if (cols as i64) * (rows as i64) <= MAX_BACKGROUND_TILES {
+                            let first_col = if repeat_x { (area.x - start_x).div_euclid(tile_w) } else { 0 };
+                            let first_row = if repeat_y { (area.y - start_y).div_euclid(tile_h) } else { 0 };
+                            for row in first_row..first_row + rows {
+                                for col in first_col..first_col + cols {
+                                    let x = start_x + col * tile_w;
+                                    let y = start_y + row * tile_h;
+                                    if x >= r.right() || y >= r.bottom() {
+                                        continue;
+                                    }
+                                    view.blit_image_scaled(&image.surface, Rect::new(x, y, dw, dh));
+                                }
+                            }
+                        } else {
+                            // A tiny tile over a huge box would mean millions of
+                            // draws; one fitted copy keeps the frame bounded.
+                            view.blit_image_scaled(&image.surface, Rect::new(r.x + off_x, r.y + off_y, dw, dh));
+                        }
+                    }
+                }
             }
             Item::Canvas { rect, node } => {
                 let r = rect.translate(ox, oy);
@@ -4832,12 +4875,42 @@ mod hostile_input_tests {
             src: String::from("https://example.com/bg.png"),
             size: css::BackgroundSize::Cover,
             position: [50.0, 50.0],
+            repeat: css::BackgroundRepeat::NoRepeat,
         }];
         let mut surface = Surface::filled(80, 80, Color::WHITE);
         paint_items(&mut surface.canvas(), &items, &tab, &Theme::default(), 0, 0, 0);
         let pixel = |x: i32, y: i32| Color(surface.get(x, y).expect("pixel"));
         assert_eq!(pixel(20, 20), Color::hex(0x1234_56), "the cover bitmap fills the box");
         assert_eq!(pixel(50, 20), Color::WHITE, "the bitmap is clipped to its element");
+    }
+
+    #[test]
+    fn repeated_background_tiles_across_the_box_and_is_clipped() {
+        let source = Surface::filled(2, 2, Color::hex(0x00ff00));
+        let mut tab = Tab::new();
+        tab.images.insert(
+            String::from("https://example.com/tile.png"),
+            image::DecodedImage { width: 2, height: 2, format: "png", surface: source, origin: image::ImageOrigin::opaque() },
+        );
+        let item = |repeat| layout::Item::BackgroundImage {
+            rect: stoat_gfx::geom::Rect::new(0, 0, 6, 4),
+            src: String::from("https://example.com/tile.png"),
+            size: css::BackgroundSize::Auto,
+            position: [0.0, 0.0],
+            repeat,
+        };
+        let mut surface = Surface::filled(12, 12, Color::WHITE);
+        paint_items(&mut surface.canvas(), &[item(css::BackgroundRepeat::Repeat)], &tab, &Theme::default(), 0, 0, 0);
+        let pixel = |x: i32, y: i32| Color(surface.get(x, y).expect("pixel"));
+        assert_eq!(pixel(1, 1), Color::hex(0x00ff00), "the tile paints at the origin");
+        assert_eq!(pixel(3, 1), Color::hex(0x00ff00), "the tile repeats on the x axis");
+        assert_eq!(pixel(1, 3), Color::hex(0x00ff00), "the tile repeats on the y axis");
+        assert_eq!(pixel(8, 1), Color::WHITE, "tiling is clipped to the box");
+
+        let mut surface = Surface::filled(12, 12, Color::WHITE);
+        paint_items(&mut surface.canvas(), &[item(css::BackgroundRepeat::NoRepeat)], &tab, &Theme::default(), 0, 0, 0);
+        assert_eq!(Color(surface.get(1, 1).expect("pixel")), Color::hex(0x00ff00), "one tile paints");
+        assert_eq!(Color(surface.get(3, 1).expect("pixel")), Color::WHITE, "no-repeat leaves the rest of the box empty");
     }
 
     #[test]

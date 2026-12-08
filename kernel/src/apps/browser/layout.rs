@@ -16,7 +16,8 @@ use stoat_gfx::fonts::{
 use stoat_gfx::geom::Rect;
 
 use super::css::{
-    Affine, AlignContent, BackgroundClip, BackgroundSize, Cross, Display, Gradient, Justify, Len, Position, Style, TextAlign, Track, Wrap,
+    Affine, AlignContent, BackgroundClip, BackgroundRepeat, BackgroundSize, Cross, Display, Gradient, Justify, Len, MAX_BACKGROUND_LAYERS,
+    Position, Style, TextAlign, Track, Wrap,
 };
 use super::html::{Document, NodeKind};
 use super::url::Url;
@@ -51,8 +52,8 @@ pub enum Item {
     Image { rect: Rect, src: String, alt: String },
     /// A `background-image: url(...)` bitmap painted behind the element's
     /// content. `position` is the horizontal/vertical background-position in
-    /// percent of the leftover space.
-    BackgroundImage { rect: Rect, src: String, size: BackgroundSize, position: [f32; 2] },
+    /// percent of the leftover space and `repeat` tiles it across the box.
+    BackgroundImage { rect: Rect, src: String, size: BackgroundSize, position: [f32; 2], repeat: BackgroundRepeat },
     /// A `<canvas>` backing store owned by the tab; the painter scales it into
     /// the element's layout box like a replaced image.
     Canvas { rect: Rect, node: usize },
@@ -234,7 +235,8 @@ struct Mark {
 struct BoxInfo {
     height: i32,
     background: Option<usize>,
-    background_image: Option<usize>,
+    /// Every bitmap background layer, bottom-most first.
+    background_images: Vec<usize>,
     frame: Option<usize>,
     shadow: Option<usize>,
     mark: Mark,
@@ -429,23 +431,40 @@ impl<'a> Ctx<'a> {
             Some(gradient) => Some(Fill::Gradient(gradient.clone())),
             None => style.background.map(Fill::Solid),
         };
-        let background = (style.background_clip != BackgroundClip::Text)
-            .then(|| fill.map(|fill| self.push(Item::Rect { rect: Rect::new(bx, y, border_w, 0), fill, radius })))
-            .flatten();
-        let background_image = style
-            .background_image
-            .clone()
-            .filter(|src| !src.is_empty())
-            .map(|src| source_url(self.base, &src))
-            .filter(|_| style.background_clip != BackgroundClip::Text)
-            .map(|src| {
-                self.push(Item::BackgroundImage {
-                    rect: Rect::new(bx, y, border_w, 0),
+        let box_rect = Rect::new(bx, y, border_w, 0);
+        let paints_boxes = style.background_clip != BackgroundClip::Text;
+        // A gradient declared before the first bitmap is an overlay, so it is
+        // painted after the images instead of behind them.
+        let gradient_on_top = paints_boxes && style.gradient.is_some() && style.gradient_above_images;
+        let mut background = None;
+        if paints_boxes && !gradient_on_top {
+            background = fill.clone().map(|fill| self.push(Item::Rect { rect: box_rect, fill, radius }));
+        }
+        let mut background_images = Vec::new();
+        if paints_boxes {
+            // CSS paints the last layer at the bottom: extras in reverse, then
+            // the first (top-most) bitmap.
+            let mut layers: Vec<(String, BackgroundSize, [f32; 2], BackgroundRepeat)> = Vec::new();
+            for layer in style.background_extra.iter().rev() {
+                layers.push((layer.src.clone(), layer.size, layer.position, layer.repeat));
+            }
+            if let Some(src) = style.background_image.as_deref().filter(|src| !src.is_empty()) {
+                layers.push((String::from(src), style.background_size, style.background_position, style.background_repeat));
+            }
+            for (src, size, position, repeat) in layers.iter().take(MAX_BACKGROUND_LAYERS) {
+                let src = source_url(self.base, src);
+                background_images.push(self.push(Item::BackgroundImage {
+                    rect: box_rect,
                     src,
-                    size: style.background_size,
-                    position: style.background_position,
-                })
-            });
+                    size: *size,
+                    position: *position,
+                    repeat: *repeat,
+                }));
+            }
+        }
+        if gradient_on_top {
+            background = fill.map(|fill| self.push(Item::Rect { rect: box_rect, fill, radius }));
+        }
         let has_frame = bt + br + bb + bl > 0;
         let frame = has_frame.then(|| {
             self.push(Item::Frame { rect: Rect::new(bx, y, border_w, 0), widths: [bt, br, bb, bl], color: style.border_color, radius })
@@ -493,7 +512,7 @@ impl<'a> Ctx<'a> {
         let info = BoxInfo {
             height,
             background,
-            background_image,
+            background_images,
             frame,
             shadow,
             mark,
@@ -570,7 +589,7 @@ impl<'a> Ctx<'a> {
                 rect.h = height;
             }
         }
-        if let Some(i) = info.background_image {
+        for &i in &info.background_images {
             if let Item::BackgroundImage { rect, .. } = &mut self.out.items[i] {
                 rect.x = bx;
                 rect.w = width;
@@ -597,7 +616,7 @@ impl<'a> Ctx<'a> {
         if height <= info.height {
             return;
         }
-        for index in [info.background, info.background_image, info.frame, info.shadow].into_iter().flatten() {
+        for index in info.background_images.iter().copied().chain([info.background, info.frame, info.shadow].into_iter().flatten()) {
             match &mut self.out.items[index] {
                 Item::Rect { rect, .. } | Item::BackgroundImage { rect, .. } | Item::Frame { rect, .. } | Item::Shadow { rect, .. } => {
                     rect.h = height
@@ -1824,7 +1843,7 @@ mod tests {
             .items
             .iter()
             .find_map(|item| match item {
-                Item::BackgroundImage { rect, src, size, position } => Some((*rect, src.clone(), *size, *position)),
+                Item::BackgroundImage { rect, src, size, position, .. } => Some((*rect, src.clone(), *size, *position)),
                 _ => None,
             })
             .expect("background image item");

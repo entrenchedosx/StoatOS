@@ -215,6 +215,32 @@ pub enum BackgroundSize {
     Stretch,
 }
 
+/// How a `background-image` bitmap repeats inside its layer. `space` and
+/// `round` tile like `repeat`; their fitting rules are not modelled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackgroundRepeat {
+    Repeat,
+    RepeatX,
+    RepeatY,
+    NoRepeat,
+}
+
+impl Default for BackgroundRepeat {
+    fn default() -> Self {
+        BackgroundRepeat::Repeat
+    }
+}
+
+/// A bitmap `background-image` layer after the first. CSS paints the first
+/// layer on top, so these are stored in source order and painted in reverse.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BackgroundLayer {
+    pub src: String,
+    pub size: BackgroundSize,
+    pub position: [f32; 2],
+    pub repeat: BackgroundRepeat,
+}
+
 /// One cascaded CSS transition. `property` is stored by name because the
 /// transition set is small and this keeps unknown properties inert rather than
 /// pretending to animate them.
@@ -449,13 +475,19 @@ pub struct Style {
     /// Horizontal and vertical transform origin.
     pub transform_origin: [Len; 2],
     pub gradient: Option<Gradient>,
-    /// A `background-image: url(...)` source, unresolved against the document.
-    /// Only one bitmap layer is modelled.
+    /// The first `background-image: url(...)` layer, unresolved against the
+    /// document. It is the top-most bitmap layer.
     pub background_image: Option<String>,
     pub background_size: BackgroundSize,
     /// Horizontal and vertical `background-position`, as percentages of the
     /// leftover space (0 = left/top, 50 = centre, 100 = right/bottom).
     pub background_position: [f32; 2],
+    pub background_repeat: BackgroundRepeat,
+    /// Further bitmap layers, painted below the first one.
+    pub background_extra: Vec<BackgroundLayer>,
+    /// Whether the gradient layer comes before the first bitmap layer, which
+    /// makes it an overlay painted on top of the images.
+    pub gradient_above_images: bool,
     pub shadow: Option<Shadow>,
     /// `background-clip` / `-webkit-background-clip`. `Text` means the element's
     /// background is a glyph mask, not a box fill.
@@ -519,6 +551,9 @@ impl Style {
             background_image: None,
             background_size: BackgroundSize::Auto,
             background_position: [0.0, 0.0],
+            background_repeat: BackgroundRepeat::Repeat,
+            background_extra: Vec::new(),
+            gradient_above_images: false,
             shadow: None,
             background_clip: BackgroundClip::BorderBox,
             text_fill: None,
@@ -1438,6 +1473,161 @@ fn parse_background_position(value: &str) -> [f32; 2] {
         [x, y] => [keyword(x).unwrap_or(0.0), keyword(y).unwrap_or(50.0)],
         _ => [keyword(tokens[0]).unwrap_or(0.0), keyword(tokens[1]).unwrap_or(50.0)],
     }
+}
+
+/// CSS paints every comma-separated `background-image` layer; a hostile page
+/// must not be able to make the browser keep an unbounded list.
+pub(crate) const MAX_BACKGROUND_LAYERS: usize = 8;
+
+fn split_background_layers(value: &str) -> Vec<&str> {
+    split_top_level(value, ',')
+}
+
+/// Maps a CSS `background-*` layer index to a bitmap layer. A gradient declared
+/// before the first bitmap occupies the first layer, so the bitmap indices shift
+/// by one; CSS layer lists count gradients and bitmaps together.
+/// CSS repeats a `background-size`/`-position`/`-repeat` list cyclically across
+/// the layers, so one value applies to every layer.
+fn cycle<'a>(values: &'a [&'a str], index: usize) -> Option<&'a str> {
+    if values.is_empty() { None } else { Some(values[index % values.len()]) }
+}
+
+/// The number of `background-image` layers, counting the gradient layer.
+fn background_layer_count(style: &Style) -> usize {
+    1 + style.background_extra.len() + usize::from(style.gradient_above_images)
+}
+
+fn bitmap_layer_index(gradient_layer: bool, css_index: usize) -> Option<usize> {
+    if gradient_layer { css_index.checked_sub(1) } else { Some(css_index) }
+}
+
+fn set_background_size(style: &mut Style, css_index: usize, size: BackgroundSize) {
+    let Some(index) = bitmap_layer_index(style.gradient_above_images, css_index) else { return };
+    if index == 0 {
+        style.background_size = size;
+    } else if let Some(extra) = style.background_extra.get_mut(index - 1) {
+        extra.size = size;
+    }
+}
+
+fn set_background_repeat(style: &mut Style, css_index: usize, repeat: BackgroundRepeat) {
+    let Some(index) = bitmap_layer_index(style.gradient_above_images, css_index) else { return };
+    if index == 0 {
+        style.background_repeat = repeat;
+    } else if let Some(extra) = style.background_extra.get_mut(index - 1) {
+        extra.repeat = repeat;
+    }
+}
+
+fn set_background_position(style: &mut Style, css_index: usize, position: [f32; 2]) {
+    let Some(index) = bitmap_layer_index(style.gradient_above_images, css_index) else { return };
+    if index == 0 {
+        style.background_position = position;
+    } else if let Some(extra) = style.background_extra.get_mut(index - 1) {
+        extra.position = position;
+    }
+}
+
+/// `repeat`, `repeat-x`, `repeat-y`, `no-repeat`, `space` and `round`, plus the
+/// two-keyword `repeat no-repeat` form. `None` means the value was invalid and
+/// leaves the existing layer untouched, as CSS does.
+fn parse_background_repeat(value: &str) -> Option<BackgroundRepeat> {
+    let text = value.trim().to_ascii_lowercase();
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    let axis = |token: &str| -> Option<bool> {
+        match token {
+            "repeat" | "space" | "round" => Some(true),
+            "no-repeat" => Some(false),
+            _ => None,
+        }
+    };
+    match tokens.as_slice() {
+        ["repeat-x"] => Some(BackgroundRepeat::RepeatX),
+        ["repeat-y"] => Some(BackgroundRepeat::RepeatY),
+        [one] => axis(one).map(|repeat| if repeat { BackgroundRepeat::Repeat } else { BackgroundRepeat::NoRepeat }),
+        [x, y] => match (axis(x)?, axis(y)?) {
+            (true, true) => Some(BackgroundRepeat::Repeat),
+            (true, false) => Some(BackgroundRepeat::RepeatX),
+            (false, true) => Some(BackgroundRepeat::RepeatY),
+            (false, false) => Some(BackgroundRepeat::NoRepeat),
+        },
+        _ => None,
+    }
+}
+
+/// One layer of the `background` shorthand, split into the parts the engine
+/// models. Everything except `src` is optional so `background: red` does not
+/// imply a fit or position.
+struct ShorthandBackground {
+    gradient: Option<Gradient>,
+    src: Option<String>,
+    color: Option<Color>,
+    size: Option<BackgroundSize>,
+    position: Option<[f32; 2]>,
+    repeat: Option<BackgroundRepeat>,
+}
+
+/// Removes every `url(...)` from a shorthand layer so its remaining tokens can
+/// be read as position, size and repeat without the URL body interfering.
+fn strip_background_urls(value: &str) -> String {
+    let mut out = String::new();
+    let mut rest = value;
+    loop {
+        let lower = rest.to_ascii_lowercase();
+        let Some(at) = lower.find("url(") else { break };
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 4..];
+        match after.find(')') {
+            Some(close) => rest = &after[close + 1..],
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn parse_background_shorthand(value: &str, em: f32, vw: f32) -> ShorthandBackground {
+    let gradient = parse_gradient(value, em, vw);
+    let src = parse_url_value(value);
+    let mut out = ShorthandBackground { gradient, src, color: None, size: None, position: None, repeat: None };
+    if out.gradient.is_some() {
+        // Gradient stops are colours of their own, not a background colour.
+        return out;
+    }
+    let rest = strip_background_urls(value);
+    let mut words: Vec<&str> = Vec::new();
+    for token in rest.split_whitespace() {
+        if let Some(repeat) = parse_background_repeat(token) {
+            if out.repeat.is_none() {
+                out.repeat = Some(repeat);
+            }
+            continue;
+        }
+        if let Some(parsed) = parse_color(token) {
+            if let Some(color) = parsed {
+                out.color = Some(color);
+            }
+            continue;
+        }
+        words.push(token);
+    }
+    if !words.is_empty() {
+        let joined = words.join(" ");
+        let (position, size) = match joined.split_once('/') {
+            Some((position, size)) => (position.trim(), Some(size.trim())),
+            None => (joined.trim(), None),
+        };
+        if !position.is_empty() {
+            out.position = Some(parse_background_position(position));
+        }
+        if let Some(size) = size.filter(|size| !size.is_empty()) {
+            out.size = Some(parse_background_size(size));
+        }
+    }
+    out
 }
 
 fn apply_declaration(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) {
@@ -2884,6 +3074,9 @@ fn copy_animated_field(out: &mut Style, sampled: &Style, name: &str) {
             out.background_image = sampled.background_image.clone();
             out.background_size = sampled.background_size;
             out.background_position = sampled.background_position;
+            out.background_repeat = sampled.background_repeat;
+            out.background_extra = sampled.background_extra.clone();
+            out.gradient_above_images = sampled.gradient_above_images;
         }
         "border-color" => out.border_color = sampled.border_color,
         "border" | "border-top" | "border-right" | "border-bottom" | "border-left" => {
@@ -3170,48 +3363,105 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
             // exactly as CSS does.
             style.background_clip = BackgroundClip::BorderBox;
             style.background_image = None;
+            style.background_extra.clear();
             style.background_size = BackgroundSize::Auto;
             style.background_position = [0.0, 0.0];
-            if let Some(gradient) = parse_gradient(value, em, vw) {
-                style.background = gradient.stops.first().map(|(_, color)| *color);
-                style.gradient = Some(gradient);
-            } else {
-                style.background_image = parse_url_value(value);
-                if style.background_image.is_some() {
-                    style.gradient = None;
-                }
-                for token in value.split_whitespace() {
-                    if let Some(color) = parse_color(token) {
-                        style.background = color;
+            style.background_repeat = BackgroundRepeat::Repeat;
+            style.gradient = None;
+            style.gradient_above_images = false;
+            for layer in split_background_layers(value) {
+                let parsed = parse_background_shorthand(layer, em, vw);
+                if let Some(gradient) = parsed.gradient {
+                    if style.gradient.is_none() {
+                        style.background = gradient.stops.first().map(|(_, color)| *color);
+                        style.gradient = Some(gradient);
                     }
+                    continue;
+                }
+                if let Some(color) = parsed.color {
+                    style.background = Some(color);
+                }
+                let Some(src) = parsed.src else { continue };
+                let (size, position, repeat) = (
+                    parsed.size.unwrap_or(BackgroundSize::Auto),
+                    parsed.position.unwrap_or([0.0, 0.0]),
+                    parsed.repeat.unwrap_or(BackgroundRepeat::Repeat),
+                );
+                if style.background_image.is_none() {
+                    style.background_image = Some(src);
+                    style.background_size = size;
+                    style.background_position = position;
+                    style.background_repeat = repeat;
+                } else if style.background_extra.len() < MAX_BACKGROUND_LAYERS {
+                    style.background_extra.push(BackgroundLayer { src, size, position, repeat });
                 }
             }
         }
         "background-image" => {
-            if let Some(gradient) = parse_gradient(value, em, vw) {
-                style.gradient = Some(gradient);
-                style.background_image = None;
-            } else if let Some(src) = parse_url_value(value) {
-                style.background_image = Some(src);
-                style.gradient = None;
-            } else if value.trim().eq_ignore_ascii_case("none") {
-                style.background_image = None;
+            style.background_image = None;
+            style.background_extra.clear();
+            style.gradient = None;
+            style.gradient_above_images = false;
+            for layer in split_background_layers(value) {
+                if layer.eq_ignore_ascii_case("none") {
+                    continue;
+                }
+                if let Some(gradient) = parse_gradient(layer, em, vw) {
+                    if style.gradient.is_none() {
+                        // A gradient before the first bitmap is an overlay.
+                        style.gradient_above_images = style.background_image.is_none();
+                        style.gradient = Some(gradient);
+                    }
+                    continue;
+                }
+                let Some(src) = parse_url_value(layer) else { continue };
+                if style.background_image.is_none() {
+                    style.background_image = Some(src);
+                } else if style.background_extra.len() < MAX_BACKGROUND_LAYERS {
+                    style.background_extra.push(BackgroundLayer {
+                        src,
+                        size: style.background_size,
+                        position: style.background_position,
+                        repeat: style.background_repeat,
+                    });
+                }
             }
         }
-        "background-size" => style.background_size = parse_background_size(value),
+        "background-size" => {
+            let values = split_background_layers(value);
+            for index in 0..background_layer_count(style) {
+                if let Some(layer) = cycle(&values, index) {
+                    let size = parse_background_size(layer);
+                    set_background_size(style, index, size);
+                }
+            }
+        }
+        "background-repeat" => {
+            let values = split_background_layers(value);
+            for index in 0..background_layer_count(style) {
+                let repeat = cycle(&values, index).and_then(parse_background_repeat);
+                if let Some(repeat) = repeat {
+                    set_background_repeat(style, index, repeat);
+                }
+            }
+        }
         "background-position" => {
-            style.background_position = parse_background_position(value);
+            let values = split_background_layers(value);
+            for index in 0..background_layer_count(style) {
+                if let Some(layer) = cycle(&values, index) {
+                    let position = parse_background_position(layer);
+                    set_background_position(style, index, position);
+                }
+            }
             // Only the horizontal percentage is meaningful for the gradient
             // phase the renderer implements. A percentage shifts the sampled
             // gradient; `background-size` is still not modelled for gradients.
+            let phase = (style.background_position[0] / 400.0).clamp(0.0, 0.25);
             if let Some(gradient) = style.gradient.as_mut() {
-                let first = value.split([',', ' ']).find(|part| !part.trim().is_empty()).unwrap_or("");
-                if let Some(percent) = first.trim().strip_suffix('%').and_then(|p| p.parse::<f32>().ok()) {
-                    // A full 0..100% shift would slide the gradient off a box
-                    // that is not twice as wide; a quarter-range shift keeps all
-                    // of the colours on screen while the animation still moves.
-                    gradient.phase = (percent / 400.0).clamp(0.0, 0.25);
-                }
+                // A full 0..100% shift would slide the gradient off a box
+                // that is not twice as wide; a quarter-range shift keeps all
+                // of the colours on screen while the animation still moves.
+                gradient.phase = phase;
             }
         }
         "background-clip" | "-webkit-background-clip" => {
@@ -3897,6 +4147,45 @@ mod tests {
         // part budget, so hostile specificity cannot overflow or bloat the heap.
         let many_ids = format!("{}{{}}", "#a".repeat(70_000));
         assert!(parse_stylesheet(&many_ids, 800.0).is_empty());
+    }
+
+    #[test]
+    fn background_layers_repeat_and_shorthand_fit_parse() {
+        let hero = style_of("<div id=hero>x</div>", "#hero { background:rgba(0,0,0,.6) url('/hero.jpg') center/cover no-repeat }", "div");
+        assert_eq!(hero.background_image.as_deref(), Some("/hero.jpg"));
+        assert_eq!(hero.background_size, BackgroundSize::Cover);
+        assert_eq!(hero.background_position, [50.0, 50.0]);
+        assert_eq!(hero.background_repeat, BackgroundRepeat::NoRepeat);
+        assert_eq!(hero.background, Some(Color::rgba(0, 0, 0, 153)));
+
+        let layers = style_of(
+            "<div id=layers>x</div>",
+            "#layers { background-image:linear-gradient(90deg,#ff0000,#0000ff),url(a.png),url(b.png); backgroun\
+             d-repeat:no-repeat,repeat-x,repeat-y; background-size:auto,contain,cover }",
+            "div",
+        );
+        assert!(layers.gradient.is_some(), "the gradient layer is kept");
+        assert!(layers.gradient_above_images, "the first layer paints on top");
+        assert_eq!(layers.background_image.as_deref(), Some("a.png"));
+        assert_eq!(layers.background_repeat, BackgroundRepeat::RepeatX);
+        assert_eq!(layers.background_extra.len(), 1);
+        assert_eq!(layers.background_extra[0].src, "b.png");
+        assert_eq!(layers.background_extra[0].repeat, BackgroundRepeat::RepeatY);
+        assert_eq!(layers.background_extra[0].size, BackgroundSize::Cover);
+
+        let tiled = style_of("<div id=t>x</div>", "#t { background:url(tile.png) repeat-x }", "div");
+        assert_eq!(tiled.background_repeat, BackgroundRepeat::RepeatX);
+        assert_eq!(tiled.background_image.as_deref(), Some("tile.png"));
+
+        // One longhand value repeats across every layer, including the bitmap
+        // below a gradient overlay.
+        let overlay = style_of(
+            "<div id=o>x</div>",
+            "#o { background-image:linear-gradient(90deg,#000,#fff),url(photo.jpg); background-size:cover }",
+            "div",
+        );
+        assert_eq!(overlay.background_size, BackgroundSize::Cover);
+        assert_eq!(overlay.background_image.as_deref(), Some("photo.jpg"));
     }
 
     #[test]
