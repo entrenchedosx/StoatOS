@@ -34,9 +34,22 @@ pub enum Item {
         radius: [i32; 4],
     },
     /// A soft shadow painted behind its element.
-    Shadow { rect: Rect, radius: [i32; 4], dx: i32, dy: i32, blur: i32, spread: i32, color: Color },
+    Shadow {
+        rect: Rect,
+        radius: [i32; 4],
+        dx: i32,
+        dy: i32,
+        blur: i32,
+        spread: i32,
+        color: Color,
+    },
     /// Four borders around `rect`: top, right, bottom, left widths.
-    Frame { rect: Rect, widths: [i32; 4], color: Color, radius: [i32; 4] },
+    Frame {
+        rect: Rect,
+        widths: [i32; 4],
+        color: Color,
+        radius: [i32; 4],
+    },
     Text {
         x: i32,
         y: i32,
@@ -49,18 +62,43 @@ pub enum Item {
         underline: bool,
     },
     /// A replaced image: its box, resolved source URL and alternative text.
-    Image { rect: Rect, src: String, alt: String },
+    Image {
+        rect: Rect,
+        src: String,
+        alt: String,
+    },
     /// A `background-image: url(...)` bitmap painted behind the element's
     /// content. `position` is the horizontal/vertical background-position in
     /// percent of the leftover space and `repeat` tiles it across the box.
-    BackgroundImage { rect: Rect, src: String, size: BackgroundSize, position: [f32; 2], repeat: BackgroundRepeat },
+    BackgroundImage {
+        rect: Rect,
+        src: String,
+        size: BackgroundSize,
+        position: [f32; 2],
+        repeat: BackgroundRepeat,
+    },
     /// A `<canvas>` backing store owned by the tab; the painter scales it into
     /// the element's layout box like a replaced image.
-    Canvas { rect: Rect, node: usize },
+    Canvas {
+        rect: Rect,
+        node: usize,
+    },
     /// A form control; the painter draws it from the node and its state.
-    Field { rect: Rect, node: usize },
+    Field {
+        rect: Rect,
+        node: usize,
+    },
     /// An inline SVG icon, flattened at layout time.
-    Svg { rect: Rect, drawing: super::svg::Drawing },
+    Svg {
+        rect: Rect,
+        drawing: super::svg::Drawing,
+    },
+    /// Starts a rectangular clip (document coordinates) for every following
+    /// item until the matching `ClipEnd`. Clips nest by intersection.
+    ClipStart {
+        rect: Rect,
+    },
+    ClipEnd,
     /// An isolated stacking layer. Opacity applies to the composited layer,
     /// not to each child separately, and `transform` moves every painted pixel.
     Group {
@@ -121,6 +159,7 @@ impl Layout {
                 .iter()
                 .map(|item| match item {
                     Item::Group { children, .. } => count(children),
+                    Item::ClipStart { .. } | Item::ClipEnd => 0,
                     _ => 1,
                 })
                 .sum()
@@ -239,6 +278,10 @@ struct BoxInfo {
     background_images: Vec<usize>,
     frame: Option<usize>,
     shadow: Option<usize>,
+    /// The `ClipStart` this box opened, if `overflow` clips.
+    clip: Option<usize>,
+    /// Border box to padding box insets: top, right, bottom, left.
+    clip_insets: [i32; 4],
     mark: Mark,
     end: usize,
     link_end: usize,
@@ -469,6 +512,12 @@ impl<'a> Ctx<'a> {
         let frame = has_frame.then(|| {
             self.push(Item::Frame { rect: Rect::new(bx, y, border_w, 0), widths: [bt, br, bb, bl], color: style.border_color, radius })
         });
+        // `overflow: hidden`/`clip` (and auto/scroll, which have no scrolling
+        // container yet) clip every descendant to the padding box. The rect's
+        // height is filled in by `restretch` once the content height is known.
+        let clip_insets = [bt, br, bb, bl];
+        let clip = (style.overflow_x.clips() || style.overflow_y.clips())
+            .then(|| self.push(Item::ClipStart { rect: Rect::new(bx + bl, y + bt, (border_w - bl - br).max(0), 0) }));
         if let Some(id) = self.doc.attr(node, "id") {
             self.out.anchors.push((String::from(id), y));
         }
@@ -482,16 +531,23 @@ impl<'a> Ctx<'a> {
         } else {
             parent_containing
         };
+        let generated = self.doc.attr(node, "data-stoat-pseudo").is_some();
         let content_h = if self.depth >= MAX_DEPTH || self.full() {
             0
         } else {
             self.depth += 1;
-            let h = match style.display {
-                Display::Flex => self.layout_flex(node, content_x, content_y, content_w, resolve_height(style.height)),
-                Display::Grid => self.layout_grid(node, content_x, content_y, content_w),
-                Display::Table => self.layout_table(node, content_x, content_y, content_w),
-                Display::ListItem => self.layout_list_item(node, content_x, content_y, content_w),
-                _ => self.flow_children(node, content_x, content_y, content_w),
+            let h = if generated {
+                // A `::before`/`::after` box owns its `content` text directly;
+                // it has no DOM children to flow.
+                self.layout_generated_text(style, content_x, content_y, content_w)
+            } else {
+                match style.display {
+                    Display::Flex => self.layout_flex(node, content_x, content_y, content_w, resolve_height(style.height)),
+                    Display::Grid => self.layout_grid(node, content_x, content_y, content_w),
+                    Display::Table => self.layout_table(node, content_x, content_y, content_w),
+                    Display::ListItem => self.layout_list_item(node, content_x, content_y, content_w),
+                    _ => self.flow_children(node, content_x, content_y, content_w),
+                }
             };
             self.depth -= 1;
             h
@@ -502,7 +558,11 @@ impl<'a> Ctx<'a> {
             None => content_h,
         };
         let height = content_h + pt + pb + bt + bb;
-        if border_w > 0 && height > 0 && self.out.hits.len() < MAX_ITEMS {
+        if clip.is_some() {
+            // Close the clip after the content and any positioned descendants.
+            self.push(Item::ClipEnd);
+        }
+        if border_w > 0 && height > 0 && self.out.hits.len() < MAX_ITEMS && self.doc.attr(node, "data-stoat-pseudo").is_none() {
             self.out.hits.push((Rect::new(bx, y, border_w, height), node));
         }
         if matches!(self.doc.tag(node), Some("h1" | "h2")) {
@@ -515,6 +575,8 @@ impl<'a> Ctx<'a> {
             background_images,
             frame,
             shadow,
+            clip,
+            clip_insets,
             mark,
             end: self.out.items.len(),
             link_end: self.out.links.len(),
@@ -596,6 +658,13 @@ impl<'a> Ctx<'a> {
                 rect.h = height;
             }
         }
+        if let Some(i) = info.clip {
+            if let Item::ClipStart { rect } = &mut self.out.items[i] {
+                rect.x = bx + info.clip_insets[3];
+                rect.w = (width - info.clip_insets[3] - info.clip_insets[1]).max(0);
+                rect.h = (height - info.clip_insets[0] - info.clip_insets[2]).max(0);
+            }
+        }
         if let Some(i) = info.frame {
             if let Item::Frame { rect, .. } = &mut self.out.items[i] {
                 rect.x = bx;
@@ -616,11 +685,14 @@ impl<'a> Ctx<'a> {
         if height <= info.height {
             return;
         }
-        for index in info.background_images.iter().copied().chain([info.background, info.frame, info.shadow].into_iter().flatten()) {
+        for index in
+            info.background_images.iter().copied().chain([info.background, info.frame, info.shadow, info.clip].into_iter().flatten())
+        {
             match &mut self.out.items[index] {
                 Item::Rect { rect, .. } | Item::BackgroundImage { rect, .. } | Item::Frame { rect, .. } | Item::Shadow { rect, .. } => {
                     rect.h = height
                 }
+                Item::ClipStart { rect } => rect.h = (height - info.clip_insets[0] - info.clip_insets[2]).max(0),
                 _ => {}
             }
         }
@@ -682,6 +754,45 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
+    }
+
+    /// Emits a generated `::before`/`::after` box's `content` and returns the
+    /// height it occupies. `content: ""` creates the box but adds no line,
+    /// which is what the clearfix and icon patterns rely on. A generated string
+    /// is drawn as one or more explicit lines (split on `\n`, which is how
+    /// `content: "a\Ab"` is written); it does not wrap.
+    fn layout_generated_text(&mut self, style: &Style, x: i32, y: i32, w: i32) -> i32 {
+        let Some(text) = style.content.as_deref() else { return 0 };
+        if text.is_empty() || style.hidden {
+            return 0;
+        }
+        let face = face_for(style);
+        let line_h = style.line_height.map_or_else(|| round(face.line_height as f32 * 1.1), round);
+        let mut cy = y;
+        for line in text.split('\n') {
+            if line.is_empty() {
+                cy += line_h;
+                continue;
+            }
+            let width = face.text_width(line);
+            let line_x = match style.align {
+                TextAlign::Center => x + ((w - width) / 2).max(0),
+                TextAlign::Right => x + (w - width).max(0),
+                TextAlign::Left => x,
+            };
+            let top = cy + ((line_h - face.line_height) / 2).max(0);
+            self.push(Item::Text {
+                x: line_x,
+                y: top,
+                text: String::from(line),
+                face,
+                color: style.text_fill.unwrap_or(style.color),
+                gradient: None,
+                underline: style.underline,
+            });
+            cy += line_h;
+        }
+        cy - y
     }
 
     fn layout_positioned_children(&mut self, node: usize) {
@@ -844,6 +955,25 @@ impl<'a> Ctx<'a> {
                     let (ml, mr) = (round(style.margin[3]), round(style.margin[1]));
                     toks.push(Tok::Atom { node, style: node, link: None, w: outer.max(1), h: info.height, content: Some((items, links)) });
                     let _ = (ml, mr);
+                    return;
+                }
+                if doc.attr(node, "data-stoat-pseudo").is_some() {
+                    // A generated box is text, not a DOM subtree: its content
+                    // joins the surrounding inline run with its own style.
+                    if style.hidden || style.display == Display::None {
+                        return;
+                    }
+                    let Some(text) = style.content.as_deref() else { return };
+                    let face = face_for(style);
+                    let space = face.text_width(" ");
+                    let mut first = true;
+                    for word in text.split_whitespace() {
+                        if !first {
+                            toks.push(Tok::Space { style: node, link, width: space });
+                        }
+                        first = false;
+                        toks.push(Tok::Word { text: String::from(word), style: node, link, width: face.text_width(word) });
+                    }
                     return;
                 }
                 let children = doc.nodes[node].children.clone();
@@ -1050,7 +1180,7 @@ impl<'a> Ctx<'a> {
                             color = st.color;
                         }
                         let rect = Rect::new(rx, top, rw, face.line_height);
-                        if cx_ctx.out.hits.len() < MAX_ITEMS {
+                        if cx_ctx.out.hits.len() < MAX_ITEMS && cx_ctx.doc.attr(style, "data-stoat-pseudo").is_none() {
                             cx_ctx.out.hits.push((rect, style));
                         }
                         cx_ctx.push(Item::Text { x: rx, y: top, text, face, color, gradient, underline: st.underline });
@@ -1664,6 +1794,8 @@ fn shift_item(item: &mut Item, dx: i32, dy: i32) {
             *x += dx;
             *y += dy;
         }
+        Item::ClipStart { rect } => *rect = rect.translate(dx, dy),
+        Item::ClipEnd => {}
         Item::Group { bounds, visual, origin, children, .. } => {
             *bounds = bounds.translate(dx, dy);
             *visual = visual.translate(dx, dy);
@@ -1690,6 +1822,8 @@ fn item_bounds(item: &Item) -> Rect {
             Rect::new(rect.x + dx - spread - blur, rect.y + dy - spread - blur, rect.w + (spread + blur) * 2, rect.h + (spread + blur) * 2)
         }
         Item::Text { x, y, text, face, .. } => Rect::new(*x, *y, face.text_width(text), face.line_height),
+        // Markers are not painted content and must not widen a layer.
+        Item::ClipStart { .. } | Item::ClipEnd => Rect::new(0, 0, 0, 0),
     }
 }
 
@@ -1697,6 +1831,9 @@ fn union_all(items: &[Item]) -> Rect {
     let mut bounds = Rect::new(0, 0, 0, 0);
     let mut first = true;
     for item in items {
+        if matches!(item, Item::ClipStart { .. } | Item::ClipEnd) {
+            continue;
+        }
         let next = item_bounds(item);
         bounds = if first { next } else { bounds.union(&next) };
         first = false;
@@ -1801,7 +1938,18 @@ fn build_range(
         let mut run = Vec::new();
         while *cursor < stop.min(end) {
             if let Some(item) = slots.get_mut(*cursor).and_then(Option::take) {
-                run.push(item);
+                // Clip markers are barriers: stacking must not move a box
+                // across an `overflow` boundary that contains it.
+                if matches!(item, Item::ClipStart { .. } | Item::ClipEnd) {
+                    if !run.is_empty() {
+                        units.push((1, 0, sequence, core::mem::take(&mut run)));
+                        sequence += 1;
+                    }
+                    units.push((1, 0, sequence, alloc::vec![item]));
+                    sequence += 1;
+                } else {
+                    run.push(item);
+                }
             }
             *cursor += 1;
         }
@@ -1810,11 +1958,24 @@ fn build_range(
             sequence += 1;
         }
     }
-    units.sort_by_key(|(class, z, seq, _)| (*class, *z, *seq));
+    // Sort within each clip region, then emit the barrier itself in place.
     let mut out = Vec::new();
-    for (_, _, _, items) in units {
-        out.extend(items);
+    let mut segment: Vec<(u8, i32, usize, Vec<Item>)> = Vec::new();
+    let flush = |segment: &mut Vec<(u8, i32, usize, Vec<Item>)>, out: &mut Vec<Item>| {
+        segment.sort_by_key(|(class, z, seq, _)| (*class, *z, *seq));
+        for (_, _, _, items) in segment.drain(..) {
+            out.extend(items);
+        }
+    };
+    for unit in units {
+        if matches!(unit.3.first(), Some(Item::ClipStart { .. } | Item::ClipEnd)) {
+            flush(&mut segment, &mut out);
+            out.extend(unit.3);
+        } else {
+            segment.push(unit);
+        }
     }
+    flush(&mut segment, &mut out);
     out
 }
 
@@ -1829,6 +1990,29 @@ mod tests {
         let sheets: Vec<_> = doc.style_sheets().iter().map(|s| parse_stylesheet(s, width as f32)).collect();
         let styles = compute_styles(&doc, &sheets, width as f32);
         layout(&doc, &styles, width, 800)
+    }
+
+    #[test]
+    fn generated_content_boxes_take_their_declared_size() {
+        let mut doc = parse("<body style='margin:0'><div data-probe=c class=clear>x</div><div data-probe=empty class=icon></div></body>");
+        let sheet = parse_stylesheet(
+            ".clear::after{content:\"\";display:block;height:30px;background:#ff0000}\
+             .icon::before{content:\"\";display:block;width:24px;height:18px;background:#0000ff}",
+            320.0,
+        );
+        crate::apps::browser::css::generate_pseudo_elements(&mut doc, core::slice::from_ref(&sheet));
+        let styles = compute_styles(&doc, core::slice::from_ref(&sheet), 320.0);
+        let page = layout(&doc, &styles, 320, 400);
+        let probe = |name: &str| page.probes.iter().find(|(n, _)| n == name).map(|(_, r)| *r).unwrap_or_else(|| panic!("{name}"));
+        let after = probe("c-after");
+        assert_eq!(after.h, 30, "content:\"\" still takes its declared height");
+        assert!(after.w >= 300, "a block pseudo fills the content width: {after:?}");
+        let clear = probe("c");
+        assert!(clear.h >= after.h + 15, "the empty box grows its parent: {clear:?}");
+        let before = probe("empty-before");
+        assert_eq!((before.w, before.h), (24, 18), "the ::before box takes its declared size");
+        let icon = probe("empty");
+        assert!(icon.h >= 18, "an empty element with a sized ::before grows: {icon:?}");
     }
 
     #[test]

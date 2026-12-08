@@ -1087,6 +1087,52 @@ fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>,
             ),
         ),
         "/advanced.html" => (200, "text/html", vec![], advanced_page()),
+        "/overflow.html" => (
+            200,
+            "text/html",
+            vec![],
+            page(
+                "Overflow Clipping",
+                "<style>body{margin:8px;background:#ffffff}</style>\
+                 <div style=\"width:120px;height:60px;overflow:hidden;background:#eeeeee\">\
+                   <div data-probe=clip style=\"width:40px;height:20px;overflow:hidden;background:#cccccc\">\
+                     <div style=\"width:200px;height:200px;background:#ff0044\"></div>\
+                   </div>\
+                 </div>\
+                 <div data-probe=box style=\"width:120px;height:40px;overflow:hidden;background:#eeeeee;margin-top:8px;position:relative\">\
+                   <div data-probe=abs style=\"position:absolute;left:60px;top:0;width:120px;height:20px;background:#0000ff\"></div>\
+                 </div>\
+                 <div data-probe=trbox style=\"width:120px;height:50px;overflow:hidden;background:#eeeeee;margin-top:8px\">\
+                   <div data-probe=tr style=\"width:20px;height:20px;background:#00c853;transform:translate(40px,40px)\"></div>\
+                 </div>\
+                 <div data-probe=kw style=\"width:80px;height:30px;overflow:clip;background:#eeeeee;margin-top:8px\">\
+                   <div style=\"width:200px;height:100px;background:#ff9100\"></div>\
+                 </div>",
+            ),
+        ),
+        "/pseudo.html" => (
+            200,
+            "text/html",
+            vec![],
+            page(
+                "Generated Content",
+                "<style>body{margin:8px;background:#ffffff}\
+                 .gen{width:150px;background:#eeeeee}\
+                 .gen::before{content:'B';display:block;width:60px;height:14px;background:#00c853}\
+                 .gen::after{content:'';display:block;width:40px;height:10px;background:#d50000}\
+                 .empty{width:120px;background:#eeeeee;margin-top:6px}\
+                 .empty::before{content:'';display:block;width:50px;height:18px;background:#2962ff}\
+                 .none{width:100px;height:24px;background:#eeeeee;margin-top:6px}\
+                 .none::before{content:none;display:block;width:100px;height:24px;background:#ff00ff}\
+                 .inline{width:200px;height:40px;background:#eeeeee;margin-top:6px}\
+                 .inline::before{content:'';display:inline-block;width:24px;height:24px;background:#ff9800}\
+                 </style>\
+                 <div class=\"gen\" data-probe=gen></div>\
+                 <div class=\"empty\" data-probe=empty></div>\
+                 <div class=\"none\" data-probe=none></div>\
+                 <div class=\"inline\" data-probe=inline></div>",
+            ),
+        ),
         "/vars.html" => (200, "text/html", vec![], vars_page()),
         "/anim.html" => (200, "text/html", vec![], anim_page()),
         "/motion.html" => (200, "text/html", vec![], motion_page()),
@@ -1835,6 +1881,118 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>, cors_seen: &Arc<
         );
     } else {
         d.report.check("background-repeat:no-repeat paints one copy", false, "probe single missing");
+    }
+
+    // 4b3. Overflow clipping: `overflow:hidden`/`clip` confines every descendant
+    // — nested clips, positioned children and transformed layers — to the
+    // padding box. Probe geometry is in document pixels, pixels come from the
+    // guest framebuffer.
+    let mark = d.mark();
+    go(d, &format!("10.0.2.2:{PORT}/overflow.html"), "title=\"Overflow Clipping\"", "the overflow fixture loads")?;
+    std::thread::sleep(Duration::from_millis(1500));
+    let overflow = d.shot("b04b3-overflow-clipping")?;
+    let (ox0, oy0) = page_origin(d, window)?;
+    let overflow_log = d.guest.log();
+    let sample = |probe: (i32, i32, i32, i32), dx: i32, dy: i32| {
+        let x = (ox0 + probe.0 + dx).max(0) as usize;
+        let y = (oy0 + probe.1 + dy).max(0) as usize;
+        overflow.pixel(x, y)
+    };
+    let clipped_red = [0xff, 0x00, 0x44];
+    let outer_grey = [0xee, 0xee, 0xee];
+    let page_white = [0xff, 0xff, 0xff];
+    if let Some(clip) = probe_from_log(&overflow_log, mark, "clip") {
+        let inside = sample(clip, 20, 10);
+        let right = sample(clip, 60, 10);
+        let below = sample(clip, 20, 30);
+        let outside = sample(clip, 130, 10);
+        d.report.check(
+            "overflow:hidden clips a nested child to the padding box",
+            inside == clipped_red && right == outer_grey && below == outer_grey && outside == page_white,
+            format!("clip={clip:?} inside={inside:?} right={right:?} below={below:?} outside={outside:?}"),
+        );
+    } else {
+        d.report.check("overflow:hidden clips a nested child to the padding box", false, "probe clip missing");
+    }
+    if let (Some(abs), Some(frame_box)) = (probe_from_log(&overflow_log, mark, "abs"), probe_from_log(&overflow_log, mark, "box")) {
+        let inside = sample(abs, 10, 8);
+        let beyond = sample(abs, 80, 8);
+        d.report.check(
+            "overflow:hidden clips a positioned child at the box edge",
+            abs.0 == frame_box.0 + 60 && inside == [0x00, 0x00, 0xff] && beyond == page_white,
+            format!("box={frame_box:?} abs={abs:?} inside={inside:?} beyond={beyond:?}"),
+        );
+    } else {
+        d.report.check("overflow:hidden clips a positioned child at the box edge", false, "probe abs/box missing");
+    }
+    if let Some(tr) = probe_from_log(&overflow_log, mark, "tr") {
+        let inside = sample(tr, 50, 45);
+        let below = sample(tr, 50, 55);
+        d.report.check(
+            "overflow:hidden clips a transformed layer at the box edge",
+            inside == [0x00, 0xc8, 0x53] && below == page_white,
+            format!("tr={tr:?} inside={inside:?} below={below:?}"),
+        );
+    } else {
+        d.report.check("overflow:hidden clips a transformed layer at the box edge", false, "probe tr missing");
+    }
+    if let Some(kw) = probe_from_log(&overflow_log, mark, "kw") {
+        let inside = sample(kw, 40, 15);
+        let beyond = sample(kw, 100, 15);
+        d.report.check(
+            "overflow:clip clips at the box edge too",
+            inside == [0xff, 0x91, 0x00] && beyond == page_white,
+            format!("kw={kw:?} inside={inside:?} beyond={beyond:?}"),
+        );
+    } else {
+        d.report.check("overflow:clip clips at the box edge too", false, "probe kw missing");
+    }
+
+    // 4b4. Generated `::before`/`::after` boxes: they are laid out as children
+    // (before the content for `::before`, after it for `::after`), keep their
+    // declared size even with `content:''`, and paint their own background.
+    let mark = d.mark();
+    go(d, &format!("10.0.2.2:{PORT}/pseudo.html"), "title=\"Generated Content\"", "the generated content fixture loads")?;
+    std::thread::sleep(Duration::from_millis(1500));
+    let pseudo = d.shot("b04b4-generated-content")?;
+    let (gx0, gy0) = page_origin(d, window)?;
+    let pseudo_log = d.guest.log();
+    let sample = |x: i32, y: i32| pseudo.pixel((gx0 + x).max(0) as usize, (gy0 + y).max(0) as usize);
+    if let (Some(before), Some(after)) = (probe_from_log(&pseudo_log, mark, "gen-before"), probe_from_log(&pseudo_log, mark, "gen-after")) {
+        let above = sample(before.0 + 30, before.1 + 7);
+        let below = sample(after.0 + 20, after.1 + 5);
+        d.report.check(
+            "a block ::before box is laid out above the content and painted",
+            before.2 == 60 && before.3 == 14 && above == [0x00, 0xc8, 0x53] && after.1 == before.1 + 14 && below == [0xd5, 0x00, 0x00],
+            format!("before={before:?} after={after:?} above={above:?} below={below:?}"),
+        );
+    } else {
+        d.report.check("a block ::before box is laid out above the content and painted", false, "probes gen-before/gen-after missing");
+    }
+    if let Some(empty) = probe_from_log(&pseudo_log, mark, "empty-before") {
+        let px = sample(empty.0 + 20, empty.1 + 9);
+        d.report.check(
+            "content:'' still creates a box with its declared size",
+            empty.2 == 50 && empty.3 == 18 && px == [0x29, 0x62, 0xff],
+            format!("empty-before={empty:?} pixel={px:?}"),
+        );
+    } else {
+        d.report.check("content:'' still creates a box with its declared size", false, "probe empty-before missing");
+    }
+    let none_probe = probe_from_log(&pseudo_log, mark, "none-before");
+    let none_px = sample(30, 74);
+    d.report.check(
+        "content:none generates no box and paints nothing",
+        none_probe.is_none() && none_px == outer_grey,
+        format!("probe={none_probe:?} pixel={none_px:?}"),
+    );
+    if let Some(inline) = probe_from_log(&pseudo_log, mark, "inline") {
+        let left = (gx0 + inline.0).max(0) as usize;
+        let top = (gy0 + inline.1).max(0) as usize;
+        let orange = pseudo.contains_color(left, top, left + 80, top + 40, [0xff, 0x98, 0x00], 8);
+        d.report.check("an inline-block ::before paints inside its line box", orange, format!("inline={inline:?} orange={orange}"));
+    } else {
+        d.report.check("an inline-block ::before paints inside its line box", false, "probe inline missing");
     }
 
     // 4c. Modern layout and paint: wrapping, positioning, transforms, gradients,
@@ -2788,11 +2946,20 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>, cors_seen: &Arc<
         !idle[settled_mark..].contains("browser: transition") && !idle[settled_mark..].contains("browser: render "),
         "",
     );
-    // Leaving the element reverses the transition from the current style.
+    // Leaving the element reverses the transition from the current style. The
+    // reverse is 1200 ms on the browser's clock, which under TCG can take
+    // longer in wall time, so wait for the settled probe rather than sampling
+    // once and depending on frame pacing.
     d.goto((vx + 300, vy + 260))?;
-    std::thread::sleep(Duration::from_millis(1600));
-    let back = d.guest.log();
-    let tbox2 = last_probe_from_log(&back, mark, "tbox").unwrap_or(tbox1);
+    let mut tbox2 = tbox1;
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(150));
+        let back = d.guest.log();
+        tbox2 = last_probe_from_log(&back, mark, "tbox").unwrap_or(tbox1);
+        if tbox2.2 == 60 {
+            break;
+        }
+    }
     d.report.check("moving away reverses the hover transition", tbox2.2 == 60, format!("tbox={tbox2:?}"));
     // Focus is real: clicking a tabindex element applies :focus and :focus-visible.
     let fcenter = (vx + fbox0.0 + 30, vy + fbox0.1 + 15);

@@ -133,7 +133,7 @@ behaviour is unverified everywhere (QEMU/TCG only).
 | StoatPKG `.sapp`: install/upgrade/uninstall, transactional recovery, signatures, dependency metadata, Stoat Apps window | VERIFIED | no per-app capabilities or desktop icons for installed apps | P2 | `cargo xtask apps` (68/68) |
 | SDK: `new-app`, `app-build`, `app-package`, `app-run`, native external build | VERIFIED | no on-device installer | P3 | `cargo xtask apps`, `cargo xtask native --run` |
 | StoatWin PE/Windows API subset | PARTIAL | per-thread TEB/GS/TLS, `CreateThread`/thread joins, GDI text/rect/brush/select and window fixtures; no CRT, synchronization, process creation or general Win32 | P3 | STOATWIN_COMPATIBILITY.md, `c-stoatwin` |
-| Stoat Browser (own engine): HTML/CSS, custom properties and `var()`, CSS length math (`calc`/`min`/`max`/`clamp`), keyframe animations, transitions, `:hover`/`:focus`/`:active`, flex wrapping, positioning, 2D transforms, gradients/radius/shadow/opacity, inline SVG shapes, forms, cookies, tabs, bookmarks, HTTPS, PNG/JPEG/GIF images (including layered, tiled CSS background images), and genuine JavaScript for a bounded DOM/console/event API (on-disk SpiderMonkey helper, inline/external scripts, exceptions, DOM mutations and repaint, capture/bubble listeners, parser load events, real hit-tested click and focused key input, measured timers and native promise jobs, defer/async ordering, element-scoped `querySelector`/`querySelectorAll`, `matches`, `closest`, live node/parent/sibling/geometry APIs, an initial-only `IntersectionObserver`, Promise `fetch` with streamed bodies and abort, async `XMLHttpRequest`, present-driven `requestAnimationFrame`, static ES modules (default/named/renamed/namespace imports, re-exports, live bindings, URL resolution and cycles), cookies and Web Storage across reload) | VERIFIED | JavaScript has no WebSocket, IndexedDB, service workers, WebGL or media (canvas 2D is implemented, but its fixture is helper-gated), no dynamic `import()`, import maps or worker modules; no event default actions, page focus/input/submit lifecycle, sibling-combinator (`+`/`~`) or `:has()` selectors; no CORS or mixed-content enforcement; no web fonts; PNG, baseline JPEG and first-frame GIF only (no WebP/APNG/progressive JPEG/16-bit or interlaced PNG), layered CSS backgrounds with per-layer size, position and repeat (up to eight bitmaps); inline SVG is a static-shape subset (no SVG text/CSS/gradients/`<use>`/filters/external files); no POST guest test; 2D transforms only; one radius per box and one outer shadow; no `@property`; links navigate on pointer-down; mixed px/percent `min`/`max` compares at the viewport width | P2 | `cargo xtask browser` on 8 December 2026: 134 checks, 0 failed, 1 blocked (JavaScript/canvas fixtures blocked by the absent external SpiderMonkey helper, named in the gate output); the guest verified JPEG, GIF, cover and contain backgrounds plus `layout=full`/`layout=preserved`, and run 10 verified `background-repeat: repeat` tiling and `no-repeat`; last recorded run with the helper, before the contain and tiling fixtures were added, was 245/245; host 205/205 (`cargo test -p stoat-client-apps --lib`), including JPEG/GIF dispatch, a palette GIF decode, background-image layout, layered/repeat parsing and a tiled paint, gfx 109/109 |
+| Stoat Browser (own engine): HTML/CSS, custom properties and `var()`, CSS length math (`calc`/`min`/`max`/`clamp`), keyframe animations, transitions, `:hover`/`:focus`/`:active`, flex wrapping, positioning, 2D transforms, gradients/radius/shadow/opacity, inline SVG shapes, `overflow` clipping, `::before`/`::after` generated boxes, forms, cookies, tabs, bookmarks, HTTPS, PNG/JPEG/GIF images (including layered, tiled CSS background images), and genuine JavaScript for a bounded DOM/console/event API (on-disk SpiderMonkey helper, inline/external scripts, exceptions, DOM mutations and repaint, capture/bubble listeners, parser load events, real hit-tested click and focused key input, measured timers and native promise jobs, defer/async ordering, element-scoped `querySelector`/`querySelectorAll`, `matches`, `closest`, live node/parent/sibling/geometry APIs, an initial-only `IntersectionObserver`, Promise `fetch` with streamed bodies and abort, async `XMLHttpRequest`, present-driven `requestAnimationFrame`, static ES modules (default/named/renamed/namespace imports, re-exports, live bindings, URL resolution and cycles), cookies and Web Storage across reload) | VERIFIED | JavaScript has no WebSocket, IndexedDB, service workers, WebGL or media (canvas 2D is implemented, but its fixture is helper-gated), no dynamic `import()`, import maps or worker modules; no event default actions, page focus/input/submit lifecycle, sibling-combinator (`+`/`~`) or `:has()` selectors; no CORS or mixed-content enforcement; no web fonts; PNG, baseline JPEG and first-frame GIF only (no WebP/APNG/progressive JPEG/16-bit or interlaced PNG), layered CSS backgrounds with per-layer size, position and repeat (up to eight bitmaps); inline SVG is a static-shape subset (no SVG text/CSS/gradients/`<use>`/filters/external files); no POST guest test; 2D transforms only; one radius per box and one outer shadow; no `@property`; links navigate on pointer-down; mixed px/percent `min`/`max` compares at the viewport width | P2 | `cargo xtask browser` on 8 December 2026: 144 checks, 0 failed, 1 blocked (JavaScript/canvas fixtures blocked by the absent external SpiderMonkey helper, named in the gate output); the guest verified JPEG, GIF, cover and contain backgrounds plus `layout=full`/`layout=preserved`, and run 10 verified `background-repeat: repeat` tiling and `no-repeat`; last recorded run with the helper, before the contain and tiling fixtures were added, was 245/245; host 213/213 (`cargo test -p stoat-client-apps --lib`), including JPEG/GIF dispatch, a palette GIF decode, background-image layout, layered/repeat parsing, a tiled paint, nested overflow-clip intersection and generated-box layout/paint, gfx 109/109; run 13 added `/overflow.html` (nested, positioned and transformed clipping) and `/pseudo.html` (generated boxes, empty content, `content:none`), eight framebuffer checks in all |
 | Firefox/Gecko, Chromium, any browser engine | BLOCKED | disk-space and porting prerequisites documented | — | BROWSER_PORT.md |
 | SpiderMonkey shell, NSPR, NSS freebl/softoken/cert DB, TLS 1.2 fixture | VERIFIED (validation images) | not in the product image; no public trust store, no TLS 1.3, no Gecko | P4 | `cargo xtask js`, `nss`, `nsstls` |
 | StoatMC scene viewer (`horizon-core` component) | PARTIAL | not playable gameplay; no networking/audio/full renderer | P4 | `cargo xtask stoatmc` |
@@ -458,6 +458,58 @@ for kerncode's invalid certificate name. A mixed px/percentage argument list
 inside `min`/`max`/`clamp` is compared at the viewport width because the deferred
 comparison is not represented; `:focus-visible` still treats every focus as
 visible; JavaScript, web fonts, SVG, JPEG/WebP and media remain missing.
+
+### Stoat Browser overflow clipping and generated content (8 December 2026)
+
+Blocks now honour `overflow: hidden` and `overflow: clip` (plus the
+`overflow-x`/`overflow-y` longhands and the `visible`/`auto`/`scroll`
+keywords): every descendant — nested clips, positioned boxes and transformed
+layers — is confined to the padding box, and a nested clip intersects its
+ancestor's clip instead of replacing it. The display list carries
+`ClipStart`/`ClipEnd` markers, so the canvas's existing intersection clip does
+the work without a second layout pass; stacking is sorted inside each clip
+region so a `z-index` cannot lift a box out of the region that contains it.
+`auto`/`scroll` parse and clip but still do not create a scroll container.
+
+`::before`/`::after` rules now generate real document nodes (tag `__pseudo`)
+inserted first/last among the originating element's children, so the existing
+block, inline, flex and grid layout places them without a second layout engine.
+`content` accepts string literals, including `''`, which keeps the declared
+size and grows the parent (the clearfix/icon pattern); `none`/`normal` generate
+a node whose cascade is forced to `display:none`, so no box or pixel appears.
+Generated text is painted by the normal text path and the box paints its own
+background, border, colour, width/height, margin and padding. Generation is
+idempotent and re-runs when an external stylesheet arrives after the inline
+batch, because real pages declare pseudo-elements in external CSS.
+
+Deliberately not supported: `counter()`, `attr()` and `url()` content (the
+declaration is dropped rather than approximated), scrolling for `auto`/`scroll`,
+and `content` on replaced elements.
+
+Evidence: host **213/213** (eight new tests: pseudo selector/content parsing,
+ordered generation, late-external idempotence in the parser and through the
+tab's stylesheet path, declared-size layout, nested
+clip intersection, positioned/transformed clipping and pseudo backgrounds) and
+**109/109** gfx; guest **144 checks, 0 failed, 1 blocked** in run 13
+(`build/validation/debug-tcg-1024m-browser-disk128m-run13/`), the single block
+being the unchanged missing SpiderMonkey helper. New guest checks, all passing:
+`overflow:hidden clips a nested child to the padding box`
+(`clip=(8,8,40,20)`, inside `[255,0,68]`, 60 px right and 30 px down
+`[238,238,238]`, outside `[255,255,255]`), `overflow:hidden clips a positioned
+child at the box edge` (`abs=(68,76,120,20)`, blue inside, white beyond),
+`overflow:hidden clips a transformed layer at the box edge`
+(`tr=(8,124,20,20)`, `[0,200,83]` at +50/+45, white at +50/+55),
+`overflow:clip clips at the box edge too`, `a block ::before box is laid out
+above the content and painted` (`before=(8,8,60,14)`, `after=(8,22,40,10)`,
+`[0,200,83]` and `[213,0,0]`), `content:'' still creates a box with its
+declared size` (`empty-before=(8,38,50,18)`, `[41,98,255]`), `content:none
+generates no box and paints nothing` (no probe, `[238,238,238]`), and `an
+inline-block ::before paints inside its line box`. The browser package built
+for the run is 2580 KiB.
+
+The JS section is unchanged: the pinned helper is still absent at
+`build/ext/gecko-build/dist/bin/js` (18,312,192 bytes, SHA-256 pinned), so the
+JavaScript, canvas and event fixtures remain blocked and are not claimed.
 
 ## 11. Open work queue (priority order)
 

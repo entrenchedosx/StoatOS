@@ -408,6 +408,10 @@ struct Tab {
     /// Parsed author rules: inline `<style>` sheets first, then external sheets
     /// in arrival order. Parsed once per stylesheet, not once per relayout.
     rules: Vec<Vec<css::Rule>>,
+    /// Number of parsed author rules the generated boxes were last created
+    /// from. External sheets arrive after the inline batch, so generation runs
+    /// again when this count changes; existing boxes are never duplicated.
+    pseudo_rule_count: usize,
     /// Parsed `@keyframes` blocks in stylesheet order. A later definition of
     /// the same name wins, matching the cascade.
     keyframes: Vec<css::Keyframes>,
@@ -494,6 +498,24 @@ struct Tab {
 }
 
 impl Tab {
+    /// Creates the `::before`/`::after` nodes once the document's rules are
+    /// parsed. Returns whether nodes were added, which invalidates cached
+    /// styles because the style vector is indexed by node.
+    fn ensure_pseudo_elements(&mut self) -> bool {
+        let total: usize = self.rules.iter().map(Vec::len).sum();
+        if total == self.pseudo_rule_count {
+            return false;
+        }
+        if total == 0 {
+            return false;
+        }
+        let Some(doc) = self.doc.as_mut() else { return false };
+        let before = doc.nodes.len();
+        css::generate_pseudo_elements(doc, &self.rules);
+        self.pseudo_rule_count = total;
+        doc.nodes.len() != before
+    }
+
     fn new() -> Tab {
         Tab {
             url: None,
@@ -501,6 +523,7 @@ impl Tab {
             doc: None,
             layout: Layout::default(),
             rules: Vec::new(),
+            pseudo_rule_count: 0,
             keyframes: Vec::new(),
             base_styles: None,
             frame_styles: None,
@@ -615,6 +638,10 @@ impl Tab {
     /// target changes. The old frame style is used when one exists, so reversing
     /// a hover mid-flight starts from the pixels on screen rather than snapping.
     fn refresh_state_styles(&mut self, width: i32, height: i32) {
+        if self.ensure_pseudo_elements() {
+            self.base_styles = None;
+            self.frame_styles = None;
+        }
         let Some(doc) = self.doc.as_ref() else { return };
         let old_base = self.base_styles.take();
         let old_frame = self.frame_styles.take();
@@ -684,6 +711,10 @@ impl Tab {
         }
         let css_ms = clock_ms().saturating_sub(started);
         let style_started = clock_ms();
+        if self.ensure_pseudo_elements() {
+            self.base_styles = None;
+            self.frame_styles = None;
+        }
         let doc = self.doc.as_ref().expect("document checked above");
         if self.base_styles.is_none() {
             let state = css::PseudoState { hovered: self.hover_node, focused: self.focus, active: self.active_node };
@@ -1399,6 +1430,7 @@ impl Browser {
         let (css_ms, style_ms, layout_ms) = {
             let tab = &mut self.tabs[at_tab];
             tab.doc = Some(doc);
+            tab.pseudo_rule_count = 0;
             tab.inline_css = inline_css;
             tab.sheet_css.clear();
             let inline_started = clock_ms();
@@ -4490,45 +4522,83 @@ fn paint_item_bounds(item: &Item) -> Rect {
             Rect::new(rect.x + dx - spread - blur, rect.y + dy - spread - blur, rect.w + (spread + blur) * 2, rect.h + (spread + blur) * 2)
         }
         Item::Text { x, y, text, face, .. } => Rect::new(*x, *y, face.text_width(text), face.line_height),
+        // Clip markers paint nothing and have no bounds of their own.
+        Item::ClipStart { .. } | Item::ClipEnd => Rect::new(0, 0, 0, 0),
     }
 }
 
+/// The largest document rectangle a clip stack starts from. Every real box is
+/// far inside it, so the initial clip never changes what is painted.
+const UNCAPPED_CLIP: Rect = Rect { x: -(1 << 28), y: -(1 << 28), w: 1 << 29, h: 1 << 29 };
+const MAX_CLIP_DEPTH: usize = 32;
+
 fn paint_items(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &Theme, ox: i32, oy: i32, page_top: i32) {
+    paint_items_clipped(canvas, items, tab, theme, ox, oy, page_top, UNCAPPED_CLIP);
+}
+
+/// Paints a display list with an inherited document-space clip. `overflow`
+/// boundaries appear in the list as `ClipStart`/`ClipEnd` markers; the active
+/// region is their intersection, so nested clips narrow rather than replace.
+fn paint_items_clipped(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &Theme, ox: i32, oy: i32, page_top: i32, inherited: Rect) {
+    let mut stack = [UNCAPPED_CLIP; MAX_CLIP_DEPTH];
+    let mut depth = 0usize;
+    let mut clip = inherited;
     for item in items {
+        match item {
+            Item::ClipStart { rect } => {
+                if depth < MAX_CLIP_DEPTH {
+                    stack[depth] = clip;
+                    depth += 1;
+                }
+                clip = clip.intersection(rect);
+                continue;
+            }
+            Item::ClipEnd => {
+                if depth > 0 {
+                    depth -= 1;
+                    clip = stack[depth];
+                }
+                continue;
+            }
+            _ => {}
+        }
+        let visible = canvas.visible_local();
         let bounds = paint_item_bounds(item).translate(ox, oy);
-        if bounds.intersection(&canvas.visible_local()).is_empty() {
+        let local_clip = clip.translate(ox, oy);
+        if bounds.intersection(&visible).is_empty() || local_clip.is_empty() {
             continue;
         }
+        let mut view = canvas.clipped(local_clip);
         match item {
             Item::Rect { rect, fill, radius } => {
                 let r = rect.translate(ox, oy);
                 let corner = radius.iter().copied().max().unwrap_or(0).clamp(0, r.w.min(r.h) / 2);
                 match fill {
-                    Fill::Solid(color) => canvas.fill_rounded_rect(r, corner, *color),
+                    Fill::Solid(color) => view.fill_rounded_rect(r, corner, *color),
                     Fill::Gradient(gradient) => {
                         let kind = match gradient.kind {
                             css::GradientKind::Linear { angle_deg } => GfxGradient::Linear { angle_deg },
                             css::GradientKind::Radial => GfxGradient::Radial,
                         };
-                        canvas.fill_gradient_rect_phase(r, kind, &gradient.stops, corner, gradient.phase);
+                        view.fill_gradient_rect_phase(r, kind, &gradient.stops, corner, gradient.phase);
                     }
                 }
             }
             Item::Shadow { rect, radius, dx, dy, blur, spread, color } => {
                 let r = rect.translate(ox, oy);
                 let corner = radius.iter().copied().max().unwrap_or(0).clamp(0, r.w.min(r.h) / 2);
-                canvas.fill_box_shadow(r, corner, *dx, *dy, *blur, *spread, *color);
+                view.fill_box_shadow(r, corner, *dx, *dy, *blur, *spread, *color);
             }
             Item::Frame { rect, widths, color, radius } => {
                 let r = rect.translate(ox, oy);
                 let corner = radius.iter().copied().max().unwrap_or(0).clamp(0, r.w.min(r.h) / 2);
                 if corner > 0 {
-                    canvas.stroke_rounded_rect(r, corner, widths.iter().copied().max().unwrap_or(0), *color);
+                    view.stroke_rounded_rect(r, corner, widths.iter().copied().max().unwrap_or(0), *color);
                 } else {
-                    canvas.fill_rect(Rect::new(r.x, r.y, r.w, widths[0]), *color);
-                    canvas.fill_rect(Rect::new(r.right() - widths[1], r.y, widths[1], r.h), *color);
-                    canvas.fill_rect(Rect::new(r.x, r.bottom() - widths[2], r.w, widths[2]), *color);
-                    canvas.fill_rect(Rect::new(r.x, r.y, widths[3], r.h), *color);
+                    view.fill_rect(Rect::new(r.x, r.y, r.w, widths[0]), *color);
+                    view.fill_rect(Rect::new(r.right() - widths[1], r.y, widths[1], r.h), *color);
+                    view.fill_rect(Rect::new(r.x, r.bottom() - widths[2], r.w, widths[2]), *color);
+                    view.fill_rect(Rect::new(r.x, r.y, widths[3], r.h), *color);
                 }
             }
             Item::Text { x, y, text, face, color, gradient, underline } => {
@@ -4538,7 +4608,7 @@ fn paint_items(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &Theme, ox
                         css::GradientKind::Linear { angle_deg } => GfxGradient::Linear { angle_deg },
                         css::GradientKind::Radial => GfxGradient::Radial,
                     };
-                    canvas.draw_text_gradient(
+                    view.draw_text_gradient(
                         face,
                         pos,
                         text,
@@ -4548,21 +4618,21 @@ fn paint_items(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &Theme, ox
                         gradient.phase,
                     )
                 } else {
-                    canvas.draw_text(face, pos, text, *color)
+                    view.draw_text(face, pos, text, *color)
                 };
                 if *underline {
-                    canvas.hline(*x + ox, *y + oy + face.ascent + 2, end - (*x + ox), *color);
+                    view.hline(*x + ox, *y + oy + face.ascent + 2, end - (*x + ox), *color);
                 }
             }
             Item::Image { rect, src, alt } => {
                 let r = rect.translate(ox, oy);
                 if let Some(image) = tab.images.get(src) {
-                    canvas.blit_image_scaled(&image.surface, r);
+                    view.blit_image_scaled(&image.surface, r);
                 } else {
-                    canvas.fill_rect(r, palette::surface_sunken());
-                    canvas.stroke_rect(r, 1, palette::border());
+                    view.fill_rect(r, palette::surface_sunken());
+                    view.stroke_rect(r, 1, palette::border());
                     if !alt.is_empty() {
-                        canvas.draw_text_in(Fonts::SMALL, r.inset_xy(4, 0), Align::Left, alt, palette::text_dim());
+                        view.draw_text_in(Fonts::SMALL, r.inset_xy(4, 0), Align::Left, alt, palette::text_dim());
                     }
                 }
             }
@@ -4590,10 +4660,9 @@ fn paint_items(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &Theme, ox
                 let off_y = ((r.h - dh) as f32 * position[1] / 100.0) as i32;
                 let repeat_x = matches!(repeat, css::BackgroundRepeat::Repeat | css::BackgroundRepeat::RepeatX);
                 let repeat_y = matches!(repeat, css::BackgroundRepeat::Repeat | css::BackgroundRepeat::RepeatY);
-                let visible = canvas.visible_local();
-                let mut view = canvas.clipped(r);
+                let mut tile_view = view.clipped(r);
                 if !repeat_x && !repeat_y {
-                    view.blit_image_scaled(&image.surface, Rect::new(r.x + off_x, r.y + off_y, dw, dh));
+                    tile_view.blit_image_scaled(&image.surface, Rect::new(r.x + off_x, r.y + off_y, dw, dh));
                 } else {
                     // `background-position` shifts the tile grid; wrapping it
                     // into one tile keeps the first row/column on screen when
@@ -4620,13 +4689,13 @@ fn paint_items(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &Theme, ox
                                     if x >= r.right() || y >= r.bottom() {
                                         continue;
                                     }
-                                    view.blit_image_scaled(&image.surface, Rect::new(x, y, dw, dh));
+                                    tile_view.blit_image_scaled(&image.surface, Rect::new(x, y, dw, dh));
                                 }
                             }
                         } else {
                             // A tiny tile over a huge box would mean millions of
                             // draws; one fitted copy keeps the frame bounded.
-                            view.blit_image_scaled(&image.surface, Rect::new(r.x + off_x, r.y + off_y, dw, dh));
+                            tile_view.blit_image_scaled(&image.surface, Rect::new(r.x + off_x, r.y + off_y, dw, dh));
                         }
                     }
                 }
@@ -4634,20 +4703,22 @@ fn paint_items(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &Theme, ox
             Item::Canvas { rect, node } => {
                 let r = rect.translate(ox, oy);
                 if let Some(state) = tab.canvases.get(node) {
-                    canvas.blit_image_scaled(state.surface(), r);
+                    view.blit_image_scaled(state.surface(), r);
                 }
             }
             Item::Field { rect, node } => {
-                paint_field(canvas, tab, *node, rect.translate(ox, oy), tab.focus == Some(*node), theme);
+                paint_field(&mut view, tab, *node, rect.translate(ox, oy), tab.focus == Some(*node), theme);
             }
-            Item::Svg { rect, drawing } => svg::paint(canvas, *rect, drawing, ox, oy),
+            Item::Svg { rect, drawing } => svg::paint(&mut view, *rect, drawing, ox, oy),
             Item::Group { bounds, transform, origin, opacity, fixed, children, .. } => {
+                // The group paints through its own layer or recursively; hand
+                // it the inherited clip instead of this item's clipped view.
+                drop(view);
                 let (gx, gy) = if *fixed { (0, page_top) } else { (ox, oy) };
                 if transform.is_identity() && *opacity >= 0.999 {
-                    paint_items(canvas, children, tab, theme, gx, gy, page_top);
+                    paint_items_clipped(canvas, children, tab, theme, gx, gy, page_top, clip);
                     continue;
                 }
-                let visible = canvas.visible_local();
                 let visible_doc = Rect::new(visible.x - ox, visible.y - oy, visible.w, visible.h);
                 let pixels = bounds.w as i64 * bounds.h as i64;
                 let area = if pixels <= MAX_LAYER_PIXELS {
@@ -4661,7 +4732,7 @@ fn paint_items(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &Theme, ox
                 let Ok(mut layer) = Surface::try_new(area.w, area.h) else { continue };
                 {
                     let mut layer_canvas = layer.canvas();
-                    paint_items(&mut layer_canvas, children, tab, theme, -area.x, -area.y, page_top);
+                    paint_items_clipped(&mut layer_canvas, children, tab, theme, -area.x, -area.y, page_top, clip);
                 }
                 let m = *transform;
                 // CSS applies the whole matrix (including its translation) about
@@ -4669,8 +4740,11 @@ fn paint_items(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &Theme, ox
                 let e = m.a * (area.x as f32 - origin.0) + m.c * (area.y as f32 - origin.1) + m.e + origin.0 + gx as f32;
                 let f = m.b * (area.x as f32 - origin.0) + m.d * (area.y as f32 - origin.1) + m.f + origin.1 + gy as f32;
                 let opacity = (opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                canvas.blit_transformed(&layer, [m.a, m.b, m.c, m.d, e, f], opacity);
+                let mut composite = canvas.clipped(local_clip);
+                composite.blit_transformed(&layer, [m.a, m.b, m.c, m.d, e, f], opacity);
             }
+            // Markers are consumed above and never reach this match.
+            Item::ClipStart { .. } | Item::ClipEnd => {}
         }
     }
 }
@@ -4998,14 +5072,83 @@ mod hostile_input_tests {
     }
 
     fn render_page(source: &str) -> Surface {
-        let doc = html::parse(source);
+        let mut doc = html::parse(source);
         let sheets: Vec<Vec<css::Rule>> = doc.style_sheets().iter().map(|text| css::parse_stylesheet(text, 240.0)).collect();
+        css::generate_pseudo_elements(&mut doc, &sheets);
         let styles = css::compute_styles(&doc, &sheets, 240.0);
         let page = layout::layout(&doc, &styles, 240, 160);
         let mut surface = Surface::filled(240, 160, Color::WHITE);
         let tab = Tab::new();
         paint_items(&mut surface.canvas(), &page.items, &tab, &Theme::default(), 0, 0, 0);
         surface
+    }
+
+    #[test]
+    fn overflow_hidden_clips_nested_descendants_at_the_padding_box() {
+        let surface = render_page(
+            "<body style='margin:0;background:#ffffff'>\
+             <div style='width:100px;height:60px;overflow:hidden;background:#eeeeee'>\
+               <div style='width:40px;height:20px;overflow:hidden;background:#cccccc'>\
+                 <div style='width:200px;height:200px;background:#ff0000'></div>\
+               </div>\
+             </div></body>",
+        );
+        let pixel = |x: i32, y: i32| Color(surface.get(x, y).expect("pixel"));
+        assert_eq!(pixel(20, 10), Color::hex(0xff0000), "the child paints inside the inner box");
+        assert_eq!(pixel(50, 10), Color::hex(0xeeeeee), "the inner overflow clips the child at 40px");
+        assert_eq!(pixel(20, 30), Color::hex(0xeeeeee), "the inner overflow clips the child's height too");
+        assert_eq!(pixel(150, 10), Color::WHITE, "the outer overflow clips everything at its edge");
+    }
+
+    #[test]
+    fn overflow_clips_positioned_and_transformed_children() {
+        let surface = render_page(
+            "<body style='margin:0;background:#ffffff'>\
+             <div style='width:100px;height:50px;overflow:hidden;background:#eeeeee'>\
+               <div style='position:absolute;left:70px;top:0;width:60px;height:20px;background:#0000ff'></div>\
+               <div style='width:20px;height:20px;background:#00aa00;transform:translate(30px,40px)'></div>\
+             </div></body>",
+        );
+        let pixel = |x: i32, y: i32| Color(surface.get(x, y).expect("pixel"));
+        assert_eq!(pixel(80, 10), Color::hex(0x0000ff), "the positioned child paints inside the clip");
+        assert_eq!(pixel(110, 10), Color::WHITE, "the positioned child is clipped at the box edge");
+        assert_eq!(pixel(40, 45), Color::hex(0x00aa00), "the transformed layer paints inside the clip");
+        assert_eq!(pixel(40, 55), Color::WHITE, "the transformed layer is clipped at the box bottom");
+    }
+
+    #[test]
+    fn generated_pseudo_element_boxes_paint_their_backgrounds() {
+        let surface = render_page(
+            "<html><head><style>\
+             body{margin:0;background:#ffffff}\
+             .gen{width:120px;background:#eeeeee}\
+             .gen::before{content:\"B\";display:block;width:60px;height:12px;background:#00c853}\
+             .gen::after{content:\"\";display:block;width:40px;height:8px;background:#d50000}\
+             .none{width:80px;height:20px}\
+             .none::before{content:none;display:block;width:80px;height:20px;background:#ff00ff}\
+             </style></head><body><div class=gen></div><div class=none></div></body></html>",
+        );
+        let pixel = |x: i32, y: i32| Color(surface.get(x, y).expect("pixel"));
+        assert_eq!(pixel(10, 6), Color::hex(0x00c853), "the ::before box paints at the top");
+        assert_eq!(pixel(10, 16), Color::hex(0xd50000), "the ::after box paints below it");
+        assert_eq!(pixel(110, 6), Color::hex(0xeeeeee), "the ::before box keeps its 60px width");
+        assert_eq!(pixel(10, 30), Color::WHITE, "content:none generates no box to paint");
+    }
+
+    #[test]
+    fn a_late_external_stylesheet_generates_pseudo_boxes_once() {
+        let mut tab = Tab::new();
+        tab.doc = Some(html::parse("<html><body><p class=x>t</p></body></html>"));
+        tab.rules.push(css::parse_stylesheet("p{color:#000000}", 320.0));
+        assert!(!tab.ensure_pseudo_elements(), "no pseudo rule, no generated box");
+        // An external sheet arrives after the inline batch and adds the rule.
+        tab.rules.push(css::parse_stylesheet("p.x::before{content:'X';display:block;height:9px}", 320.0));
+        assert!(tab.ensure_pseudo_elements(), "the late rule adds the box");
+        assert!(!tab.ensure_pseudo_elements(), "the same rule set does not add it twice");
+        let doc = tab.doc.as_ref().expect("document");
+        let p = doc.find_tag("p").expect("p");
+        assert_eq!(doc.nodes[p].children.len(), 2, "the ::before plus the text");
+        assert_eq!(doc.attr(doc.nodes[p].children[0], "data-stoat-pseudo"), Some("before"));
     }
 
     #[test]

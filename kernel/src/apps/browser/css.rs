@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 use stoat_gfx::color::Color;
 
-use super::html::{Document, NodeKind};
+use super::html::{Document, Node, NodeKind};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Len {
@@ -228,6 +228,41 @@ pub enum BackgroundRepeat {
 impl Default for BackgroundRepeat {
     fn default() -> Self {
         BackgroundRepeat::Repeat
+    }
+}
+
+/// `overflow` / `overflow-x` / `overflow-y`. Any value other than `Visible`
+/// establishes a rectangular clip at the element's padding box; `Auto` and
+/// `Scroll` clip too, but there is no scrollable container yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overflow {
+    Visible,
+    Hidden,
+    Clip,
+    Auto,
+    Scroll,
+}
+
+impl Overflow {
+    pub fn clips(self) -> bool {
+        !matches!(self, Overflow::Visible)
+    }
+}
+
+/// A generated box. `::before` and `::after` are the only pseudo-elements the
+/// engine creates, and they are ordinary document nodes at layout time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PseudoElement {
+    Before,
+    After,
+}
+
+impl PseudoElement {
+    pub fn marker(self) -> &'static str {
+        match self {
+            PseudoElement::Before => "before",
+            PseudoElement::After => "after",
+        }
     }
 }
 
@@ -488,6 +523,11 @@ pub struct Style {
     /// Whether the gradient layer comes before the first bitmap layer, which
     /// makes it an overlay painted on top of the images.
     pub gradient_above_images: bool,
+    /// `content` for a generated `::before`/`::after` box. `Some("")` still
+    /// creates an empty box; `None` (including `content: none`) creates none.
+    pub content: Option<String>,
+    pub overflow_x: Overflow,
+    pub overflow_y: Overflow,
     pub shadow: Option<Shadow>,
     /// `background-clip` / `-webkit-background-clip`. `Text` means the element's
     /// background is a glyph mask, not a box fill.
@@ -554,6 +594,9 @@ impl Style {
             background_repeat: BackgroundRepeat::Repeat,
             background_extra: Vec::new(),
             gradient_above_images: false,
+            content: None,
+            overflow_x: Overflow::Visible,
+            overflow_y: Overflow::Visible,
             shadow: None,
             background_clip: BackgroundClip::BorderBox,
             text_fill: None,
@@ -648,6 +691,9 @@ struct Selector {
     /// Left to right; each part carries the combinator that joins it to the part before it.
     parts: Vec<(Combinator, Compound)>,
     specificity: u32,
+    /// `::before`/`::after`. Such a selector styles a generated box whose
+    /// originating element matches the rest of the compound chain.
+    pseudo: Option<PseudoElement>,
 }
 
 #[derive(Clone, Debug)]
@@ -744,11 +790,33 @@ fn parse_compound(text: &str) -> Option<(Compound, u32)> {
     Some((c, spec))
 }
 
+/// Splits a trailing `::before`/`::after` (or the legacy single-colon form) off
+/// a selector. CSS requires it to be last, so a suffix is the whole rule.
+fn split_pseudo_element(source: &str) -> (&str, Option<PseudoElement>) {
+    let lower = source.to_ascii_lowercase();
+    for (suffix, kind) in [
+        ("::before", PseudoElement::Before),
+        ("::after", PseudoElement::After),
+        (":before", PseudoElement::Before),
+        (":after", PseudoElement::After),
+    ] {
+        if lower.ends_with(suffix) {
+            let base = source[..source.len() - suffix.len()].trim_end();
+            return (if base.is_empty() { "*" } else { base }, Some(kind));
+        }
+    }
+    (source, None)
+}
+
 fn parse_selector(text: &str) -> Option<Selector> {
     let mut parts: Vec<(Combinator, Compound)> = Vec::new();
     let mut specificity = 0;
     let mut combinator = Combinator::Descendant;
-    let source = text.trim();
+    let (source, pseudo) = split_pseudo_element(text.trim());
+    if pseudo.is_some() {
+        // A pseudo-element counts like a type selector, as CSS specifies.
+        specificity += 1;
+    }
     let mut start: Option<usize> = None;
     let flush = |start: &mut Option<usize>,
                  end: usize,
@@ -816,7 +884,7 @@ fn parse_selector(text: &str) -> Option<Selector> {
         return None;
     }
     flush(&mut start, source.len(), combinator, &mut parts, &mut specificity)?;
-    if parts.is_empty() { None } else { Some(Selector { parts, specificity }) }
+    if parts.is_empty() { None } else { Some(Selector { parts, specificity, pseudo }) }
 }
 
 fn is_ancestor_or_self(doc: &Document, ancestor: usize, mut node: usize) -> bool {
@@ -1587,6 +1655,50 @@ fn strip_background_urls(value: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+fn parse_overflow(value: &str) -> Overflow {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "hidden" => Overflow::Hidden,
+        "clip" => Overflow::Clip,
+        "auto" => Overflow::Auto,
+        "scroll" => Overflow::Scroll,
+        _ => Overflow::Visible,
+    }
+}
+
+/// `content` for a generated box: a single quoted string is supported and
+/// `none`/`normal` generate nothing. `attr()`, counters and URL content are not
+/// modelled, so they generate nothing rather than wrong text.
+fn parse_content(value: &str) -> Option<String> {
+    let text = value.trim();
+    if text.eq_ignore_ascii_case("none") || text.eq_ignore_ascii_case("normal") {
+        return None;
+    }
+    let mut chars = text.chars();
+    let quote = chars.next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let mut out = String::new();
+    let mut escaped = false;
+    for ch in chars {
+        if escaped {
+            out.push(match ch {
+                'n' => '\n',
+                't' => '\t',
+                other => other,
+            });
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == quote {
+            return Some(out);
+        } else {
+            out.push(ch);
+        }
+    }
+    None
 }
 
 fn parse_background_shorthand(value: &str, em: f32, vw: f32) -> ShorthandBackground {
@@ -3353,6 +3465,14 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
                 style.color = color;
             }
         }
+        "content" => style.content = parse_content(value),
+        "overflow" => {
+            let overflow = parse_overflow(value);
+            style.overflow_x = overflow;
+            style.overflow_y = overflow;
+        }
+        "overflow-x" => style.overflow_x = parse_overflow(value),
+        "overflow-y" => style.overflow_y = parse_overflow(value),
         "background-color" => {
             if let Some(color) = parse_color(value) {
                 style.background = color;
@@ -3900,6 +4020,84 @@ pub fn compute_styles(doc: &Document, author: &[Vec<Rule>], viewport_w: f32) -> 
     compute_styles_with_state(doc, author, viewport_w, PseudoState::default())
 }
 
+fn pseudo_of(doc: &Document, node: usize) -> Option<PseudoElement> {
+    match doc.attr(node, "data-stoat-pseudo")? {
+        "before" => Some(PseudoElement::Before),
+        "after" => Some(PseudoElement::After),
+        _ => None,
+    }
+}
+
+/// Creates the `::before`/`::after` boxes a document's stylesheets ask for.
+///
+/// A generated box is an ordinary document node (tag `__pseudo`) inserted at the
+/// right position in its originating element's child list, so block flow,
+/// inline flow, flex and grid place it with the existing layout code. Whether
+/// it renders is decided by its cascaded `content`: without content the cascade
+/// gives it `display:none`, which is how `content: none`/`normal` generate
+/// nothing.
+///
+/// A pseudo node carries `data-probe` when its originating element does, so
+/// acceptance tests can read the generated box's geometry.
+pub fn generate_pseudo_elements(doc: &mut Document, author: &[Vec<Rule>]) {
+    const MAX_PSEUDO_NODES: usize = 4_000;
+    let index = SelectorIndex::build(author.iter());
+    let mut budget = MAX_MATCH_STEPS;
+    let mut work: Vec<(usize, PseudoElement)> = Vec::new();
+    let mut candidates: Vec<SelectorRef<'_>> = Vec::new();
+    for node in 0..doc.nodes.len() {
+        if !matches!(doc.nodes[node].kind, NodeKind::Element { .. }) || doc.attr(node, "data-stoat-pseudo").is_some() {
+            continue;
+        }
+        if matches!(doc.tag(node), Some("script" | "style" | "head" | "title" | "meta" | "link" | "template")) {
+            continue;
+        }
+        let classes: Vec<&str> = doc.attr(node, "class").map(|list| list.split_whitespace().collect()).unwrap_or_default();
+        for kind in [PseudoElement::Before, PseudoElement::After] {
+            if budget == 0 {
+                break;
+            }
+            index.candidates(doc, node, &mut candidates);
+            let matched = candidates.iter().any(|candidate| {
+                candidate.selector.pseudo == Some(kind)
+                    && matches_selector(doc, node, candidate.selector, &mut budget, &classes, PseudoState::default())
+            });
+            if matched {
+                work.push((node, kind));
+            }
+        }
+    }
+    let mut generated = 0usize;
+    for (parent, kind) in work {
+        if generated >= MAX_PSEUDO_NODES {
+            break;
+        }
+        let marker = kind.marker();
+        // Generation re-runs when an external stylesheet adds rules, so an
+        // existing generated box must never be created twice.
+        if doc.nodes[parent].children.iter().any(|&child| doc.attr(child, "data-stoat-pseudo") == Some(marker)) {
+            continue;
+        }
+        let probe = doc.attr(parent, "data-probe").map(|probe| format!("{probe}-{marker}"));
+        let mut attrs = Vec::new();
+        attrs.push((String::from("data-stoat-pseudo"), String::from(marker)));
+        if let Some(probe) = probe {
+            attrs.push((String::from("data-probe"), probe));
+        }
+        let pseudo = doc.nodes.len();
+        doc.nodes.push(Node {
+            kind: NodeKind::Element { tag: String::from("__pseudo"), attrs },
+            parent: Some(parent),
+            children: Vec::new(),
+        });
+        match kind {
+            PseudoElement::Before => doc.nodes[parent].children.insert(0, pseudo),
+            PseudoElement::After => doc.nodes[parent].children.push(pseudo),
+        }
+        generated += 1;
+    }
+}
+
 /// Computes the style of every node for a specific synthetic hover/focus
 /// state. Selector matching itself is unchanged; only `:hover`, `:focus` and
 /// `:focus-visible` consult `state`.
@@ -3922,15 +4120,19 @@ pub fn compute_styles_with_state(doc: &Document, author: &[Vec<Rule>], viewport_
         if index_node == 0 {
             style.display = Display::Block;
         }
+        // A generated box is styled by selectors that end in its pseudo-element
+        // and match its originating element, and it inherits from that element.
+        let pseudo = pseudo_of(doc, index_node);
+        let match_node = pseudo.map_or(index_node, |_| doc.nodes[index_node].parent.unwrap_or(index_node));
         let parent_font = parent_style.as_ref().map_or(16.0, |p| p.font_px);
         let mut matched: Vec<(u32, usize, &Rule)> = Vec::new();
         if match_budget > 0 {
-            selector_index.candidates(doc, index_node, &mut candidates);
+            selector_index.candidates(doc, match_node, &mut candidates);
             // Splitting the class attribute once per node, rather than once per
             // candidate rule, removes the hottest allocation-free string scan
             // in the cascade on class-heavy pages such as Wikipedia.
             node_classes.clear();
-            if let Some(list) = doc.attr(index_node, "class") {
+            if let Some(list) = doc.attr(match_node, "class") {
                 node_classes.extend(list.split_whitespace());
             }
             // Candidates are grouped by rule in sheet/order order, so the best
@@ -3949,7 +4151,9 @@ pub fn compute_styles_with_state(doc: &Document, author: &[Vec<Rule>], viewport_
                         break;
                     }
                     let candidate = candidates[at];
-                    if matches_selector(doc, index_node, candidate.selector, &mut match_budget, &node_classes, state) {
+                    if candidate.selector.pseudo == pseudo
+                        && matches_selector(doc, match_node, candidate.selector, &mut match_budget, &node_classes, state)
+                    {
                         best = Some(best.map_or(candidate.selector.specificity, |value: u32| value.max(candidate.selector.specificity)));
                     }
                     at += 1;
@@ -4046,6 +4250,12 @@ pub fn compute_styles_with_state(doc: &Document, author: &[Vec<Rule>], viewport_
             }
         }
         if doc.attr(index_node, "hidden").is_some() {
+            style.display = Display::None;
+        }
+        // A generated box exists only when its cascade produced content; the
+        // node is created for every matching `::before`/`::after` rule so the
+        // cascade can decide.
+        if pseudo.is_some() && style.content.is_none() {
             style.display = Display::None;
         }
         styles.push(style);
@@ -4677,5 +4887,56 @@ mod tests {
         let colour = middle.background.expect("colour");
         assert!(colour.r() > 0x60 && colour.r() < 0xa0, "red is between the endpoints: {colour:?}");
         assert!(colour.b() > 0x80 && colour.b() < 0xd0, "blue is between the endpoints: {colour:?}");
+    }
+
+    #[test]
+    fn pseudo_elements_generate_content_boxes_in_box_tree_order() {
+        let mut doc = parse("<body><p id=p>hi</p></body>");
+        let sheet =
+            parse_stylesheet("p::before{content:'B';display:block;height:12px} p::after{content:\"\";display:block;height:7px}", 800.0);
+        generate_pseudo_elements(&mut doc, core::slice::from_ref(&sheet));
+        let p = doc.find_tag("p").expect("p");
+        let children = doc.nodes[p].children.clone();
+        assert_eq!(children.len(), 3, "before, the text, after");
+        assert_eq!(doc.attr(children[0], "data-stoat-pseudo"), Some("before"));
+        assert_eq!(doc.attr(children[2], "data-stoat-pseudo"), Some("after"));
+        let styles = compute_styles(&doc, core::slice::from_ref(&sheet), 800.0);
+        assert_eq!(styles[children[0]].content.as_deref(), Some("B"));
+        assert_eq!(styles[children[0]].display, Display::Block);
+        assert_eq!(styles[children[2]].content.as_deref(), Some(""));
+        assert_eq!(styles[p].display, Display::Block, "the originating element keeps its own box");
+    }
+
+    #[test]
+    fn content_keywords_and_pseudo_selectors_parse() {
+        assert_eq!(parse_content("\"hi\""), Some(String::from("hi")));
+        assert_eq!(parse_content("''"), Some(String::new()));
+        assert_eq!(parse_content("none"), None);
+        assert_eq!(parse_content("normal"), None);
+        assert_eq!(parse_content("counter(x)"), None);
+        let mut doc = parse("<body><div class=x>t</div></body>");
+        let sheet = parse_stylesheet(".x::before{content:none;display:block;height:9px}", 800.0);
+        assert_eq!(sheet[0].selectors[0].pseudo, Some(PseudoElement::Before));
+        generate_pseudo_elements(&mut doc, core::slice::from_ref(&sheet));
+        let div = doc.find_tag("div").expect("div");
+        let pseudo = doc.nodes[div].children[0];
+        assert_eq!(doc.attr(pseudo, "data-stoat-pseudo"), Some("before"), "the rule still creates the node");
+        let styles = compute_styles(&doc, core::slice::from_ref(&sheet), 800.0);
+        assert_eq!(styles[pseudo].display, Display::None, "content:none generates no box");
+    }
+
+    #[test]
+    fn generation_is_idempotent_when_external_rules_arrive_late() {
+        let mut doc = parse("<body><div class=x>t</div></body>");
+        let inline = parse_stylesheet(".x::before{content:'A';display:block}", 800.0);
+        generate_pseudo_elements(&mut doc, core::slice::from_ref(&inline));
+        let div = doc.find_tag("div").expect("div");
+        assert_eq!(doc.nodes[div].children.len(), 2, "the ::before plus the text");
+        let external = parse_stylesheet(".x::after{content:'B';display:block}", 800.0);
+        generate_pseudo_elements(&mut doc, &[inline.clone(), external.clone()]);
+        let div = doc.find_tag("div").expect("div");
+        assert_eq!(doc.nodes[div].children.len(), 3, "the late ::after is added, the ::before is not duplicated");
+        assert_eq!(doc.attr(doc.nodes[div].children[0], "data-stoat-pseudo"), Some("before"));
+        assert_eq!(doc.attr(doc.nodes[div].children[2], "data-stoat-pseudo"), Some("after"));
     }
 }
