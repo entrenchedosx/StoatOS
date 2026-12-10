@@ -1770,6 +1770,16 @@ impl WindowManager {
     /* -------------------------------------------------------------- update */
 
     /// Runs application timers and repaints dirty windows, recording damage.
+    /// Earliest animation deadline among visible windows, in shell uptime
+    /// milliseconds. `None` when nothing needs a frame.
+    pub fn frame_deadline_ms(&self) -> Option<u64> {
+        self.windows
+            .iter()
+            .filter(|window| !window.is_minimized())
+            .filter_map(|window| window.app.frame_deadline_ms())
+            .min()
+    }
+
     pub fn update(&mut self, env: &mut Env, actions: &mut Vec<SystemAction>) {
         let now = env.now_ms;
         self.clock_ms = now;

@@ -364,10 +364,10 @@ green/orange mutations of queried nodes. kerncode.art's external script now reac
 `js ready` with no uncaught error: `navLinks.querySelectorAll` returns live
 nodes, its observer targets are real elements, and its typing interval grows the
 subtitle through successive `textContent +=` reads and writes (`len=0,1,2,3`),
-raising the sampled accent pixels from 0 to 177. The full 50-character line is
-not complete in the 150 s TCG sample because this animated 10,000-pixel page
-paints only every tens of seconds; the evidence claims the mechanism, not that
-frame rate.
+raising the sampled accent pixels from 0 to 168. The gate anchors the subtitle
+band to the painted hero, because the site centres it with flex and the layout
+probe's y sits above the glyphs. The full 50-character line is not sampled; the
+check asks for three successive writes and a pixel increase.
 
 This is **not** a Gecko DOM or a complete JavaScript environment: present-driven
 `requestAnimationFrame`, Promise `fetch` with streamed bodies and abort, async

@@ -164,7 +164,8 @@ animated child. Per-frame readings are in
   HTTP/2 or HTTP/3, no Brotli, no authentication prompts. The HTTP cache is in-memory only and is lost when the
   browser exits; it is not a substitute for a disk cache.
 * The JavaScript binding now has listeners, capture/bubble dispatch, parser load events, measured timers, native
-  promise jobs, `fetch`/XHR, WebSocket, Web Storage, static ES modules, present-driven rAF, canvas 2D, WAVE media
+  promise jobs, `fetch`/XHR, WebSocket, Web Storage, static ES modules, present-driven rAF (the shell spins to
+  the next animation deadline while a page animates instead of halting on the host-coalesced timer), canvas 2D, WAVE media
   and a software WebGL 1 subset, but no IndexedDB, service workers, video codecs or full WebGL, so a JavaScript-heavy
   page still cannot be benchmarked as a working application. Kerncode's script now completes startup with no uncaught error: its
   `navLinks.querySelectorAll` call returns live nodes, its `IntersectionObserver` observes the reveal targets, and
@@ -173,7 +174,7 @@ animated child. Per-frame readings are in
   177 subtitle accent pixels where the pre-typing frame had none; the full 50-character line is not claimed at
   that frame rate. PNG, JPEG and GIF images, CSS background bitmaps and inline SVG shapes are painted, but WebP/APNG
   rasters and external SVG documents remain labelled placeholders. The image, cover and contain claims above are
-  guest-verified; the JavaScript section could not run on this machine because its external helper is absent.
+  guest-verified; the JavaScript section also runs in the guest against the pinned helper.
 * DNS is still a blocking kernel `RESOLVE` on a cache miss, and `send_all` can sleep while a full socket drains; the
   rest of the fetch path is non-blocking. TLS uses the portable RustCrypto provider, so a cold handshake costs
   hundreds of milliseconds under TCG.
@@ -290,9 +291,10 @@ later `.gradient-text` animation runs.
 This is still not a correct modern render. The external `script.js` now reaches the genuine
 SpiderMonkey shell and completes startup with no uncaught error. Its `navLinks.querySelectorAll` call returns live
 nodes, its `IntersectionObserver` observes the reveal targets, and its typing interval reads back each
-`textContent +=` write it makes. Under TCG the animated 10,000-pixel page paints a frame only every tens of
-seconds, so the interval completed three characters (`len=0,1,2,3`) in the 150 s sample and painted 177 subtitle
-accent pixels where the pre-typing frame had none; the full 50-character line is not claimed at that frame rate.
+`textContent +=` write it makes. In the 150 s TCG sample the interval completed three characters (`len=0,1,2,3`) and painted 168 subtitle accent
+pixels where the pre-typing frame had none; the gate samples three successive writes, not the full
+50-character line. The subtitle band is anchored to the painted hero because this site centres it with flex, so
+the layout probe's y is not where the glyphs land.
 Web fonts are still missing. Inline SVG icons paint, and links
 navigate on pointer-down so their `:active` state cannot be observed. A mixed
 px/percentage argument list inside `min`/`max`/`clamp` is compared at the

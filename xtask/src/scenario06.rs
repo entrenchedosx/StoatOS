@@ -4079,7 +4079,7 @@ fn scenario(
         let mut shot = d.shot(&format!("b12b-{slug}"))?;
         if slug == "kerncode-http" && reference_page {
             let stops = [[0x58u8, 0xa6, 0xff], [0x79, 0xc0, 0xff], [0xa5, 0xd6, 0xff]];
-            let sample = |image: &crate::smoke::Screenshot, heading: (i32, i32, i32, i32)| {
+            let sample = |image: &crate::smoke::Screenshot, heading: (i32, i32, i32, i32)| -> (usize, Vec<usize>) {
                 let x0 = (vx + heading.0).max(0) as usize;
                 let x1 = ((vx + heading.0 + heading.2).max(0) as usize).min(image.width);
                 // The first settle can precede the external stylesheet, so the
@@ -4096,12 +4096,12 @@ fn scenario(
                 }
                 let y1 = (y0 + heading.3.max(40) as usize).min(image.height);
                 let counts: Vec<usize> = stops.iter().map(|colour| image.count_color(x0, y0, x1, y1, *colour, 12)).collect();
-                counts
+                (y0, counts)
             };
             let mut log = d.guest.log();
             let (mut heading, mut font) = last_heading_from_log(&log, mark, "heading0")
                 .unwrap_or_else(|| panic!("kerncode never logged its hero heading geometry and font size"));
-            let mut counts = sample(&shot, heading);
+            let (mut painted_y, mut counts) = sample(&shot, heading);
             // The settle log is emitted before the composited frame carrying
             // that cascade reaches scanout, and a long cascade re-layout can
             // still move the heading after an earlier probe. Poll the painted
@@ -4117,7 +4117,9 @@ fn scenario(
                     heading = h;
                     font = f;
                 }
-                counts = sample(&shot, heading);
+                let (y, next) = sample(&shot, heading);
+                painted_y = y;
+                counts = next;
             }
             let present = counts.iter().filter(|count| **count > 0).count();
             let stop_pixels: usize = counts.iter().sum();
@@ -4132,9 +4134,14 @@ fn scenario(
                 ),
             );
             let sub_x0 = (vx + heading.0).max(0) as usize;
-            let sub_y0 = (vy + heading.1 + heading.3 + 8).max(0) as usize;
+            // The layout probe can sit above the painted hero when the site
+            // centres it with flex or a transform. The hero scan locates the
+            // painted headline, so put the subtitle band below that instead of
+            // trusting the probe's y. Sampling the stale box measured empty
+            // background while the typed glyphs were already on screen.
+            let sub_y0 = (painted_y + heading.3.max(40) as usize + 8).min(shot.height);
             let sub_x1 = (vx + heading.0 + heading.2).max(0) as usize;
-            let sub_y1 = (sub_y0 as i32 + 48).max(0) as usize;
+            let sub_y1 = (sub_y0 + 48).min(shot.height);
             let accent = |image: &crate::smoke::Screenshot| image.count_color(sub_x0, sub_y0, sub_x1, sub_y1, [0x58, 0xa6, 0xff], 12);
             let before_pixels = typing_before.as_ref().map_or(0, accent);
             let typed_pixels = accent(&shot);

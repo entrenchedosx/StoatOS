@@ -534,9 +534,22 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
         // Sleep until the next interrupt, but only if nothing arrived while we
         // were working: checking with interrupts masked and then executing
         // `sti; hlt` back to back cannot lose a wake-up.
+        let frame_deadline = desktop.frame_deadline_ms();
         arch::disable_interrupts();
-        if input::has_pending() || desktop.has_damage() {
+        if input::has_pending() || desktop.has_damage() || frame_deadline.is_some() {
             arch::enable_interrupts();
+            if let Some(due) = frame_deadline {
+                // A halted vCPU only wakes on the host timer. QEMU on Windows
+                // coalesces the guest's 1 kHz PIT to about one host timer
+                // period (~15.6 ms), which misses a 10 ms animation frame.
+                // Stay awake to the deadline only while a page animates; an
+                // idle desktop still halts and sleeps.
+                let now = time::uptime_ms();
+                let until = due.min(now.saturating_add(12));
+                while time::uptime_ms() < until {
+                    core::hint::spin_loop();
+                }
+            }
         } else {
             process::desktop_idle(true);
             arch::wait_for_interrupt();

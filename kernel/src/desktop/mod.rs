@@ -1413,6 +1413,11 @@ impl Desktop {
     /* --------------------------------------------------------------- update */
 
     /// Advances timers, repaints dirty windows and applies changed settings.
+    /// The next animation frame deadline any window needs, if one is active.
+    pub fn frame_deadline_ms(&self) -> Option<u64> {
+        self.wm.frame_deadline_ms()
+    }
+
     pub fn update(&mut self, now_ms: u64, uptime_secs: u64, wall_clock: Option<DateTime>) {
         for request in crate::process::take_shell_requests() {
             match request {

@@ -5724,6 +5724,11 @@ impl App for Browser {
         self.notice.take()
     }
 
+    fn frame_deadline_ms(&self) -> Option<u64> {
+        let tab = &self.tabs[self.active.min(self.tabs.len().saturating_sub(1))];
+        tab.animation_running.then_some(tab.animation_next_ms.max(1))
+    }
+
     fn tick_interval_ms(&self) -> Option<u64> {
         // A 30 ms idle tick keeps background work cheap. While a page is
         // loading, the guest TCP stack delivers about one segment per poll, so

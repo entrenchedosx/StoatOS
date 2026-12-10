@@ -300,6 +300,12 @@ pub trait App {
     fn tick_interval_ms(&self) -> Option<u64> {
         None
     }
+    /// When the app will next produce an animation frame, in uptime
+    /// milliseconds. The shell uses this to stay awake to the deadline when
+    /// the virtual timer alone would deliver the wake too late.
+    fn frame_deadline_ms(&self) -> Option<u64> {
+        None
+    }
     fn request_close(&mut self, _now_ms: u64) -> bool {
         true
     }
