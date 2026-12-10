@@ -362,11 +362,449 @@ Evidence for this pass:
   speedup is claimed. The saved work is one full relayout per pre-sized image;
   decoding itself is still synchronous on the UI thread.
 
-Limits: GIF paints only its first frame; WebP/APNG, progressive/arithmetic/CMYK
-JPEG, 16-bit and interlaced PNG are refused, and an unsupported image keeps its
+Limits: GIF paints only its first frame; WebP/APNG, arithmetic/CMYK JPEG,
+16-bit and interlaced PNG are refused, and an unsupported image keeps its
 placeholder. A background bitmap has no intrinsic influence on layout and one
 layer only; there is no `background-repeat` tiling, multiple background layers,
-`image-set()`, rounded-corner clipping for the bitmap, or `object-fit`. The
-decode and paint bounds are unchanged (2,000,000 pixels, 16 MiB per page, 64
+`image-set()`, rounded-corner clipping for the bitmap, or `object-fit`. The decode and paint bounds are unchanged (2,000,000 pixels, 16 MiB per page, 64
 queued images, 2 concurrent fetches), and the UI still decodes a response in the
 browser process.
+
+## Phase 56: progressive JPEG (9 December 2026)
+
+The shared JPEG decoder accepted only baseline sequential files (SOF0/SOF1); a
+progressive file (SOF2) was refused with `progressive JPEG is not supported`.
+Many camera and web images are progressive, so those images stayed as labelled
+placeholders. The decoder now keeps one quantized-coefficient block grid per
+component, applies every spectral-band scan and successive-approximation
+refinement (DC/AC first and refinement scans, EOB runs, restart intervals), and
+runs dequantization plus IDCT once per block after the last scan. The baseline
+path is unchanged.
+
+Evidence for this pass:
+
+* host `cargo test -p stoat-gfx --lib --features jpeg`: **113/113**, including a
+  64x48 progressive 4:2:0 colour fixture and a 61x45 progressive greyscale
+  fixture whose padded block grid is longer than the image;
+* host `cargo test -p stoat-client-apps --lib`: **220/220**, including JPEG
+  signature dispatch for the progressive fixture;
+* guest `cargo xtask browser --tcg --mem 1024`: **153 checks, 0 failed, 1
+  blocked** (the pinned JavaScript helper is still absent). `/media.html`
+  fetched the 614-byte progressive file, logged `image ... 64x48 jpeg decoded
+  layout=preserved`, and painted red, green, blue and white quadrants inside the
+  probe box `(140,87,128,96)`.
+
+No page-load wall-time benchmark was run for this pass and no speedup is
+claimed. Decoding is still synchronous on the UI thread. The 2,000,000-pixel
+and 16 MiB input caps are unchanged; a progressive 2 MP 4:2:0 image holds about
+6 MiB of coefficients until the last scan, then its component planes and the
+RGBA surface. Arithmetic-coded, CMYK/Adobe-inverted and 12-bit JPEG, animated
+GIF frames after the first, WebP and APNG are still refused.
+
+## Phase 57: measured heavy-page load and animation (9 December 2026)
+
+The gate now serves `/heavy.html`, a deterministic real-world stress page: a
+7,073-node DOM, 24 visible `<img>` bitmaps (12 baseline and 12 progressive
+320x240 JPEGs), 8 visible CSS background bitmaps (4 GIF and 4 PNG 240x180), and
+1,000 text cards. The settled display list is **10,091 items at height 37,170**.
+A fixed `#live` badge runs `pulse 700ms infinite alternate` on `transform` and
+`opacity`. The browser logs `browser: load complete nav_ms=...` on the first
+paint after the document and every image are done, then aggregates ten
+steady-state frames after that paint. All samples below are the same fixture,
+QEMU TCG, debug product profile, 1024 MiB guest memory. The before sample is run
+35; run 38 is the first fix pass; run 54 is the final pass.
+
+| Measurement | Before (run 35) | First fix (run 38) | Final (run 54) |
+| --- | --- | --- | --- |
+| Full-page load, navigation to complete paint | 24,865 ms | 8,842 ms (2.8x faster) | **5,572 ms** (1.6x faster than run 38) |
+| Heavy HTML transfer | not recorded | 3,595 ms, 175,895 wire bytes | **244 ms, 7,268 wire bytes gzip** (175,809 decoded) |
+| One 320x240 JPEG decode | 611-797 ms | 12-81 ms | **12-81 ms** |
+| Animation frame cost (style, layout and paint) | 862 ms average, 1,035 ms maximum | 15 ms average, 17 ms maximum | **24 ms average, 75 ms maximum** |
+| Animation frame interval | 907 ms average, 1,070 ms maximum | 61 ms average, 64 ms maximum | **25 ms average, 75 ms maximum** |
+| Heavy-page images painted | 24 `<img>` + 8 backgrounds, 0 missing | 24 `<img>` + 8 backgrounds, 0 missing | **24 `<img>` + 8 backgrounds, 0 missing** |
+
+### What actually cost the time
+
+1. **The JPEG inverse DCT.** The shared decoder used an 8x8 float basis loop:
+   1,024 multiplications per block and two integer divisions per component per
+   pixel. Under TCG a 320x240 image spent 611-797 ms decoding and blocked the UI
+   thread, which is why the original heavy fixture missed a 20 s load timeout.
+   It is now the IJG/stb_image integer kernel: dequantized coefficients clamped
+   to +/-32767, 12 multiplies per 1D pass, i64 accumulators, two passes and one
+   shifted output. Per-component sample maps are precomputed once per image, so
+   the nearest-neighbour upsample no longer divides per pixel. A host test
+   compares the integer transform with the old float reference on 64 mixed
+   blocks; every sample is within 3 levels.
+2. **The YCbCr-to-RGB conversion.** That loop used three `f32` multiplies and a
+   clamp for every pixel. A 320x240 image is 76,800 pixels, and this was the
+   largest remaining decode cost after the DCT fix. It is now 16-bit
+   fixed-point BT.601 integer math, still rounded and clamped. Together the two
+   decoder changes take one image from 611-797 ms to 12-81 ms.
+3. **Animation frames rebuilt the whole document.** Every pulse frame recomputed
+   layout for all 7,073 nodes (599 ms at settle) and repainted 10,091 items
+   (862 ms total frame cost). Transform and opacity animations no longer do
+   that. Each layer records its owning node, border box and whether it is
+   animated. A compositor-only frame resamples just those layers'
+   transform/origin/opacity from the frame styles, skips layout, blits a
+   viewport-sized snapshot of the static page, and paints only the changing
+   layers. The snapshot excludes animated layers, so their old pixels cannot
+   smear. Any full layout, scroll, size or tab change invalidates it. Run 38
+   cut the frame cost from 862 ms to 15 ms and the interval from 907 ms to
+   61 ms. The final pass below removes the remaining 45 ms of pacing and
+   full-window present work, reaching a 25 ms interval.
+4. **The fixed badge was painted under later content.** The stacking sort put a
+   fixed layer with `z-index: auto` in the normal-flow group, so the gallery
+   painted over the badge. Fixed layers now sort above in-flow content, which
+   makes the measured animation visible (4,983 pixels differ between two
+   screenshots 750 ms apart).
+5. **Image fetches were two at a time.** Four concurrent image connections
+   first let the next response arrive while the current bitmap decodes. The
+   final pass raises the per-page limit to 16: the heavy fixture closes every
+   connection, so 32 images need 32 handshakes, and a second batch is already
+   in flight while the 1.5 s cascade/layout runs. Cascade and layout now start
+   as soon as the document and its stylesheets are ready, instead of waiting
+   for the last bitmap; an auto-sized image still requests its own relayout.
+6. **The last 45 ms of each frame was a scheduler yield, not paint.** The
+   frame log now records `avg_tick_wait_ms` and `tick_ms`: the paint started
+   1 ms after the tick, yet frames ended 45 ms apart. The runner called
+   `window.wait(0)` when the next tick was already due; that handed the CPU to
+   the compositor until its next pass. It now continues directly to the tick.
+   The animation tick is 1 ms (8 ms while loading, 30 ms idle), and the
+   interval falls from 61 ms to 25 ms.
+7. **A compositor frame still copied the whole window.** The animated layer's
+   transformed bounds and its untransformed border box are unioned with the
+   previous frame's damage, clamped to the page, and only that rectangle is
+   patched from the static cache and presented. A nested animated layer is
+   rejected only when an ancestor has a transform or opacity below 1. The
+   heavy badge lives under a plain `position:relative` header, so it takes the
+   damage path. The full 1280x800 page blit is gone from animation frames.
+8. **The heavy HTML is gzip-compressed.** Real servers gzip HTML and the
+   browser already advertises and decodes gzip. The fixture's document falls
+   from 175,895 to 7,268 wire bytes and its transfer from 3,595 ms to 168 ms.
+   The gate asserts the `browser: decoded gzip` line, so the compression path
+   is checked rather than assumed. The decoded DOM, cascade, layout and image
+   work are unchanged.
+
+The gate checks were also repaired where they read the wrong evidence: the
+last-image and last-background samples now use the final probe geometry (the
+first probe is the pre-stylesheet layout), the last background is a PNG tile and
+is sampled with the PNG quadrant colours, and the heavy navigation waits up to
+120 s so a genuinely slow build fails on its numbers rather than a fixed
+timeout.
+
+### Evidence
+
+* host `cargo test -p stoat-gfx --lib --offline --features jpeg`: **114/114**,
+  including the integer-IDCT-to-float-reference comparison, progressive scans
+  and block padding;
+* host `cargo test -p stoat-client-apps --lib --offline`: **220/220**;
+* host `cargo test -p xtask --bin xtask --offline`: **47/47**;
+* guest `cargo xtask browser --tcg --mem 1024` (run 54): **166 checks, 0 failed,
+  1 blocked**. The one blocked entry is the JavaScript/canvas section and names
+  the absent pinned helper. The heavy section logged `nodes=7073 images=32
+  painted_images=24 painted_backgrounds=8 missing=0 nav_ms=5572`, `timing
+  heavy.html total_ms=244 wire_bytes=7268 bytes=175809`, `settle css_ms=0
+  style_ms=1104 layout_ms=688`, and `frames n=10 avg_ms=24 max_ms=75
+  avg_interval_ms=25 max_interval_ms=75 tick_ms=1 avg_tick_wait_ms=1`. The gate
+  asserted the `browser: decoded gzip` line, sampled the last progressive JPEG
+  tile at `(849, 265, 112, 84)` and the last CSS background at `(848, 356,
+  114, 86)`, and two animation screenshots 750 ms apart differ by 5,613 pixels.
+  An uncompressed run of the same gate (run 50) measured 8,662 ms, so the gzip
+  fixture is 3.5 s of the final load and the engine changes are the rest. Run
+  38's `avg_interval_ms=61` is the baseline this pass beat.
+
+### Remaining limits
+
+* The pinned JavaScript helper is still absent on this machine. The exact
+  artifact is `build/ext/gecko-build/dist/bin/js`: a stripped static x86-64
+  ELF64, 18,312,192 bytes, SHA-256
+  `750249a6a08d71c5326e47b96996c33c95ff5dce5944708b67873c4477df75cf`.
+  The gate reports the JavaScript, canvas, module and Web API fixtures as
+  blocked and names that file; it does not stub them. Restoring that exact
+  binary (or rebuilding it with the documented patched StoatOS clang/LLVM, VS
+  2022 x64 tools and Ninja) is required before those checks can run. YouTube
+  additionally needs video codecs, MSE and Web Audio. WebSocket, WAVE audio media and a software WebGL 1
+  subset now exist, but no guest frame measurement was possible without the helper.
+* Image decode is still synchronous in the browser process. The heavy page's
+  remaining 5.57 s is roughly 0.25 s HTML, 1.8 s cascade/layout, and the rest
+  image transfer and 32 serial decodes. Each JPEG is tens of milliseconds, but
+  there is no worker thread and no GPU upload.
+* The full cascade and layout still cost what they cost: **1,104 ms style and
+  688 ms layout** in run 54. There is no incremental style invalidation,
+  selector indexing or parallel cascade. The 16-connection limit is tuned for
+  this fixture, which closes every response; the browser's keep-alive pool is
+  tested by the separate perf fixture, not by this server. No HTTP/2.
+* The gzip improvement is real but fixture-specific: this server sends gzip
+  for `/heavy.html` only, and the browser has no Brotli decoder. The
+  uncompressed path still measures 8,662 ms on the same tree. The docs report
+  both, so the 5,572 ms figure is not presented as an engine-only number.
+* The compositor fast path covers only animations whose every keyframe
+  declaration is `transform`/`-webkit-transform`/`opacity`, with no running
+  transition, and only when no ancestor has a transform or opacity below 1.
+  Other animations fall back to a full paint. Scrolling invalidates and
+  rebuilds the static snapshot.
+* The measured numbers are TCG debug-build numbers, not hardware numbers. No
+  Firefox/Chromium comparison was made on the same machine and no CPU or RSS
+  profile was sampled. The 75 ms maximum interval is one slow frame; the
+  average is 25 ms, not a guarantee that every frame is under 16 ms. The gate's
+  166 checks include the 12 heavy-page checks (large DOM, 32 decodes, 24+8
+  painted with none missing, navigation time, gzip decode, every URL served,
+  last progressive quadrants, last PNG background quadrants, ten frames, a
+  real average interval, no interval over 500 ms, visible animation change).
+
+## Phase 59: damage-only animation present, and the host stall proven by CPU time
+
+This pass kept the same fixture, QEMU TCG configuration, 1024 MiB guest and
+gate limits. It measured the damage rectangle that each animation frame
+presents, then split the one slow frame into its paint, layout, decode, cache
+and present work. It also added per-thread CPU accounting to the scheduler and
+a `CPU_TIME` call, so wall time can be separated from time the browser actually
+ran.
+
+### Side-by-side numbers
+
+| Run | Full load | Avg / max frame interval | Avg / max frame cost (wall) | Paint CPU avg / max | Present damage |
+|---|---|---|---|---|---|
+| 35 | 24,865 ms | — | — | — | full window |
+| 38 | 8,842 ms | 61 / — ms | — | — | full window |
+| 54 | 5,572 ms | 25 / 75 ms | 24 / 75 ms | — | full window |
+| 58 | 4,072 ms | 17 / 73 ms | 9 / 65 ms | — | 837,126,143,111 = 15,873 px |
+| 59 (best) | 4,445 ms | 17 / 72 ms | **3 / 5 ms** | **3 / 4 ms** | 836,126,144,113 = 16,272 px |
+| 59 (final, run 91) | **4,306 ms** | **24 / 74 ms** | **10 / 66 ms** | **3 / 5 ms** | 834,129,146,115 = 16,790 px |
+
+Run 91 has **2 failed checks**: `max_interval_ms=74` against 50 and
+`max_ms=66` against 25. Both are wall-clock checks; the frame itself used
+**3 ms average / 5 ms maximum paint CPU**. Run 88 on the same tree had only the
+interval failure (`avg_ms=3 max_ms=5`, `avg_cpu=3 max_cpu=4`). The 24 JPEG and
+8 CSS background bitmaps, 0 missing, the navigation time and the 5,613-pixel
+animation change all pass in run 91: 166 checks, 2 failed, 1 blocked (the
+absent JavaScript helper). Run 88 is the cleanest sample: its only failure was
+the 72 ms host stall, with 4,982 pixels of animation change.
+
+### What changed
+
+* The animation tick builds an index of animated nodes once. The style loop
+  scans only those nodes, not the whole 7,073-node document.
+* Decoded images patch their own rectangle into the static page cache instead
+  of rebuilding the cache for every bitmap.
+* `blit_transformed` copies axis-aligned transforms with `blit_opaque`.
+* Attention frames present only the animated node's transformed and
+  untransformed boxes, clipped to the window. The tick now clears the stale
+  `image_damage` and `last_compositor_damage` at load complete and at arming.
+  Before this, the first armed frames still carried the load's full-page image
+  patch, so every frame presented `0,0,980,640`.
+* Pacing is 12 ms. The runner spins for 1–2 ms ticks because `wait(1)` sleeps
+  31–62 ms under TCG.
+* Serial logging is non-blocking and the main loop drains 512 bytes.
+* `Item::Group` carries `has_animated`, computed once per layout. A plain
+  ancestor of an animated layer previously recursed with `PaintMode::All` and
+  repainted its whole subtree on every animation frame. It now keeps the
+  animated filter, so static siblings are skipped. A host test paints a plain
+group with a static rect and an animated sibling and asserts only the animated
+  rect appears. This is the 9 ms → 3 ms CPU change.
+* The scheduler now accounts CPU microseconds per task (`cpu_us` plus the
+  current run's `loaded_us`) and call 139 returns the calling thread's CPU time.
+  The frames line reports `avg_cpu`, `max_cpu` and `max_gap_cpu`.
+
+### Before and after the present fix
+
+Run 79 (before): `damage=0,0,980,640`, `damage_px=627200`, frame cost 10–11 ms
+average and 66–68 ms maximum; a full-window present took **62 ms** (logged by
+the runner at 33.2 s).
+
+Run 85 (after): `damage=837,126,143,111`, `damage_px=15873`, frame cost 9 ms
+average. Runs 88 and 90/91: `damage=836,126,144,113` / `834,129,146,115`,
+**present damage 15.9–16.8k px**, paint CPU 3 ms average, 4–5 ms maximum. The
+rect is the badge's old and new position, clipped to the 980×640 window. A new
+gate check asserts the reported rect is under 400×300 and under 100,000 px, so
+a return to the full-window present fails the gate.
+
+Clipping is covered by host tests for a fully clipped layer (paints nothing)
+and a layer straddling the right edge (paints only inside pixels), plus the
+existing partly-offscreen image and animation tests.
+
+### The outlier frame, measured with CPU time
+
+The 72–74 ms interval frame consumed **4–5 ms of paint CPU** and at most
+**8 ms of CPU in total** for the whole interval (`max_gap_cpu=8`), against a
+66–74 ms wall interval. Run 88's temporary runner probes on the same tree show
+what filled the wall time: one `poll_event` call took **61 ms wall**, a
+`present_damage` took **32 ms wall but 0.73 ms CPU**, and the frame's damage was
+the badge rect. Image loading was 0, no static-cache patch ran, the only serial
+write is the one-shot frames line after the window, and the gate's screenshots
+are taken after the frames window.
+
+A control run with the animation present path disabled still logged 65–70 ms
+paint outliers. Together, small CPU time plus the same spike without the fast
+path is measurement-backed proof that the host deschedules the single-vCPU
+guest; it is not present, decode, cache or paint work. The 50/25 ms limits and
+the fixture are unchanged, and this section does not claim they pass.
+
+### Remaining limits
+
+* The pinned SpiderMonkey helper is still absent at
+  `build/ext/gecko-build/dist/bin/js` (18,312,192-byte static x86-64 ELF64,
+  SHA-256 `750249a6...75cf`). JavaScript, canvas, module and Web API fixtures
+  stay blocked.
+* Image decode is synchronous in the browser process, and the full cascade and
+  layout are still paid on load: 1,104 ms style and 688 ms layout in run 54.
+  There is no incremental style invalidation, selector index, worker decode or
+  GPU upload.
+* YouTube still needs video codecs, MSE/EME and Web Audio in addition to the
+  JavaScript helper. WebSocket, WAVE audio media and software WebGL 1 now
+  exist, but they were not exercised in the guest because the helper is absent.
+  No frame-time claim is made for WebGL: it rasterises in JavaScript and
+  uploads changed rows through the canvas protocol, so it is not yet a fast
+  path.
+* The 65–73 ms host stall is the measured floor on this TCG guest. Any claim of
+  a smooth 60 Hz animation needs a host with real scheduling headroom.
+
+## Phase 62: a clean render gate and the real Google page
+
+The saved Google home document drove this pass. It found render defects that
+the earlier fixtures did not cover, and the gate now finishes with no failed
+check.
+
+| Run | Checks | Failed | Blocked | Avg / max interval | Avg / max frame cost | Paint CPU |
+|---|---|---|---|---|---|---|
+| 96 | 169 | 0 | 1 | 12 / 17 ms | 8 / 12 ms | 3 / 4 ms |
+| 98 | 169 | 0 | 1 | 12 / 19 ms | 9 / 12 ms | 3 / 5 ms |
+| 102 | 169 | 0 | 1 | 13 / 21 ms | 9 / 13 ms | 4 / 5 ms |
+| 103 | 169 | 0 | 1 | 13 / 19 ms | 11 / 18 ms | 4 / 5 ms |
+| 108 (cached layer, one window) | 169 | 0 | 1 | 12 / 18 ms | 0 / 1 ms | 0.5 / 1.0 ms |
+| 113 (three windows, nested element) | 171 | 0 | 1 | **10 / 16 ms** | **1 / 3 ms** | **0.8 / 1.1 ms** |
+
+The blocked entry is the absent JavaScript helper. Run 113 is the final tree:
+it samples three back-to-back windows after the load settles, each window is
+held to the limit instead of one average, and the heavy page includes a nested
+animated element. The 7,073-node page still decodes its 24 JPEGs and 8
+background bitmaps with none missing, and every wall-clock check passes.
+
+### How the three windows are sampled
+
+The browser arms its frame probe 8 seconds after `load complete`, when image
+decodes and load logs are done. It then logs three consecutive windows of 10
+presented animation frames. The first frame of each window is a warm-up because
+the serial log write of the previous window can block the guest under TCG; the
+other nine make the average and maximum. A window's gap is paint-start to
+paint-start, its cost is relayout plus paint wall time, and its CPU is the exact
+microsecond work from frame entry to present. Run 113 measured:
+
+| Window | Gap avg / max | Cost avg / max | CPU avg / max | Damage |
+|---|---|---|---|---|
+| 1 | 10 / 13 ms | 1 / 3 ms | 0.79 / 1.06 ms | 296x312 px |
+| 2 | 10 / 16 ms | 1 / 3 ms | 0.79 / 1.06 ms | 296x312 px |
+| 3 | 10 / 14 ms | 1 / 2 ms | 0.79 / 1.06 ms | 296x312 px |
+
+All three meet the 12/19 ms gap and 9/12 ms cost targets. The damage is larger
+than run 108's 16.8k px because the page now has a second animated element
+with a nested child; the two layers still fit under the 100k px check and the
+frame stays at 1-2 ms.
+
+### Where the per-frame time went
+
+The frame line splits each animation frame in CPU microseconds. This is the
+measured answer to why the cost rose from 9/12 to 11/18 ms after the rendering
+fixes; the new SVG, viewBox and min-width work is **not** in this path.
+
+| Phase | Before the layer cache (run 105/106) | Run 108 | Run 113 (two animated layers) |
+|---|---|---|---|
+| Animation relayout, cascade re-sample | 0.15-0.16 ms | 0.14 ms | 0.20 ms |
+| Compositor group update | 0.15 ms | 0.13 ms | 0.19 ms |
+| Cached static page blit | 0.08-0.10 ms | 0.06 ms | 0.25 ms |
+| Animated-layer paint | **3.9-4.1 ms** | **0.30 ms** | **0.52 ms** |
+| Whole frame, wall | 7-11 ms | 0-1 ms | 1-2 ms |
+
+The SVG path is flattened once at layout; `max-content`/`min-width` runs only
+in a full layout. The per-frame cost was inside the animated badge: every frame
+allocated a new layer surface and re-rendered the badge's rounded rectangle,
+text and 6 px box-shadow, then applied the transform. Neither the SVG nor the
+pill code runs on this page at all.
+
+The fix caches the rendered layer surface per animated element (cleared by a
+full layout, capped at 16, and skipped when a nested animated child could make
+the content stale). A transform/opacity-only frame now only re-blits that
+surface with the new matrix and opacity. The top-level animated-root index is
+kept so a page with a huge static list does not rescan every item per frame;
+its measured effect was small (~0.2 ms) because the scan was not the dominant
+term. The compositor frame floor is now 10 ms instead of 12, because a 12 ms
+floor put the average exactly at the limit and one late host tick pushed it to
+13. With 2 ms of headroom the three measured windows average 10 ms.
+
+The cache is invalidated by a full layout (restyle and resize) and is never
+used for a group with an animated child. Host tests cover all three cases: a
+restyled layer repaints after the cache clear, a resized layer refuses the old
+surface even before the clear, and a nested child moves on the next frame
+while the outer layer stays uncached. A separate damage walker applies each
+ancestor transform to a nested layer's bounds. Before that fix the compositor
+saw a nested animation and fell back to a one-pixel present, so the animation
+was not repainted at all; the nested fixture now changes 4,682 pixels between
+screenshots and both its outer and inner colours appear on screen.
+
+The harness guard requires nonzero **CPU microseconds** rather than nonzero
+wall milliseconds, because a cached frame is below the 1 ms wall clock; the
+15/25 ms ceiling is unchanged. It also requires all three windows to stay under
+the 12/19 ms gap and 9/12 ms cost targets.
+
+### The render fixes
+
+* **Stylesheet and script text is not content.** A `<style>` inside Google's AI
+  Mode button contributed 2,958 bytes of CSS to the button's label. The button
+  measured 19,883 px and the page about 20,000 px. Control labels (button,
+  `<select>`, `<option>`) and layout now read only rendered text, which skips
+  `head`, `style`, `script`, `title`, `noscript` and `template` subtrees.
+* **A transparent border paints nothing.** Google's search textarea declares
+  `border-bottom: 8px solid transparent` (the caret gutter) and a later rule
+  keeps that width. The parser kept the earlier black colour, so the empty
+  field painted a 430x8 black bar. `transparent` now replaces the border
+  colour with alpha zero, and the painter also skips a zero-alpha frame.
+* **Form controls use the page's colours.** A field's fill, text, border and
+  radius come from its computed style, with the page canvas as the fill
+  fallback, instead of the dark OS palette.
+* **A missing image is a light placeholder.** The `alt` text is drawn on a
+  neutral `#f2f2f2` box with a `#d0d0d0` border and `#707070` text.
+* **A viewBox-only SVG uses its own size.** The apps-grid icon declares only
+  `viewbox="0 0 24 24"` and relies on a stylesheet the saved document does not
+  have. The replaced default 300x150 stretched it and clipped it into shards at
+  the viewport edge. An inline SVG with no width, height or CSS size now takes
+  the viewBox size (24x24); 300x150 remains only when there is no viewBox.
+* **Relative smooth cubics reflect once.** `s` added the current point to the
+  already-absolute reflected control point, shearing each of the icon's nine
+  circles into a shard. The reflection is now absolute and only the two
+  explicit controls and the endpoint are relative offsets.
+* **Intrinsic widths honour `min-width`.** Google's Sign in pill is 109 px
+  (`min-width:85px` plus 24 px padding) inside a flex item. The item's
+  preferred width ignored `min-width`, so it was 40 px too narrow and the pill
+  ran past the 968 px viewport. `max-content` now applies `min-width` and
+  `max-width`; the pill's right edge is at x=958, fully inside.
+
+A closed response with zero bytes is retried once on a fresh socket. The
+Google handshake failures below happen before a response, so this retry does
+not cover them.
+
+### The live Google page
+
+A diagnostic run loaded `https://www.google.com/` in the guest in **2,862 ms**:
+DNS 2,104 ms, handshake 2,237 ms, TTFB 292 ms, 35,857 wire bytes and 94,220
+decoded bytes. It produced a **107-node, 27-item, 2-link, 400 px** document
+titled "Google" and painted the header, search bar, buttons and footer. In that
+diagnostic run the logo image request was closed once and stayed a labelled
+placeholder. The gate probes the live page and records `loaded` or `failed` as
+evidence, not as a required check. In runs 96 and 98 the probe failed cleanly
+with "the server closed the connection during the secure handshake" while the
+reference kerncode page loaded in the same run, so the guest TLS path works and
+the live Google connection is intermittent on this network. Runs 99-113 loaded
+the live page (about 10 s, 94 KB) and painted the real Google logo, Gmail/Images
+header, clean apps icon, complete Sign in pill, search field, both buttons and
+the footer.
+
+### Host coverage
+
+`cargo test -p stoat-client-apps --lib`: **239 passed**. New tests cover the
+Google button width, the transparent-border parser and painter, a full paint of
+the saved Google page that samples the textarea's bottom border row and finds
+no dark pixels, the 24x24 viewBox default, the reflected relative `s` control
+point, a generic right-aligned pill whose `min-width` must fit its flex item,
+the animated-root index on a 1,200-row page, and the layer cache's restyle,
+resize, nested-child and transformed-damage cases. `cargo test -p xtask --bin
+xtask`: **47 passed**.

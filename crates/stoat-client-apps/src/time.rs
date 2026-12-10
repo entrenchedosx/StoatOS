@@ -2,6 +2,10 @@ use stoat_util::datetime::DateTime;
 pub fn uptime_ms() -> u64 {
     stoat_rt::time_ms() as u64
 }
+/// CPU microseconds consumed by this process (user plus system).
+pub fn cpu_us() -> u64 {
+    stoat_rt::cpu_time_us()
+}
 fn timer() -> (u64, u64) {
     parse_timer(&crate::sysinfo::read("/sys/uptime")).unwrap_or((0, 0))
 }

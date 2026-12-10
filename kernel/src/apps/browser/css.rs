@@ -63,6 +63,9 @@ pub enum Justify {
     End,
     SpaceBetween,
     SpaceAround,
+    /// Grid-only: the item fills its grid area. This is the `normal`/`stretch`
+    /// value of `justify-items` and `justify-self`.
+    Stretch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -482,6 +485,8 @@ pub struct Style {
     pub min_width: Len,
     pub max_width: Len,
     pub height: Len,
+    pub min_height: Len,
+    pub max_height: Len,
     pub line_height: Option<f32>,
     pub pre: bool,
     pub nowrap: bool,
@@ -495,6 +500,18 @@ pub struct Style {
     pub cross: Cross,
     pub gap: f32,
     pub columns: Vec<Track>,
+    /// `grid-template-rows`. Rows without an entry size to their content.
+    pub rows: Vec<Track>,
+    /// Explicit grid placement. Starts are 1-based CSS lines; 0 means auto.
+    pub row_start: i32,
+    pub row_span: i32,
+    pub col_start: i32,
+    pub col_span: i32,
+    /// Horizontal alignment of grid items in their area (`justify-items`).
+    pub justify_items: Justify,
+    /// Per-item `justify-self` / `align-self`; `None` inherits the container.
+    pub justify_self: Option<Justify>,
+    pub align_self: Option<Cross>,
     /// `repeat(auto-fit | auto-fill, minmax(N, 1fr))`: the minimum track width.
     pub auto_columns: Option<f32>,
     pub list_none: bool,
@@ -564,6 +581,8 @@ impl Style {
             min_width: Len::Auto,
             max_width: Len::Auto,
             height: Len::Auto,
+            min_height: Len::Auto,
+            max_height: Len::Auto,
             line_height: None,
             pre: false,
             nowrap: false,
@@ -577,6 +596,14 @@ impl Style {
             cross: Cross::Stretch,
             gap: 0.0,
             columns: Vec::new(),
+            rows: Vec::new(),
+            row_start: 0,
+            row_span: 1,
+            col_start: 0,
+            col_span: 1,
+            justify_items: Justify::Start,
+            justify_self: None,
+            align_self: None,
             auto_columns: None,
             list_none: false,
             hidden: false,
@@ -696,11 +723,50 @@ struct Selector {
     pseudo: Option<PseudoElement>,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct RuleMeta {
+    has_custom: bool,
+    has_animation: bool,
+    hides_initially: bool,
+    /// `font-size` declarations are moved to the front of `declarations` so
+    /// the cascade can apply them first without scanning every value again
+    /// for every matching element.
+    font_size_count: usize,
+}
+
 #[derive(Clone, Debug)]
 pub struct Rule {
     selectors: Vec<Selector>,
     declarations: Vec<(String, String)>,
+    meta: RuleMeta,
     order: usize,
+}
+
+impl Rule {
+    fn new(selectors: Vec<Selector>, declarations: Vec<(String, String)>, order: usize) -> Rule {
+        let font_size_count = declarations.iter().filter(|(name, _)| name == "font-size").count();
+        let declarations = if font_size_count == 0 {
+            declarations
+        } else {
+            let mut ordered = Vec::with_capacity(declarations.len());
+            ordered.extend(declarations.iter().filter(|(name, _)| name == "font-size").cloned());
+            ordered.extend(declarations.iter().filter(|(name, _)| name != "font-size").cloned());
+            ordered
+        };
+        let mut meta = RuleMeta { has_custom: false, has_animation: false, hides_initially: false, font_size_count };
+        for (name, value) in &declarations {
+            if name.starts_with("--") {
+                meta.has_custom = true;
+            }
+            if matches!(name.as_str(), "animation" | "animation-name") && !value.trim().eq_ignore_ascii_case("none") {
+                meta.has_animation = true;
+            }
+            if name == "opacity" && value.trim().parse::<f32>().map_or(false, |value| value <= 0.0) {
+                meta.hides_initially = true;
+            }
+        }
+        Rule { selectors, declarations, meta, order }
+    }
 }
 
 fn parse_compound(text: &str) -> Option<(Compound, u32)> {
@@ -1225,7 +1291,7 @@ fn parse_into(
         }
         *declaration_budget -= declarations.len();
         let order = rules.len();
-        rules.push(Rule { selectors, declarations, order });
+        rules.push(Rule::new(selectors, declarations, order));
     }
 }
 
@@ -2278,26 +2344,36 @@ const NAMED: &[(&str, u32)] = &[
 
 /// `None` for an unknown colour; `Some(None)` for `transparent`.
 pub fn parse_color(value: &str) -> Option<Option<Color>> {
-    let value = value.trim().to_ascii_lowercase();
-    if value == "transparent" {
+    // This runs for every matching declaration of every element. Trimming and
+    // lowercasing into a fresh String, then collecting hex digits into a Vec,
+    // allocated twice per colour on a class-heavy page. Parse the borrowed
+    // slice instead: a 1,000-card document repeats the same few colours.
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("transparent") {
         return Some(None);
     }
     if let Some(hex) = value.strip_prefix('#') {
-        if hex.len() > 8 {
-            return None;
-        }
-        let digits: Option<Vec<u32>> = hex.chars().map(|c| c.to_digit(16)).collect();
-        let d = digits?;
-        let (r, g, b, a) = match d.len() {
-            3 => (d[0] * 17, d[1] * 17, d[2] * 17, 255),
-            4 => (d[0] * 17, d[1] * 17, d[2] * 17, d[3] * 17),
-            6 => (d[0] * 16 + d[1], d[2] * 16 + d[3], d[4] * 16 + d[5], 255),
-            8 => (d[0] * 16 + d[1], d[2] * 16 + d[3], d[4] * 16 + d[5], d[6] * 16 + d[7]),
+        let digit = |index: usize| hex.as_bytes().get(index).and_then(|byte| (*byte as char).to_digit(16));
+        let (r, g, b, a) = match hex.len() {
+            3 => (digit(0)? * 17, digit(1)? * 17, digit(2)? * 17, 255),
+            4 => (digit(0)? * 17, digit(1)? * 17, digit(2)? * 17, digit(3)? * 17),
+            6 => (digit(0)? * 16 + digit(1)?, digit(2)? * 16 + digit(3)?, digit(4)? * 16 + digit(5)?, 255),
+            8 => (digit(0)? * 16 + digit(1)?, digit(2)? * 16 + digit(3)?, digit(4)? * 16 + digit(5)?, digit(6)? * 16 + digit(7)?),
             _ => return None,
         };
         return Some(if a == 0 { None } else { Some(Color::rgba(r as u8, g as u8, b as u8, a as u8)) });
     }
-    if let Some(inner) = value.strip_prefix("rgba(").or_else(|| value.strip_prefix("rgb(")).and_then(|v| v.strip_suffix(')')) {
+    let rgba_prefix = value.get(..5).filter(|prefix| prefix.eq_ignore_ascii_case("rgba("));
+    let rgb_prefix = value.get(..4).filter(|prefix| prefix.eq_ignore_ascii_case("rgb("));
+    let inner = if rgba_prefix.is_some() {
+        value.get(5..)
+    } else if rgb_prefix.is_some() {
+        value.get(4..)
+    } else {
+        None
+    };
+    if let Some(inner) = inner.and_then(|body| body.strip_suffix(')')) {
+        let inner = inner.trim_start();
         let parts: Vec<&str> = inner.split([',', ' ', '/']).filter(|p| !p.is_empty()).take(5).collect();
         if !(3..=4).contains(&parts.len()) {
             return None;
@@ -2321,7 +2397,7 @@ pub fn parse_color(value: &str) -> Option<Option<Color>> {
         }
         return Some(Some(Color::rgba(channel(parts[0])?, channel(parts[1])?, channel(parts[2])?, alpha)));
     }
-    NAMED.iter().find(|(name, _)| *name == value).map(|(_, rgb)| Some(Color::hex(*rgb)))
+    NAMED.iter().find(|(name, _)| name.eq_ignore_ascii_case(value)).map(|(_, rgb)| Some(Color::hex(*rgb)))
 }
 
 /// Split on `separator` only at parenthesis depth zero, so colour functions and
@@ -3348,6 +3424,55 @@ fn parse_shadow(value: &str, em: f32, vw: f32) -> Option<Shadow> {
     })
 }
 
+/// `align-items` / `align-self` keywords. `normal` stretches, as it does for
+/// grid and flex items.
+fn cross_keyword(value: &str) -> Cross {
+    match value.split_whitespace().next().unwrap_or("") {
+        "center" => Cross::Center,
+        "flex-start" | "start" | "self-start" => Cross::Start,
+        "flex-end" | "end" | "self-end" => Cross::End,
+        _ => Cross::Stretch,
+    }
+}
+
+/// `justify-items` / `justify-self` keywords. Space distribution is a
+/// container-only value, so those keywords fall back to start here.
+fn justify_keyword(value: &str) -> Justify {
+    match value.split_whitespace().next().unwrap_or("") {
+        "center" => Justify::Center,
+        "end" | "flex-end" | "right" | "self-end" => Justify::End,
+        "stretch" | "normal" => Justify::Stretch,
+        _ => Justify::Start,
+    }
+}
+
+/// Parses one `grid-row` / `grid-column` line list: `<start> / <end>`,
+/// `<start> / span N`, or `span N`. Start lines are 1-based; 0 means auto.
+fn parse_grid_line(value: &str) -> (i32, i32) {
+    fn part(token: &str) -> (i32, i32) {
+        let token = token.trim();
+        if let Some(rest) = token.strip_prefix("span") {
+            return (0, rest.trim().parse::<i32>().unwrap_or(1).clamp(1, 64));
+        }
+        match token.parse::<i32>() {
+            Ok(line) if line >= 1 => (line.clamp(1, 64), 1),
+            _ => (0, 1),
+        }
+    }
+    let mut lines = value.split('/').map(str::trim);
+    let (start, span) = part(lines.next().unwrap_or(""));
+    if let Some(end) = lines.next() {
+        let (end_start, end_span) = part(end);
+        if start > 0 && end_start > start {
+            return (start, (end_start - start).clamp(1, 64));
+        }
+        if end_span > 1 {
+            return (start, end_span);
+        }
+    }
+    (start, span)
+}
+
 fn parse_tracks(value: &str, em: f32, vw: f32, nesting: u32) -> (Vec<Track>, Option<f32>) {
     if nesting > MAX_TRACK_DEPTH {
         return (Vec::new(), None);
@@ -3687,8 +3812,10 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
                         "medium" => 3.0,
                         _ => 5.0,
                     });
-                } else if let Some(Some(color)) = parse_color(token) {
-                    style.border_color = color;
+                } else if let Some(parsed) = parse_color(token) {
+                    // `transparent` is a colour, not "leave the previous one":
+                    // the border keeps its width and paints nothing.
+                    style.border_color = parsed.unwrap_or_else(|| style.border_color.with_alpha(0));
                 }
             }
             let w = if none { 0.0 } else { width.unwrap_or(3.0) };
@@ -3700,11 +3827,11 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
                 _ => style.border_w[3] = w,
             }
         }
-        "border-color" => {
-            if let Some(Some(color)) = parse_color(value.split_whitespace().next().unwrap_or("")) {
-                style.border_color = color;
-            }
-        }
+        "border-color" => match parse_color(value.split_whitespace().next().unwrap_or("")) {
+            Some(Some(color)) => style.border_color = color,
+            Some(None) => style.border_color = style.border_color.with_alpha(0),
+            None => {}
+        },
         "border-width" => {
             if let Some(p) = px(value.split_whitespace().next().unwrap_or("")) {
                 style.border_w = [p; 4];
@@ -3725,6 +3852,8 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
         "min-width" => style.min_width = len(value).unwrap_or(Len::Auto),
         "max-width" => style.max_width = len(value).unwrap_or(Len::Auto),
         "height" => style.height = len(value).unwrap_or(Len::Auto),
+        "min-height" => style.min_height = len(value).unwrap_or(Len::Auto),
+        "max-height" => style.max_height = len(value).unwrap_or(Len::Auto),
         "line-height" => {
             style.line_height = match parse_number_expr(value) {
                 Some(factor) => Some(factor * style.font_px),
@@ -3752,37 +3881,57 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
             }
         }
         "flex" => {
-            let parts: Vec<&str> = value.split_whitespace().collect();
-            match parts.as_slice() {
-                ["auto"] => {
+            let parts = split_ws_top_level(value);
+            match parts.first().copied().unwrap_or("") {
+                "auto" => {
                     style.grow = 1.0;
                     style.shrink = 1.0;
                     style.basis = Len::Auto;
                 }
-                ["none"] => {
+                "none" => {
                     style.grow = 0.0;
                     style.shrink = 0.0;
                     style.basis = Len::Auto;
                 }
+                "initial" => {
+                    style.grow = 0.0;
+                    style.shrink = 1.0;
+                    style.basis = Len::Auto;
+                }
                 _ => {
-                    if let Some(first) = parts.first() {
-                        style.grow = first.parse().unwrap_or(0.0);
-                    }
-                    if let Some(second) = parts.get(1) {
-                        if let Ok(shrink) = second.parse::<f32>() {
-                            style.shrink = shrink;
+                    let mut grow = None;
+                    let mut shrink = None;
+                    let mut basis = None;
+                    for token in &parts {
+                        if basis.is_none() {
+                            if let Some(number) = parse_number_expr(token) {
+                                if grow.is_none() {
+                                    grow = Some(number);
+                                } else if shrink.is_none() {
+                                    shrink = Some(number);
+                                }
+                                continue;
+                            }
+                        }
+                        if basis.is_none() {
+                            basis = Some(len(token).unwrap_or(Len::Auto));
                         }
                     }
-                    if let Some(basis) = parts.iter().skip(1).find(|part| part.parse::<f32>().is_err()) {
-                        style.basis = len(basis).unwrap_or(Len::Auto);
-                    } else if let Some(third) = parts.get(2) {
-                        style.basis = len(third).unwrap_or(Len::Auto);
-                    } else if parts.len() == 1 {
-                        // `flex: 1` is `1 1 0%`, not `1 1 auto`.
-                        style.basis = Len::Px(0.0);
+                    if grow.is_some() || shrink.is_some() {
+                        style.grow = grow.unwrap_or(0.0);
+                        style.shrink = shrink.unwrap_or(1.0);
+                        style.basis = basis.unwrap_or(Len::Px(0.0));
+                    } else if let Some(value) = basis {
+                        // `flex: <length-percentage>` is `1 1 <value>`; a bare
+                        // percentage basis is common on flex search fields.
+                        style.grow = 1.0;
+                        style.shrink = 1.0;
+                        style.basis = value;
                     }
                 }
             }
+            style.grow = style.grow.max(0.0);
+            style.shrink = style.shrink.max(0.0);
         }
         "justify-content" => {
             style.justify = match value {
@@ -3793,14 +3942,10 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
                 _ => Justify::Start,
             }
         }
-        "align-items" => {
-            style.cross = match value {
-                "center" => Cross::Center,
-                "flex-start" | "start" => Cross::Start,
-                "flex-end" | "end" => Cross::End,
-                _ => Cross::Stretch,
-            }
-        }
+        "align-items" => style.cross = cross_keyword(value),
+        "align-self" => style.align_self = Some(cross_keyword(value)),
+        "justify-items" => style.justify_items = justify_keyword(value),
+        "justify-self" => style.justify_self = Some(justify_keyword(value)),
         "align-content" => {
             style.align_content = match value {
                 "center" => AlignContent::Center,
@@ -3820,6 +3965,42 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
             let (tracks, auto) = parse_tracks(value, em, vw, 0);
             style.columns = tracks;
             style.auto_columns = auto;
+        }
+        "grid-template-rows" => style.rows = parse_tracks(value, em, vw, 0).0,
+        "grid-row" => {
+            let (start, span) = parse_grid_line(value);
+            style.row_start = start;
+            style.row_span = span;
+        }
+        "grid-column" => {
+            let (start, span) = parse_grid_line(value);
+            style.col_start = start;
+            style.col_span = span;
+        }
+        "grid-area" => {
+            // row-start / column-start / row-end / column-end. The two-value
+            // form used by layered hero grids only sets the start lines.
+            let lines: Vec<&str> = value.split('/').map(str::trim).collect();
+            let (row_start, row_span) = parse_grid_line(lines.first().copied().unwrap_or(""));
+            let (col_start, col_span) = parse_grid_line(lines.get(1).copied().unwrap_or(""));
+            style.row_start = row_start;
+            style.row_span = row_span;
+            style.col_start = col_start;
+            style.col_span = col_span;
+            let end_line = |token: &str| token.parse::<i32>().ok().filter(|n| *n >= 1);
+            if let (Some(start), Some(end)) =
+                (end_line(lines.first().copied().unwrap_or("")), end_line(lines.get(2).copied().unwrap_or("")))
+            {
+                if end > start {
+                    style.row_span = (end - start).clamp(1, 64);
+                }
+            }
+            if let (Some(start), Some(end)) = (end_line(lines.get(1).copied().unwrap_or("")), end_line(lines.get(3).copied().unwrap_or("")))
+            {
+                if end > start {
+                    style.col_span = (end - start).clamp(1, 64);
+                }
+            }
         }
         "list-style" | "list-style-type" => style.list_none = value.starts_with("none"),
         "visibility" => style.hidden = value == "hidden" || value == "collapse",
@@ -4110,8 +4291,10 @@ pub fn compute_styles_with_state(doc: &Document, author: &[Vec<Rule>], viewport_
     let mut styles: Vec<Style> = Vec::with_capacity(doc.nodes.len());
     let mut match_budget = MAX_MATCH_STEPS;
     for index_node in 0..doc.nodes.len() {
-        let parent_style = doc.nodes[index_node].parent.map(|p| styles[p].clone());
-        let base = parent_style.as_ref().map_or_else(Style::root, Style::inherit);
+        // Inherit directly from the already-computed parent style. Cloning the
+        // whole parent first copied every non-inherited field (transform and
+        // track vectors included) for every node and then discarded it.
+        let base = doc.nodes[index_node].parent.map_or_else(Style::root, |p| Style::inherit(&styles[p]));
         if matches!(doc.nodes[index_node].kind, NodeKind::Text(_)) {
             styles.push(Style { display: Display::Inline, ..base });
             continue;
@@ -4124,7 +4307,7 @@ pub fn compute_styles_with_state(doc: &Document, author: &[Vec<Rule>], viewport_
         // and match its originating element, and it inherits from that element.
         let pseudo = pseudo_of(doc, index_node);
         let match_node = pseudo.map_or(index_node, |_| doc.nodes[index_node].parent.unwrap_or(index_node));
-        let parent_font = parent_style.as_ref().map_or(16.0, |p| p.font_px);
+        let parent_font = doc.nodes[index_node].parent.map_or(16.0, |p| styles[p].font_px);
         let mut matched: Vec<(u32, usize, &Rule)> = Vec::new();
         if match_budget > 0 {
             selector_index.candidates(doc, match_node, &mut candidates);
@@ -4165,8 +4348,10 @@ pub fn compute_styles_with_state(doc: &Document, author: &[Vec<Rule>], viewport_
         }
         matched.sort_by_key(|(specificity, order, _)| (*specificity, *order));
         // font-size first so that `em` in the same rule resolves against it.
+        // Rule::new has already moved every font-size declaration to the front
+        // of the list, so no per-property scan is needed here.
         let font_pass = |style: &mut Style, declarations: &[(String, String)]| {
-            for (name, value) in declarations.iter().filter(|(n, _)| n == "font-size") {
+            for (name, value) in declarations {
                 apply_declaration(style, name, value, parent_font, viewport_w);
             }
         };
@@ -4177,8 +4362,7 @@ pub fn compute_styles_with_state(doc: &Document, author: &[Vec<Rule>], viewport_
         // Custom properties follow the same cascade as ordinary declarations
         // and inherit from the parent. Copy-on-write keeps the common case (no
         // custom declarations on this element) allocation-free.
-        let has_custom = matched.iter().any(|(_, _, rule)| rule.declarations.iter().any(|(n, _)| n.starts_with("--")))
-            || inline.iter().any(|(n, _)| n.starts_with("--"));
+        let has_custom = matched.iter().any(|(_, _, rule)| rule.meta.has_custom) || inline.iter().any(|(n, _)| n.starts_with("--"));
         if has_custom {
             let parent_vars = style.vars.clone();
             let mut vars = (*parent_vars).clone();
@@ -4193,9 +4377,11 @@ pub fn compute_styles_with_state(doc: &Document, author: &[Vec<Rule>], viewport_
             style.vars = Rc::new(vars);
         }
         for (_, _, rule) in &matched {
-            font_pass(&mut style, &rule.declarations);
+            font_pass(&mut style, &rule.declarations[..rule.meta.font_size_count]);
         }
-        font_pass(&mut style, &inline);
+        for (name, value) in inline.iter().filter(|(name, _)| name == "font-size") {
+            apply_declaration(&mut style, name, value, parent_font, viewport_w);
+        }
         // A rule that declares both a reveal initial state (`opacity:0` plus a
         // transform) and an animation is the CSS half of a JS reveal. If a later
         // declaration wins the animation cascade, keeping that rule's hidden
@@ -4203,21 +4389,11 @@ pub fn compute_styles_with_state(doc: &Document, author: &[Vec<Rule>], viewport_
         // though the winning animation runs. The losing rule's opacity and
         // transform are therefore not applied; the winning animation is still
         // selected exactly by specificity and source order.
-        let declares_animation = |rule: &Rule| {
-            rule.declarations
-                .iter()
-                .any(|(name, value)| matches!(name.as_str(), "animation" | "animation-name") && !value.trim().eq_ignore_ascii_case("none"))
-        };
-        let hides_initially = |rule: &Rule| {
-            rule.declarations
-                .iter()
-                .any(|(name, value)| name == "opacity" && value.trim().parse::<f32>().map_or(false, |value| value <= 0.0))
-        };
-        let winning_animation = matched.iter().enumerate().filter(|(_, (_, _, rule))| declares_animation(rule)).map(|(at, _)| at).last();
+        let winning_animation = matched.iter().enumerate().filter(|(_, (_, _, rule))| rule.meta.has_animation).map(|(at, _)| at).last();
         let inline_animation = inline.iter().any(|(name, value)| name == "animation" && !value.trim().eq_ignore_ascii_case("none"));
         for (at, (_, _, rule)) in matched.iter().enumerate() {
-            let losing_reveal = !inline_animation && winning_animation != Some(at) && declares_animation(rule) && hides_initially(rule);
-            for (name, value) in rule.declarations.iter().filter(|(n, _)| n != "font-size") {
+            let losing_reveal = !inline_animation && winning_animation != Some(at) && rule.meta.has_animation && rule.meta.hides_initially;
+            for (name, value) in &rule.declarations[rule.meta.font_size_count..] {
                 if losing_reveal && matches!(name.as_str(), "opacity" | "transform") {
                     continue;
                 }
@@ -4332,6 +4508,13 @@ mod tests {
         assert_eq!(b.border_w, [2.0; 4]);
         let auto = style_of("<div>x</div>", "div { margin: 0 auto; width: 300px }", "div");
         assert!(auto.margin_auto && auto.width == Len::Px(300.0));
+    }
+
+    #[test]
+    fn a_transparent_border_keeps_its_width_and_clears_its_colour() {
+        let s = style_of("<div>x</div>", "div { border: 2px solid red; border-bottom: 8px solid transparent }", "div");
+        assert_eq!(s.border_w, [2.0, 2.0, 8.0, 2.0]);
+        assert_eq!(s.border_color.a(), 0, "transparent replaces the earlier border colour");
     }
 
     #[test]
@@ -4731,6 +4914,22 @@ mod tests {
         assert_eq!(p("p3").width, Len::Px(33.0), "p3 is the third paragraph (of-type)");
         assert_eq!(p("p3").height, Len::Px(7.0), "p3 is an even child");
         assert_eq!(p("p2").height, Len::Auto);
+    }
+
+    #[test]
+    fn grid_placement_alignment_and_min_height_properties() {
+        let s = style_of(
+            "<div id=a></div>",
+            "#a{justify-items:center;align-self:end;grid-template-rows:minmax(0,1fr) 40px;grid-area:2/3/4/5;min-height:50px;max-height:90px}",
+            "div",
+        );
+        assert_eq!(s.justify_items, Justify::Center);
+        assert_eq!(s.align_self, Some(Cross::End));
+        assert_eq!(s.rows.len(), 2, "rows: {:?}", s.rows);
+        assert_eq!((s.row_start, s.col_start), (2, 3));
+        assert_eq!((s.row_span, s.col_span), (2, 2));
+        assert_eq!(s.min_height, Len::Px(50.0));
+        assert_eq!(s.max_height, Len::Px(90.0));
     }
 
     #[test]

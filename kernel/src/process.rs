@@ -247,6 +247,10 @@ struct Task {
     entered: bool,
     preemptions: u64,
     switches: u64,
+    /// Microseconds this task has spent on a CPU, and the uptime at which its
+    /// current run started. `cpu_us` excludes the current run.
+    cpu_us: u64,
+    loaded_us: u64,
     fault_vector: Option<u8>,
     /// Hardware-fault context retained until its signal is delivered. It is
     /// per task, so two threads faulting at different addresses cannot see each
@@ -350,6 +354,8 @@ impl Task {
             entered: true,
             preemptions: 0,
             switches: 0,
+            cpu_us: 0,
+            loaded_us: 0,
             fault_vector: None,
             fault_addr: 0,
             fault_signal: 0,
@@ -1203,6 +1209,8 @@ impl Scheduler {
             entered: false,
             preemptions: 0,
             switches: 0,
+            cpu_us: 0,
+            loaded_us: 0,
             fault_vector: None,
             fault_addr: 0,
             fault_signal: 0,
@@ -1426,6 +1434,8 @@ impl Scheduler {
             entered: false,
             preemptions: 0,
             switches: 0,
+            cpu_us: 0,
+            loaded_us: 0,
             fault_vector: None,
             fault_addr: 0,
             fault_signal: 0,
@@ -1647,6 +1657,9 @@ impl Scheduler {
         if next == old {
             return;
         }
+        let now = time::uptime_us();
+        self.tasks[old].cpu_us = self.tasks[old].cpu_us.saturating_add(now.saturating_sub(self.tasks[old].loaded_us));
+        self.tasks[next].loaded_us = now;
         self.tasks[old].fx.save();
         if timer && self.tasks[old].user {
             self.tasks[old].preemptions += 1;
@@ -1700,6 +1713,7 @@ impl Scheduler {
         self.current[cpu] = next;
         DESKTOP_ACTIVE[cpu].store(next == 0, Ordering::Relaxed);
         self.tasks[next].runner = Some(cpu as u8);
+        self.tasks[next].loaded_us = time::uptime_us();
         self.tasks[next].switches += 1;
         self.load_context(next);
         *frame = self.tasks[next].frame.expect("AP runnable context");
@@ -3788,6 +3802,13 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                 let path = user_mutable_path(&s, a, b)?;
                 s.defer_fs(i, Box::new(move || FsOutcome::Done(crate::fs::with(|vfs| vfs.create_dir(&path)).map(|()| 0).map_err(fs_error))))
             }
+            139 => {
+                // Microseconds of CPU (user plus system) the calling thread has
+                // consumed. A frame that stalls on the host keeps this flat.
+                let now = time::uptime_us();
+                let task = &s.tasks[s.current()];
+                Ok(task.cpu_us.saturating_add(if task.runner.is_some() { now.saturating_sub(task.loaded_us) } else { 0 }) as i64)
+            }
             27 => {
                 // A restricted content process must not enumerate the host
                 // process table (names, parents, memory use). It may inspect
@@ -4593,6 +4614,17 @@ static DESKTOP_ACTIVE: [AtomicBool; crate::arch::smp::MAX_CPUS] =
 
 pub fn context_switches() -> u64 {
     CONTEXT_SWITCHES.load(Ordering::Relaxed)
+}
+
+/// CPU microseconds consumed by the calling process group. Time spent while
+/// the task is not on a CPU is excluded, so a wall-clock stall can be split
+/// into running work and host scheduling.
+pub fn cpu_time_us() -> u64 {
+    let Some(scheduler) = SCHEDULER.get() else { return 0 };
+    let s = scheduler.lock();
+    let task = &s.tasks[s.current()];
+    let now = time::uptime_us();
+    task.cpu_us.saturating_add(if task.runner.is_some() { now.saturating_sub(task.loaded_us) } else { 0 })
 }
 
 /// Whether the kernel's single desktop task (task index zero) is executing.

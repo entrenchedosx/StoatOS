@@ -257,7 +257,17 @@ fn run_boxed(kind: AppKind, app: Box<dyn App>, _argument: Option<String>) -> ! {
             full_redraw = false;
             redraw_damage = None;
         }
-        let timeout = if app.tick_interval_ms().is_some() { next_tick.saturating_sub(stoat_rt::time_ms() as u64).min(1000) } else { 1000 };
+        let tick = app.tick_interval_ms();
+        let timeout = if tick.is_some() { next_tick.saturating_sub(stoat_rt::time_ms() as u64).min(1000) } else { 1000 };
+        // A zero timeout means the next tick is already due. Yielding here
+        // hands the CPU to the compositor until its next pass, which cost the
+        // heavy animation about 45 ms per frame; run the tick instead. The
+        // same applies to a 1 ms animation tick: the guest timer rounds that
+        // sleep up to the next desktop pass (measured 31-62 ms), so spin the
+        // few microseconds until the tick is due rather than miss the frame.
+        if timeout == 0 || tick.is_some_and(|interval| interval <= 2) {
+            continue;
+        }
         if let Err(error) = window.wait(timeout) {
             crate::log::info!("app", "event wait failed: {}", error.0);
             stoat_rt::exit(5);

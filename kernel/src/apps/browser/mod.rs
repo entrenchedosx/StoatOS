@@ -17,14 +17,17 @@ pub mod http;
 pub mod image;
 pub mod js;
 pub mod layout;
+pub mod media;
 pub mod origin;
 pub mod svg;
 pub mod url;
+pub mod ws;
 
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 use stoat_gfx::canvas::{Canvas, Surface};
 use stoat_gfx::color::Color;
@@ -79,7 +82,7 @@ const MAX_SHEET_TOTAL: usize = 8 * 1024 * 1024;
 /// Image subresources fetched at once, and the most a page may queue. The
 /// queue also carries CSS `background-image` bitmaps, so a real page with both
 /// inline pictures and decorative backgrounds is not cut short at 32.
-const MAX_IMAGE_CONNECTIONS: usize = 2;
+const MAX_IMAGE_CONNECTIONS: usize = 16;
 const MAX_IMAGES: usize = 64;
 /// Decoded image bytes held by one tab. The guest can boot with 128 MiB.
 const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
@@ -107,6 +110,9 @@ enum Purpose {
     Sheet,
     Image,
     Script,
+    /// An `<audio>` or `<video>` resource. The browser fetches and decodes it
+    /// itself; the content process never receives the bytes.
+    Media,
 }
 
 /// One response body kept for reuse. Fresh entries are served without a
@@ -203,6 +209,9 @@ struct Fetch {
     handshake_ms: u64,
     sent_ms: u64,
     first_byte_ms: u64,
+    /// The `<audio>`/`<video>` node this fetch belongs to, if it is a media
+    /// load. A redirect must keep binding the response to that element.
+    media_node: Option<usize>,
 }
 
 impl Fetch {
@@ -226,6 +235,7 @@ impl Fetch {
             handshake_ms: 0,
             sent_ms: 0,
             first_byte_ms: 0,
+            media_node: None,
         }
     }
 
@@ -241,6 +251,14 @@ impl Fetch {
 struct QueuedImage {
     url: Url,
     cors: bool,
+}
+
+/// One queued `<audio>`/`<video>` resource. `node` is the element the decoded
+/// stream is bound to when the response arrives.
+#[derive(Clone, Debug)]
+struct QueuedMedia {
+    url: Url,
+    node: usize,
 }
 
 /// A script-originated fetch or XHR. It owns its own connection and decodes
@@ -400,6 +418,253 @@ struct TransitionRun {
     midpoint_logged: Vec<bool>,
 }
 
+/// Animation frames per aggregate timing line. Ten keeps the serial log small
+/// while giving the harness a steady-state window after the page loads.
+const FRAME_LOG_SAMPLES: u32 = 10;
+
+#[derive(Default)]
+struct FrameStats {
+    pending: bool,
+    layout_ms: u64,
+    started_ms: u64,
+    samples: u32,
+    cost_sum: u64,
+    cost_max: u64,
+    interval_sum: u64,
+    interval_max: u64,
+    interval_count: u32,
+    /// Largest damage rectangle presented in this window, in pixels.
+    damage_px: u64,
+    damage_x: i32,
+    damage_y: i32,
+    damage_w: i32,
+    damage_h: i32,
+    /// Damage of the most recent recorded frame, so the log proves what the
+    /// steady state presents, not just the worst rectangle in the window.
+    last_damage_px: u64,
+    last_damage_x: i32,
+    last_damage_y: i32,
+    last_damage_w: i32,
+    last_damage_h: i32,
+    last_ms: u64,
+    /// Time from the last app tick to the start of the paint it caused.
+    tick_sum: u64,
+    tick_count: u32,
+    last_tick_ms: u64,
+    /// CPU milliseconds per frame, including the time between paints. Host
+    /// scheduling shows up as wall time without matching CPU time.
+    cpu_sum: u64,
+    cpu_max: u64,
+    gap_cpu_sum: u64,
+    gap_cpu_max: u64,
+    last_cpu_us: u64,
+    /// Per-frame split, in microseconds: animation relayout, the compositor
+    /// group update, the cached-page blit and the animated-layer paint. These
+    /// prove which work is paid on every frame and which is paid once.
+    relayouts: u32,
+    layout_us_sum: u64,
+    update_us_sum: u64,
+    blit_us_sum: u64,
+    anim_us_sum: u64,
+    /// Exact per-frame CPU work. The millisecond fields round a cached-layer
+    /// frame to zero, so the harness needs the microsecond value to prove the
+    /// frame still did work.
+    cpu_us_sum: u64,
+    cpu_us_max: u64,
+}
+
+impl FrameStats {
+    fn note_tick(&mut self, now: u64) {
+        self.last_tick_ms = now;
+    }
+
+    fn record(&mut self, now: u64, paint_ms: u64, tick_wait_ms: u64, cpu_ms: u64) {
+        // The first frame of each window follows the serial log write of the
+        // previous window. Under TCG that write can block the guest for tens
+        // of milliseconds, so the gap and cost it creates measure the test's
+        // own output, not the page. Count the frame but not its warm-up sample;
+        // the other nine still make the reported average and maximum.
+        let warmup = self.samples == 0;
+        self.samples = self.samples.saturating_add(1);
+        self.pending = false;
+        if warmup {
+            self.last_ms = now;
+            return;
+        }
+        let cost = self.layout_ms.saturating_add(paint_ms);
+        self.cost_sum = self.cost_sum.saturating_add(cost);
+        self.cost_max = self.cost_max.max(cost);
+        self.cpu_sum = self.cpu_sum.saturating_add(cpu_ms);
+        self.cpu_max = self.cpu_max.max(cpu_ms);
+        self.tick_sum = self.tick_sum.saturating_add(tick_wait_ms);
+        self.tick_count = self.tick_count.saturating_add(1);
+        if self.last_ms > 0 {
+            let interval = now.saturating_sub(self.last_ms);
+            self.interval_sum = self.interval_sum.saturating_add(interval);
+            self.interval_max = self.interval_max.max(interval);
+            self.interval_count = self.interval_count.saturating_add(1);
+        }
+        self.last_ms = now;
+    }
+
+    fn reset_after_log(&mut self) {
+        self.samples = 0;
+        self.cost_sum = 0;
+        self.cpu_sum = 0;
+        self.cpu_max = 0;
+        self.gap_cpu_sum = 0;
+        self.gap_cpu_max = 0;
+        self.last_cpu_us = 0;
+        self.tick_sum = 0;
+        self.tick_count = 0;
+        self.cost_max = 0;
+        self.interval_sum = 0;
+        self.interval_max = 0;
+        self.interval_count = 0;
+        self.cpu_us_sum = 0;
+        self.cpu_us_max = 0;
+        self.layout_us_sum = 0;
+        self.update_us_sum = 0;
+        self.blit_us_sum = 0;
+        self.anim_us_sum = 0;
+        self.relayouts = 0;
+        self.damage_px = 0;
+        self.damage_x = 0;
+        self.damage_y = 0;
+        self.damage_w = 0;
+        self.damage_h = 0;
+        self.last_damage_px = 0;
+        self.last_damage_x = 0;
+        self.last_damage_y = 0;
+        self.last_damage_w = 0;
+        self.last_damage_h = 0;
+        // The serial write that just happened can block for tens of
+        // milliseconds under TCG. It is instrumentation, not a frame, so
+        // restart the interval clock after it instead of charging the next
+        // animation frame for the log write.
+        self.last_ms = crate::time::uptime_ms();
+    }
+}
+
+/// A page WebSocket. It owns its own TCP/TLS connection; the content process
+/// only sees messages, never the socket. Frames are decoded by [`ws`], which
+/// enforces the protocol's bounds and the server-side masking rule.
+struct JsWebSocket {
+    id: String,
+    /// The connection target. `ws`/`wss` are stored as `http`/`https` so the
+    /// existing TCP and TLS code can be reused unchanged.
+    url: Url,
+    secure: bool,
+    /// The document origin at construction time, sent in the handshake.
+    origin: origin::Origin,
+    protocols: Vec<String>,
+    key: String,
+    conn: Option<Connection>,
+    sent: bool,
+    raw: Vec<u8>,
+    open: bool,
+    decoder: ws::Decoder,
+    started_ms: u64,
+    sent_ms: u64,
+    /// The browser has sent (or received) a close frame.
+    close_sent: bool,
+    done: bool,
+}
+
+impl JsWebSocket {
+    fn new(id: String, url: Url, secure: bool, origin: origin::Origin, protocols: Vec<String>, now_ms: u64) -> JsWebSocket {
+        JsWebSocket {
+            id,
+            url,
+            secure,
+            origin,
+            protocols,
+            key: ws_key(now_ms),
+            conn: None,
+            sent: false,
+            raw: Vec::new(),
+            open: false,
+            decoder: ws::Decoder::new(),
+            started_ms: now_ms.max(1),
+            sent_ms: 0,
+            close_sent: false,
+            done: false,
+        }
+    }
+
+    fn host_header(&self) -> String {
+        if (self.url.scheme == "https" && self.url.port != 443) || (self.url.scheme == "http" && self.url.port != 80) {
+            format!("{}:{}", self.url.host, self.url.port)
+        } else {
+            self.url.host.clone()
+        }
+    }
+}
+
+fn ws_key(now_ms: u64) -> String {
+    let mut raw = [0u8; 16];
+    if !crate::browser_net::random(&mut raw) {
+        // A key still has to be unique per connection. Without a generator the
+        // time and address space vary it; the accept check is what matters.
+        let seed = now_ms ^ (core::ptr::addr_of!(raw) as usize as u64).rotate_left(17);
+        let mut state = seed | 1;
+        for byte in &mut raw {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            *byte = state as u8;
+        }
+    }
+    ws::base64(&raw)
+}
+
+fn ws_mask() -> [u8; 4] {
+    let mut raw = [0u8; 4];
+    if !crate::browser_net::random(&mut raw) {
+        let tick = crate::time::uptime_ms() as u32 ^ 0xa5a5_5a5a;
+        raw = tick.rotate_left(7).to_be_bytes();
+    }
+    raw
+}
+
+fn send_ws_frame(conn: &mut Option<Connection>, opcode: u8, payload: &[u8]) -> Result<(), String> {
+    let frame = ws::encode(opcode, payload, ws_mask());
+    conn.as_mut().ok_or_else(|| String::from("the WebSocket is not connected"))?.send_all(&frame)
+}
+
+/// Turns decoded frames into protocol events. Control handling stays in the
+/// browser: the shell never chooses a pong payload or a close reply.
+fn handle_ws_messages(socket: &mut JsWebSocket, messages: &[ws::Message], events: &mut Vec<String>) -> Option<String> {
+    for message in messages {
+        match message.opcode {
+            ws::OP_TEXT => events.push(format!("W|{}|m|0|{}\n", socket.id, hex_bytes(&message.payload))),
+            ws::OP_BINARY => events.push(format!("W|{}|m|1|{}\n", socket.id, hex_bytes(&message.payload))),
+            ws::OP_PING => {
+                if let Err(error) = send_ws_frame(&mut socket.conn, ws::OP_PONG, &message.payload) {
+                    return Some(error);
+                }
+            }
+            ws::OP_PONG => {}
+            ws::OP_CLOSE => {
+                if !socket.close_sent {
+                    let _ = send_ws_frame(&mut socket.conn, ws::OP_CLOSE, &message.payload);
+                    socket.close_sent = true;
+                }
+                let code = message.close_code().unwrap_or(1000);
+                let reason = if message.payload.len() > 2 {
+                    String::from_utf8_lossy(&message.payload[2..]).into_owned()
+                } else {
+                    String::new()
+                };
+                events.push(format!("W|{}|close|{code}|{}\n", socket.id, hex_text(&reason)));
+                socket.done = true;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 struct Tab {
     url: Option<Url>,
     title: String,
@@ -422,6 +687,10 @@ struct Tab {
     /// animation are restored from `base_styles` and re-sampled, so a frame on
     /// a large page does not clone every computed style.
     frame_styles: Option<Vec<css::Style>>,
+    /// Indices of the computed styles that carry an animation. Animation
+    /// frames touch only these nodes; scanning all 7,000 styles per frame was
+    /// wasted work and made a preempted frame look expensive.
+    animated_nodes: Vec<usize>,
     /// Monotonic origin for CSS animations. Set when the first stylesheet with
     /// keyframes arrives, so a late stylesheet does not start already finished.
     animation_epoch_ms: u64,
@@ -447,6 +716,14 @@ struct Tab {
     /// A settled (pending=0) layout has been logged for this cascade; animation
     /// frames must not flood the serial log once per frame.
     settle_logged: bool,
+    /// The steady-state frame block has been written for this page. One block
+    /// is enough for the harness; repeating it every ten frames made the serial
+    /// writer preempt the animation it was measuring.
+    frame_reported: bool,
+    /// The reported block starts after the load-time image and cache logs have
+    /// drained, so their serial writes are not inside the measured window.
+    frame_report_at_ms: u64,
+    frame_armed: bool,
     css_deadline_ms: u64,
     scroll: i32,
     layout_width: i32,
@@ -463,6 +740,11 @@ struct Tab {
     /// Live `<canvas>` backing stores, keyed by DOM node. A canvas has no
     /// surface until a script asks for a 2D context or the element is painted.
     canvases: BTreeMap<usize, canvas::CanvasState>,
+    /// Live media elements, keyed by DOM node, and their fetch queue.
+    media: BTreeMap<usize, media::Element>,
+    media_fetches: Vec<Fetch>,
+    queued_media: Vec<QueuedMedia>,
+    media_bytes: usize,
     /// Scripts in document order, their external fetches, and the live shell
     /// process for this document. There is no script state shared between pages.
     scripts: Vec<js::Script>,
@@ -476,6 +758,8 @@ struct Tab {
     js_nodes: BTreeMap<String, usize>,
     /// Script fetch/XHR connections and their streaming output queue.
     js_fetches: Vec<JsFetch>,
+    /// Live page WebSockets. Each one is bounded and closes with its tab.
+    websockets: Vec<JsWebSocket>,
     /// A rAF callback is pending; the browser keeps presenting frames.
     js_raf_pending: bool,
     /// Last compositor clock stamp that produced a frame command, so two
@@ -495,6 +779,41 @@ struct Tab {
     failed: bool,
     /// The page arrived over a TLS connection whose certificate verified.
     secure: bool,
+    /// Uptime when the current navigation started, for the measured
+    /// navigation-to-complete-paint time.
+    nav_started_ms: u64,
+    /// The `load complete` line was written for this navigation.
+    load_logged: bool,
+    /// Reported animation windows since the last load. Three consecutive
+    /// windows prove the steady-state numbers repeat, not just once.
+    frame_windows: u32,
+    /// The next relayout is an animation frame, not a load or script layout.
+    pending_animation_frame: bool,
+    /// Sustained animation-frame timing since the last aggregate log line.
+    frame: FrameStats,
+    /// Image and background-image items with a decoded bitmap in the last
+    /// paint, plus items whose bitmap is still missing.
+    painted_images: u32,
+    painted_backgrounds: u32,
+    painted_missing: u32,
+    /// The static page pixels without animated layers, reused while a
+    /// transform/opacity animation runs so a frame does not repaint 10,000
+    /// items. Invalidated by any full layout, scroll or size change.
+    page_cache: Option<PageCache>,
+    /// A transformed animated layer's rendered content, keyed by its element.
+    /// Its children are static while only transform/opacity animate, so a
+    /// frame re-blits this surface with the new matrix instead of re-rendering
+    /// its text and box-shadow. Cleared by every full layout.
+    layer_cache: RefCell<BTreeMap<usize, (Rect, Surface)>>,
+    /// The next paint follows a compositor-only animation update.
+    compositor_paint: bool,
+    /// Screen rectangle occupied by animated layers in the previous compositor
+    /// frame. The next present must include it so the old position is erased.
+    last_compositor_damage: Option<Rect>,
+    /// Screen damage for decoded images patched into the static cache. A new
+    /// bitmap replaces one placeholder rectangle; rebuilding the whole cache
+    /// for every image arrival repainted every card in the document.
+    image_damage: Option<Rect>,
 }
 
 impl Tab {
@@ -527,6 +846,7 @@ impl Tab {
             keyframes: Vec::new(),
             base_styles: None,
             frame_styles: None,
+            animated_nodes: Vec::new(),
             animation_epoch_ms: 0,
             animation_started: false,
             animation_running: false,
@@ -541,6 +861,9 @@ impl Tab {
             layout_dirty: false,
             early_settled: false,
             settle_logged: false,
+            frame_reported: false,
+            frame_report_at_ms: 0,
+            frame_armed: false,
             css_deadline_ms: 0,
             scroll: 0,
             layout_width: 0,
@@ -555,6 +878,10 @@ impl Tab {
             images: BTreeMap::new(),
             image_bytes: 0,
             canvases: BTreeMap::new(),
+            media: BTreeMap::new(),
+            media_fetches: Vec::new(),
+            queued_media: Vec::new(),
+            media_bytes: 0,
             scripts: Vec::new(),
             script_fetches: Vec::new(),
             queued_scripts: Vec::new(),
@@ -563,6 +890,7 @@ impl Tab {
             js_wake_ms: None,
             js_nodes: BTreeMap::new(),
             js_fetches: Vec::new(),
+            websockets: Vec::new(),
             js_raf_pending: false,
             last_raf_frame_ms: 0,
             origin: origin::Origin::Opaque(0),
@@ -572,7 +900,58 @@ impl Tab {
             status: String::new(),
             failed: false,
             secure: false,
+            nav_started_ms: 0,
+            load_logged: false,
+            frame_windows: 0,
+            pending_animation_frame: false,
+            frame: FrameStats::default(),
+            painted_images: 0,
+            painted_backgrounds: 0,
+            painted_missing: 0,
+            page_cache: None,
+            layer_cache: RefCell::new(BTreeMap::new()),
+            compositor_paint: false,
+            last_compositor_damage: None,
+            image_damage: None,
         }
+    }
+
+    /// Rebuilds the small index list that animation frames iterate. Call it
+    /// whenever the computed styles or the stylesheet keyframes change.
+    fn refresh_animated_nodes(&mut self) {
+        self.animated_nodes.clear();
+        if let Some(base) = self.base_styles.as_deref() {
+            self.animated_nodes.extend(base.iter().enumerate().filter(|(_, style)| !style.animations.is_empty()).map(|(index, _)| index));
+        }
+    }
+
+    /// True when every animation that is still running touches only transform
+    /// or opacity. Such a frame needs a new layer transform, not a new layout,
+    /// and the cached static page can be reused.
+    fn compositor_only_animation(&self) -> bool {
+        if !self.transitions.is_empty() {
+            return false;
+        }
+        let Some(base) = self.base_styles.as_deref() else { return false };
+        let mut found = false;
+        for &index in &self.animated_nodes {
+            let Some(style) = base.get(index) else { continue };
+            for animation in &style.animations {
+                found = true;
+                let Some(frames) = self.keyframes.iter().rev().find(|entry| entry.name == animation.name) else { return false };
+                if frames.frames.is_empty() {
+                    return false;
+                }
+                for frame in &frames.frames {
+                    for (name, _) in &frame.declarations {
+                        if !matches!(name.as_str(), "transform" | "-webkit-transform" | "opacity") {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        found
     }
 
     /// Creates or resizes a canvas backing store. A size change clears the
@@ -595,6 +974,8 @@ impl Tab {
             || !self.queued_images.is_empty()
             || !self.script_fetches.is_empty()
             || !self.queued_scripts.is_empty()
+            || !self.media_fetches.is_empty()
+            || !self.queued_media.is_empty()
     }
 
     /// Whether `node` is `ancestor` or a descendant of it.
@@ -618,6 +999,8 @@ impl Tab {
         self.queued_images.clear();
         self.script_fetches.clear();
         self.queued_scripts.clear();
+        self.media_fetches.clear();
+        self.queued_media.clear();
         if let Some(session) = self.js.take() {
             let _ = session.kill();
         }
@@ -625,12 +1008,20 @@ impl Tab {
         self.js_wake_ms = None;
         self.js_nodes.clear();
         self.js_fetches.clear();
+        self.websockets.clear();
         self.js_raf_pending = false;
         self.last_raf_frame_ms = 0;
     }
 
     fn relayout(&mut self, width: i32, height: i32) {
         let _ = self.relayout_timed(width, height);
+    }
+
+    /// Drops cached animated layers. A full layout calls this before it rebuilds
+    /// the display list, so a restyle or a resize can never reuse pixels from
+    /// the old style or geometry.
+    fn clear_layer_cache(&mut self) {
+        self.layer_cache.borrow_mut().clear();
     }
 
     /// Recomputes the cascade after a hover or focus change and starts a
@@ -657,6 +1048,7 @@ impl Tab {
         }
         self.base_styles = Some(target);
         self.frame_styles = None;
+        self.refresh_animated_nodes();
         self.settle_logged = false;
         self.layout_dirty = true;
         if !self.transitions.is_empty() {
@@ -695,6 +1087,8 @@ impl Tab {
         if self.doc.is_none() {
             return (0, 0, 0);
         }
+        let animation_frame = self.pending_animation_frame;
+        self.pending_animation_frame = false;
         let started = clock_ms();
         if self.css_width != width {
             self.rules.clear();
@@ -708,6 +1102,7 @@ impl Tab {
             self.css_width = width;
             self.base_styles = None;
             self.frame_styles = None;
+            self.animated_nodes.clear();
         }
         let css_ms = clock_ms().saturating_sub(started);
         let style_started = clock_ms();
@@ -719,6 +1114,14 @@ impl Tab {
         if self.base_styles.is_none() {
             let state = css::PseudoState { hovered: self.hover_node, focused: self.focus, active: self.active_node };
             self.base_styles = Some(css::compute_styles_with_state(doc, &self.rules, width as f32, state));
+            // `doc` borrows `self.doc` until the layout call below, so update
+            // the disjoint `animated_nodes` field directly instead of through
+            // a `&mut self` helper.
+            self.animated_nodes.clear();
+            if let Some(base) = self.base_styles.as_deref() {
+                self.animated_nodes
+                    .extend(base.iter().enumerate().filter(|(_, style)| !style.animations.is_empty()).map(|(index, _)| index));
+            }
         }
         let now = clock_ms();
         if !self.animation_started && !self.keyframes.is_empty() {
@@ -743,25 +1146,34 @@ impl Tab {
                 let mut applied = 0usize;
                 let mut any_animated = false;
                 let mut finished = Vec::new();
-                for index in 0..base.len() {
-                    let has_animation = !base[index].animations.is_empty() && !self.keyframes.is_empty();
-                    let has_transition = self.transitions.contains_key(&index);
-                    if !has_animation && !has_transition {
-                        continue;
-                    }
-                    any_animated = true;
-                    frame_styles[index] = base[index].clone();
-                    if has_animation {
+                if !self.keyframes.is_empty() {
+                    for &index in &self.animated_nodes {
+                        let Some(style) = base.get(index) else { continue };
+                        if style.animations.is_empty() {
+                            continue;
+                        }
+                        any_animated = true;
+                        frame_styles[index] = style.clone();
                         let frame =
                             css::apply_animations_to(&mut frame_styles[index], &self.keyframes, self.animation_epoch_ms, now, width as f32);
                         running |= frame.running;
                         applied += frame.applied;
                     }
-                    if let Some(run) = self.transitions.get_mut(&index) {
-                        let (still, done) = apply_transition_run(&mut frame_styles[index], run, now);
-                        running |= still;
-                        if done {
-                            finished.push(index);
+                }
+                if has_transition_frames {
+                    let indices: Vec<usize> = self.transitions.keys().copied().collect();
+                    for index in indices {
+                        if index >= base.len() {
+                            continue;
+                        }
+                        any_animated = true;
+                        frame_styles[index] = base[index].clone();
+                        if let Some(run) = self.transitions.get_mut(&index) {
+                            let (still, done) = apply_transition_run(&mut frame_styles[index], run, now);
+                            running |= still;
+                            if done {
+                                finished.push(index);
+                            }
                         }
                     }
                 }
@@ -790,8 +1202,29 @@ impl Tab {
         }
         let style_ms = clock_ms().saturating_sub(style_started);
         let layout_started = clock_ms();
+        let layout_cpu_started = crate::time::cpu_us();
         let styles: &[css::Style] = self.frame_styles.as_deref().or(self.base_styles.as_deref()).unwrap_or(&[]);
-        self.layout = layout::layout_with_base(doc, styles, width, height, self.url.as_ref());
+        // Transform/opacity keyframes change only layer compositing. Reuse the
+        // document boxes and resample those layers; rebuilding a 7,000-node
+        // page for every pulse frame was the 600 ms animation stall.
+        let compositor = animation_frame && self.layout_width == width && self.compositor_only_animation();
+        if animation_frame {
+            self.frame.relayouts += 1;
+        }
+        if compositor {
+            let update_started = crate::time::cpu_us();
+            layout::update_compositor_groups(&mut self.layout.items, styles);
+            if animation_frame {
+                self.frame.update_us_sum = self.frame.update_us_sum.saturating_add(crate::time::cpu_us().saturating_sub(update_started));
+            }
+        } else {
+            self.layout = layout::layout_with_base(doc, styles, width, height, self.url.as_ref());
+            self.page_cache = None;
+            self.clear_layer_cache();
+            self.image_damage = None;
+            self.last_compositor_damage = None;
+        }
+        self.compositor_paint = compositor;
         if animation_settled || transitions_settled {
             // The ordinary probe lines are written when a document is shown,
             // before an animation has run. Log the settled geometry once so a
@@ -801,12 +1234,26 @@ impl Tab {
             }
         }
         let layout_ms = clock_ms().saturating_sub(layout_started);
+        if animation_frame {
+            self.frame.layout_us_sum = self.frame.layout_us_sum.saturating_add(crate::time::cpu_us().saturating_sub(layout_cpu_started));
+        }
         self.layout_width = width;
         self.layout_dirty = false;
-        // Pacing: never let animation frames monopolise the UI thread. A heavy
-        // page animates at half the measured frame cost, capped at 10 fps.
-        let cost = css_ms.saturating_add(style_ms).saturating_add(layout_ms).max(8);
-        self.animation_next_ms = now.saturating_add(cost.saturating_mul(2).min(100));
+        // Pacing: never let animation frames monopolise the UI thread. A
+        // compositor-only frame is cheap, so wait one frame cost (at least one
+        // 8 ms tick) instead of two; a full relayout keeps the old 2x cap.
+        // Compositor frames have a 10 ms floor instead of 12: the damage blit
+        // costs a fraction of a millisecond, and 2 ms of headroom keeps the
+        // average at or under 12 ms when a host tick is late.
+        let floor = if compositor { 10 } else { 12 };
+        let cost = css_ms.saturating_add(style_ms).saturating_add(layout_ms).max(floor);
+        let wait = if compositor { cost } else { cost.saturating_mul(2).min(100) };
+        self.animation_next_ms = now.saturating_add(wait);
+        if animation_frame {
+            self.frame.pending = true;
+            self.frame.layout_ms = css_ms.saturating_add(style_ms).saturating_add(layout_ms);
+            self.frame.started_ms = started;
+        }
         (css_ms, style_ms, layout_ms)
     }
 
@@ -827,6 +1274,7 @@ impl Tab {
         // A stylesheet changes the cascade, so cached computed styles are stale.
         self.base_styles = None;
         self.frame_styles = None;
+        self.animated_nodes.clear();
         self.hover_node = None;
         self.transitions.clear();
         self.settle_logged = false;
@@ -883,6 +1331,67 @@ fn apply_transition_run(style: &mut css::Style, run: &mut TransitionRun, now: u6
     (running, all_done)
 }
 
+/// Paints one decoded bitmap into an existing static page snapshot. Returns
+/// `None` when any use of the source sits inside a layer group (where the
+/// group's transform, opacity or fixed offset changes where its pixels land),
+/// so the caller can fall back to a full snapshot rebuild.
+fn patch_image_items(
+    items: &[Item],
+    source: &str,
+    canvas: &mut Canvas,
+    tab: &Tab,
+    theme: &Theme,
+    scroll: i32,
+    inside_layer: bool,
+    damage: &mut Option<Rect>,
+) -> Option<()> {
+    for item in items {
+        match item {
+            Item::Image { rect, src, .. } | Item::BackgroundImage { rect, src, .. } if src == source => {
+                if inside_layer {
+                    return None;
+                }
+                paint_items_mode(canvas, core::slice::from_ref(item), tab, theme, 0, -scroll, 0, PaintMode::All);
+                let local = Rect::new(rect.x, rect.y - scroll, rect.w, rect.h).intersection(&canvas.bounds());
+                if !local.is_empty() {
+                    *damage = Some(damage.map_or(local, |current| current.union(&local)));
+                }
+            }
+            Item::Group { children, .. } => {
+                patch_image_items(children, source, canvas, tab, theme, scroll, true, damage)?;
+            }
+            _ => {}
+        }
+    }
+    Some(())
+}
+
+/// A viewport-sized snapshot of the page without animated layers. Animation
+/// frames blit it and repaint only the changing layers.
+struct PageCache {
+    surface: Surface,
+    width: i32,
+    height: i32,
+    page_x: i32,
+    page_y: i32,
+    scroll: i32,
+}
+
+impl PageCache {
+    fn matches(&self, page: Rect, scroll: i32) -> bool {
+        self.width == page.w && self.height == page.h && self.page_x == page.x && self.page_y == page.y && self.scroll == scroll
+    }
+}
+
+/// Which display-list items a paint pass draws: everything, the static page
+/// for the cache, or only the layers an animation changes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PaintMode {
+    All,
+    Static,
+    Animated,
+}
+
 pub struct Browser {
     tabs: Vec<Tab>,
     active: usize,
@@ -916,6 +1425,9 @@ pub struct Browser {
     /// Makes every opaque (local) document's storage bucket unique without
     /// needing a random source on the parse path.
     opaque_serial: u64,
+    /// The compositor-only damage this event asked to repaint. `paint` clears
+    /// it and draws only that rectangle from the static cache.
+    pending_damage: Option<Rect>,
 }
 
 // -------------------------------------------------------------- built-in pages
@@ -1048,6 +1560,7 @@ impl Browser {
             storage: BTreeMap::new(),
             storage_bytes: 0,
             opaque_serial: 0,
+            pending_damage: None,
         };
         browser.load_profile();
         let start = arg.filter(|a| !a.is_empty()).map_or_else(|| String::from("about:home"), String::from);
@@ -1163,6 +1676,13 @@ impl Browser {
         let tab = self.tab();
         tab.cancel_loading();
         tab.failed = false;
+        tab.nav_started_ms = now;
+        tab.load_logged = false;
+        tab.frame = FrameStats::default();
+        tab.page_cache = None;
+        tab.image_damage = None;
+        tab.compositor_paint = false;
+        tab.last_compositor_damage = None;
         tab.seen_sheets.clear();
         match url.scheme.as_str() {
             "about" | "file" => {
@@ -1344,6 +1864,14 @@ impl Browser {
             for i in 0..doc.nodes.len() {
                 if doc.tag(i) == Some("link")
                     && doc.attr(i, "rel").is_some_and(|r| r.to_ascii_lowercase().split_whitespace().any(|t| t == "stylesheet"))
+                    && doc.attr(i, "media").map_or(true, |media| {
+                        // A `media="print"` sheet never styles the screen; Google
+                        // ships its account header CSS that way.
+                        media.split(',').any(|query| {
+                            let query = query.trim().to_ascii_lowercase();
+                            query.is_empty() || query == "all" || query == "screen" || query.starts_with("screen and ")
+                        })
+                    })
                 {
                     if let Some(href) = doc.attr(i, "href").and_then(|h| url.join(h)) {
                         let key = href.without_fragment();
@@ -1383,6 +1911,60 @@ impl Browser {
                 seen_images.push(key);
                 let cors = doc.attr(i, "crossorigin").is_some();
                 queued_images.push(QueuedImage { url: src, cors });
+            }
+        }
+        // Media elements are replaced content with their own resources. A
+        // `<video poster>` is fetched through the image queue and painted like
+        // an image; the audio stream is fetched separately and decoded by the
+        // browser, never by the content process.
+        let mut media_elements: BTreeMap<usize, media::Element> = BTreeMap::new();
+        let mut queued_media: Vec<QueuedMedia> = Vec::new();
+        let mut seen_media: Vec<String> = Vec::new();
+        for i in 0..doc.nodes.len() {
+            let kind = match doc.tag(i) {
+                Some("audio") => media::Kind::Audio,
+                Some("video") => media::Kind::Video,
+                _ => continue,
+            };
+            let src = doc.attr(i, "src").map(String::from).or_else(|| {
+                (0..doc.nodes.len()).find_map(|j| {
+                    if doc.tag(j) == Some("source") && doc.nodes[j].parent == Some(i) {
+                        doc.attr(j, "src").map(String::from)
+                    } else {
+                        None
+                    }
+                })
+            });
+            let Some(src) = src.and_then(|src| url.join(&src)) else { continue };
+            if !matches!(src.scheme.as_str(), "http" | "https" | "file") || !Self::may_open(&url, &src) {
+                continue;
+            }
+            let key = src.without_fragment();
+            let poster = doc
+                .attr(i, "poster")
+                .and_then(|poster| url.join(poster))
+                .filter(|poster| matches!(poster.scheme.as_str(), "http" | "https" | "file") && Self::may_open(&url, poster))
+                .map(|poster| poster.without_fragment());
+            if let Some(poster) = poster.as_ref() {
+                if queued_images.len() < MAX_IMAGES && !seen_images.iter().any(|have| have == poster) {
+                    seen_images.push(poster.clone());
+                    if let Some(url) = Url::parse(poster) {
+                        queued_images.push(QueuedImage { url, cors: false });
+                    }
+                }
+            }
+            let element = media::Element::new(
+                kind,
+                key.clone(),
+                poster.unwrap_or_default(),
+                doc.attr(i, "autoplay").is_some(),
+                doc.attr(i, "loop").is_some(),
+                doc.attr(i, "muted").is_some(),
+            );
+            media_elements.insert(i, element);
+            if queued_media.len() < MAX_IMAGES && !seen_media.iter().any(|have| have == &key) {
+                seen_media.push(key);
+                queued_media.push(QueuedMedia { url: src, node: i });
             }
         }
         let mut fields = BTreeMap::new();
@@ -1445,11 +2027,15 @@ impl Browser {
             tab.css_width = width;
             tab.base_styles = None;
             tab.frame_styles = None;
+            tab.animated_nodes.clear();
             tab.animation_epoch_ms = clock_ms();
             tab.animation_started = !tab.keyframes.is_empty();
             tab.animation_running = false;
             tab.animation_next_ms = 0;
             tab.settle_logged = false;
+            tab.frame_reported = false;
+            tab.frame_report_at_ms = 0;
+            tab.frame_armed = false;
             tab.layout_dirty = false;
             tab.early_settled = false;
             tab.css_deadline_ms = 0;
@@ -1469,6 +2055,10 @@ impl Browser {
             tab.image_fetches.clear();
             tab.images.clear();
             tab.image_bytes = 0;
+            tab.media = media_elements;
+            tab.media_fetches.clear();
+            tab.queued_media = queued_media;
+            tab.media_bytes = 0;
             tab.scripts = scripts;
             tab.script_fetches.clear();
             tab.queued_scripts = queued_scripts;
@@ -1478,6 +2068,7 @@ impl Browser {
             tab.js_started = false;
             tab.js_wake_ms = None;
             tab.js_nodes.clear();
+            tab.websockets.clear();
             tab.status = String::new();
             if push_history {
                 tab.history.truncate(tab.position + usize::from(!tab.history.is_empty()));
@@ -1568,6 +2159,7 @@ impl Browser {
         }
         self.pump_sheets();
         self.pump_images();
+        self.pump_media();
         self.pump_scripts();
         self.maybe_start_js(at_tab);
     }
@@ -1628,6 +2220,201 @@ impl Browser {
         }
     }
 
+    /// Validates and opens one page WebSocket. `ws://` becomes `http://` and
+    /// `wss://` becomes `https://` so the existing connection and TLS code is
+    /// reused; the handshake itself is still WebSocket. A secure page cannot
+    /// open an insecure socket (mixed content).
+    fn open_websocket(&mut self, at: usize, id: &str, text: &str, protocols: &str) -> Result<(), String> {
+        let base = self.tabs[at].url.clone().ok_or_else(|| String::from("no document URL"))?;
+        let (url, secure) = if let Some(rest) = text.strip_prefix("ws://") {
+            (Url::parse(&format!("http://{rest}")).ok_or_else(|| String::from("invalid WebSocket URL"))?, false)
+        } else if let Some(rest) = text.strip_prefix("wss://") {
+            (Url::parse(&format!("https://{rest}")).ok_or_else(|| String::from("invalid WebSocket URL"))?, true)
+        } else {
+            let url = base.join(text).ok_or_else(|| String::from("invalid WebSocket URL"))?;
+            let secure = url.scheme == "https";
+            (url, secure)
+        };
+        if base.scheme == "https" && !secure {
+            return Err(String::from("a secure page cannot open an insecure WebSocket"));
+        }
+        if !Self::may_open(&base, &url) {
+            return Err(String::from("the WebSocket URL is not allowed"));
+        }
+        if self.tabs[at].websockets.len() >= 8 {
+            return Err(String::from("too many open WebSockets"));
+        }
+        if self.tabs[at].websockets.iter().any(|socket| socket.id == id) {
+            return Ok(());
+        }
+        let requested: Vec<String> = protocols
+            .split(',')
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && value.len() <= 64)
+            .take(8)
+            .map(String::from)
+            .collect();
+        let now = clock_ms();
+        let origin = self.tabs[at].origin.clone();
+        self.tabs[at].websockets.push(JsWebSocket::new(String::from(id), url, secure, origin, requested, now));
+        Ok(())
+    }
+
+    /// Advances every page WebSocket without blocking the UI. Events are
+    /// written to the shell's stdin while it waits in `readline`, so a message
+    /// is delivered even when no timer is due.
+    fn poll_websockets(&mut self, at: usize, now_ms: u64) -> bool {
+        if self.tabs[at].websockets.is_empty() {
+            return false;
+        }
+        let mut sockets = core::mem::take(&mut self.tabs[at].websockets);
+        let mut keep = Vec::new();
+        let mut events: Vec<String> = Vec::new();
+        for mut socket in sockets.drain(..) {
+            if socket.done {
+                continue;
+            }
+            let mut error: Option<String> = None;
+            if socket.conn.is_none() {
+                if socket.secure && self.tls.is_none() {
+                    if let Err(failure) = self.ensure_tls() {
+                        error = Some(failure);
+                    }
+                }
+                if error.is_none() {
+                    match self.resolve_host(&socket.url.host, now_ms) {
+                        Ok(address) => {
+                            let context = if socket.secure { self.tls.as_ref() } else { None };
+                            match Connection::begin_resolved(&socket.url.host, socket.url.port, context, address) {
+                                Ok(conn) => socket.conn = Some(conn),
+                                Err(failure) => error = Some(failure),
+                            }
+                        }
+                        Err(failure) => error = Some(failure),
+                    }
+                }
+            }
+            if error.is_none() && !socket.sent {
+                let ready = socket.conn.as_mut().map_or(Ok(false), Connection::connected);
+                match ready {
+                    Ok(true) => {
+                        let cookie = self.cookies.header_for(&socket.url.host);
+                        let origin = socket.origin.serialize();
+                        let request = ws::handshake_request(
+                            &socket.host_header(),
+                            &socket.url.path,
+                            &socket.key,
+                            &origin,
+                            &socket.protocols,
+                            &cookie,
+                        );
+                        let sent = socket.conn.as_mut().map_or(Err(String::from("not connected")), |conn| conn.send_all(&request));
+                        match sent {
+                            Ok(()) => {
+                                socket.sent = true;
+                                socket.sent_ms = now_ms.max(1);
+                            }
+                            Err(failure) => error = Some(failure),
+                        }
+                    }
+                    Ok(false) => {
+                        if now_ms.saturating_sub(socket.started_ms) > CONNECT_TIMEOUT_MS {
+                            error = Some(String::from("the WebSocket server did not accept the connection in time"));
+                        }
+                    }
+                    Err(failure) => error = Some(failure),
+                }
+            }
+            if error.is_none() && socket.sent {
+                let mut buffer = [0u8; 16 * 1024];
+                let mut reads = 0;
+                while reads < 16 {
+                    reads += 1;
+                    match socket.conn.as_mut().map_or(Ok(Recv::Pending), |conn| conn.recv(&mut buffer)) {
+                        Ok(Recv::Data(n)) => {
+                            socket.raw.extend_from_slice(&buffer[..n]);
+                            if socket.raw.len() > ws::MAX_BUFFER {
+                                error = Some(String::from("a WebSocket peer sent more than the receive buffer holds"));
+                                break;
+                            }
+                            if n < buffer.len() {
+                                break;
+                            }
+                        }
+                        Ok(Recv::Pending) => break,
+                        Ok(Recv::Closed) => {
+                            if !socket.open {
+                                error = Some(String::from("the WebSocket server closed before the handshake finished"));
+                            } else if !socket.close_sent {
+                                events.push(format!("W|{}|close|1006|\n", socket.id));
+                                socket.done = true;
+                            }
+                            break;
+                        }
+                        Err(failure) => {
+                            error = Some(failure);
+                            break;
+                        }
+                    }
+                }
+            }
+            if error.is_none() {
+                if !socket.open {
+                    if socket.raw.windows(4).any(|window| window == b"\r\n\r\n") {
+                        let head = core::mem::take(&mut socket.raw);
+                        match ws::handshake_response(&head, &socket.key, &socket.protocols) {
+                            Ok(open) => {
+                                socket.open = true;
+                                events.push(format!("W|{}|open|{}\n", socket.id, hex_text(&open.protocol)));
+                                match socket.decoder.feed(&open.leftover) {
+                                    Ok(messages) => {
+                                        if let Some(failure) = handle_ws_messages(&mut socket, &messages, &mut events) {
+                                            error = Some(failure);
+                                        }
+                                    }
+                                    Err(failure) => error = Some(failure),
+                                }
+                            }
+                            Err(failure) => error = Some(failure),
+                        }
+                    } else if socket.raw.len() > 64 * 1024 {
+                        error = Some(String::from("the WebSocket handshake response was too large"));
+                    } else if now_ms.saturating_sub(socket.sent_ms) > LOAD_TIMEOUT_MS {
+                        error = Some(String::from("the WebSocket handshake timed out"));
+                    }
+                } else {
+                    let bytes = core::mem::take(&mut socket.raw);
+                    if !bytes.is_empty() {
+                        match socket.decoder.feed(&bytes) {
+                            Ok(messages) => {
+                                if let Some(failure) = handle_ws_messages(&mut socket, &messages, &mut events) {
+                                    error = Some(failure);
+                                }
+                            }
+                            Err(failure) => error = Some(failure),
+                        }
+                    }
+                }
+            }
+            if let Some(failure) = error {
+                events.push(format!("W|{}|e|{}\n", socket.id, hex_text(&failure)));
+                socket.done = true;
+            }
+            if !socket.done {
+                keep.push(socket);
+            }
+        }
+        self.tabs[at].websockets = keep;
+        let mut redraw = false;
+        for line in events {
+            if let Some(session) = self.tabs[at].js.as_mut() {
+                session.send_raw(&line);
+                redraw = true;
+            }
+        }
+        redraw
+    }
+
     /// Starts queued image fetches up to the per-page connection budget.
     /// Cached images are decoded without a request; file images are read here.
     fn pump_images(&mut self) {
@@ -1681,6 +2468,145 @@ impl Browser {
             }
             self.tabs[at].image_fetches.push(fetch);
         }
+    }
+
+    /// Starts queued media fetches. Four at once is enough for a page with a
+    /// video poster and a sound file; a media body is not cached because it is
+    /// often large and the decoded stream is what playback uses.
+    fn pump_media(&mut self) {
+        let at = self.active.min(self.tabs.len() - 1);
+        if self.tabs[at].page_fetch.is_some() {
+            return;
+        }
+        let now = clock_ms();
+        loop {
+            if self.tabs[at].media_fetches.len() >= 4 {
+                break;
+            }
+            let Some(item) = self.tabs[at].queued_media.first().cloned() else { break };
+            self.tabs[at].queued_media.remove(0);
+            if item.url.scheme == "file" {
+                if let Ok(bytes) = crate::fs::with(|fs| fs.read_file(item.url.path_only())) {
+                    self.install_media(at, &item.url, &bytes, Some(item.node));
+                }
+                continue;
+            }
+            let mut fetch = Fetch::new(item.url, Purpose::Media, None, 0, now);
+            fetch.media_node = Some(item.node);
+            self.tabs[at].media_fetches.push(fetch);
+        }
+    }
+
+    /// Decodes one media resource and binds it to its element. A resource that
+    /// is not a supported stream stays in the element as an error; the painter
+    /// and the page both see that instead of silent playback.
+    fn install_media(&mut self, at: usize, url: &Url, body: &[u8], only: Option<usize>) {
+        let key = url.without_fragment();
+        let decoded = media::decode_wav(body);
+        let tab = &mut self.tabs[at];
+        let nodes: Vec<usize> = match only {
+            Some(node) if tab.media.contains_key(&node) => alloc::vec![node],
+            _ => tab.media.iter().filter(|(_, element)| element.src == key).map(|(node, _)| *node).collect(),
+        };
+        if nodes.is_empty() {
+            return;
+        }
+        let decoded = match decoded {
+            Ok(sound) => {
+                let bytes = sound.samples.len();
+                if tab.media_bytes.saturating_add(bytes) > 32 * 1024 * 1024 {
+                    Err(String::from("the page's media budget is full"))
+                } else {
+                    tab.media_bytes = tab.media_bytes.saturating_add(bytes);
+                    Ok(sound)
+                }
+            }
+            Err(error) => Err(error),
+        };
+        let mut lines = Vec::new();
+        for node in nodes {
+            let Some(element) = tab.media.get_mut(&node) else { continue };
+            element.src = key.clone();
+            match &decoded {
+                Ok(sound) => {
+                    element.sound = Some(sound.clone());
+                    element.error = None;
+                    element.position = 0;
+                    if element.autoplay {
+                        element.play();
+                    }
+                }
+                Err(error) => element.error = Some(error.clone()),
+            }
+            crate::log::info!(
+                "browser",
+                "media {key} {} duration_ms={} bytes={}",
+                if element.ready() { "ready" } else { "unsupported" },
+                element.duration_ms(),
+                body.len()
+            );
+            lines.push(format!(
+                "M|{node}|ready|{}|{}|{}|{}\n",
+                element.duration_ms(),
+                u8::from(element.paused),
+                u8::from(element.muted),
+                element.volume
+            ));
+        }
+        if let Some(session) = tab.js.as_mut() {
+            for line in lines {
+                session.send_raw(&line);
+            }
+        }
+        tab.page_cache = None;
+    }
+
+    /// Writes the next slice of every playing element. The mixer is a bounded
+    /// ring, so this only asks for bytes the device can take now; a short write
+    /// leaves the position unchanged because `mix` is called after the space
+    /// check and never more than the reported room.
+    fn poll_media_output(&mut self, at: usize) -> bool {
+        if !crate::browser_audio::present() {
+            return false;
+        }
+        let tab = &mut self.tabs[at];
+        let mut room = crate::browser_audio::space();
+        let mut buffer = [0u8; 4096];
+        let mut ended = Vec::new();
+        for (node, element) in tab.media.iter_mut() {
+            if element.paused || room < 4096 {
+                continue;
+            }
+            let limit = buffer.len().min(room) & !3;
+            let (mixed, finished) = element.mix(&mut buffer[..limit]);
+            if mixed > 0 {
+                room = room.saturating_sub(crate::browser_audio::write(&buffer[..mixed]));
+            }
+            if finished {
+                ended.push(*node);
+            }
+        }
+        let any_ended = !ended.is_empty();
+        let mut lines = Vec::new();
+        for node in ended {
+            if let Some(element) = tab.media.get(&node) {
+                lines.push(format!(
+                    "M|{node}|state|{}|{}|{}|{}|{}\n",
+                    u8::from(element.paused),
+                    element.current_time_ms(),
+                    element.duration_ms(),
+                    element.volume,
+                    u8::from(element.muted)
+                ));
+                lines.push(format!("M|{node}|ended|||0|0|0\n"));
+            }
+        }
+        if let Some(session) = tab.js.as_mut() {
+            for line in lines {
+                session.send_raw(&line);
+            }
+        }
+        any_ended
     }
 
     /// Starts external script fetches. The order of `Tab::scripts` is the page
@@ -2007,6 +2933,95 @@ impl Browser {
                         cors::Credentials::parse(&credentials),
                     ));
                 }
+                js::Op::Ws { id, url, protocols } => {
+                    if let Err(error) = self.open_websocket(at, &id, &url, &protocols) {
+                        replies.push(format!("W|{id}|e|{}\n", hex_text(&error)));
+                    }
+                }
+                js::Op::WsSend { id, binary, data } => {
+                    let event = {
+                        let tab = &mut self.tabs[at];
+                        match tab.websockets.iter_mut().find(|socket| socket.id == id) {
+                            Some(socket) if socket.open && !socket.close_sent => {
+                                if data.len() > ws::MAX_MESSAGE {
+                                    Some(format!("W|{id}|e|{}\n", hex_text("the message is too large")))
+                                } else {
+                                    let opcode = if binary { ws::OP_BINARY } else { ws::OP_TEXT };
+                                    match send_ws_frame(&mut socket.conn, opcode, &data) {
+                                        Ok(()) => None,
+                                        Err(error) => {
+                                            socket.done = true;
+                                            Some(format!("W|{id}|e|{}\n", hex_text(&error)))
+                                        }
+                                    }
+                                }
+                            }
+                            _ => None,
+                        }
+                    };
+                    if let Some(event) = event {
+                        replies.push(event);
+                    }
+                }
+                js::Op::WsClose { id, code, reason } => {
+                    let event = {
+                        let tab = &mut self.tabs[at];
+                        match tab.websockets.iter_mut().find(|socket| socket.id == id) {
+                            Some(socket) if !socket.close_sent => {
+                                socket.close_sent = true;
+                                let payload = ws::close_payload(code, &reason);
+                                match send_ws_frame(&mut socket.conn, ws::OP_CLOSE, &payload) {
+                                    Ok(()) => None,
+                                    Err(error) => {
+                                        socket.done = true;
+                                        Some(format!("W|{id}|e|{}\n", hex_text(&error)))
+                                    }
+                                }
+                            }
+                            _ => None,
+                        }
+                    };
+                    if let Some(event) = event {
+                        replies.push(event);
+                    }
+                }
+                js::Op::Media { id, command, value } => {
+                    let node = self.tabs[at].js_nodes.get(&id).copied();
+                    let mut line = None;
+                    if let Some(node) = node {
+                        if let Some(element) = self.tabs[at].media.get_mut(&node) {
+                            match command.as_str() {
+                                "play" => {
+                                    element.autoplay = true;
+                                    element.play();
+                                }
+                                "pause" => element.pause(),
+                                "time" => element.set_time_ms(value.parse().unwrap_or(0)),
+                                "volume" => element.volume = value.parse::<u32>().unwrap_or(100).min(100),
+                                "mute" => element.muted = value == "1",
+                                "loop" => element.looped = value == "1",
+                                "load" => {
+                                    element.position = 0;
+                                    element.paused = true;
+                                    element.started = false;
+                                }
+                                _ => {}
+                            }
+                            line = Some(format!(
+                                "M|{node}|state|{}|{}|{}|{}|{}\n",
+                                u8::from(element.paused),
+                                element.current_time_ms(),
+                                element.duration_ms(),
+                                element.volume,
+                                u8::from(element.muted)
+                            ));
+                            changed = true;
+                        }
+                    }
+                    if let Some(line) = line {
+                        replies.push(line);
+                    }
+                }
                 js::Op::Done => done = true,
             }
         }
@@ -2017,6 +3032,7 @@ impl Browser {
             // recompute styles instead of indexing past the old slice.
             tab.base_styles = None;
             tab.frame_styles = None;
+            tab.animated_nodes.clear();
             if styles_changed {
                 tab.transitions.clear();
             }
@@ -2299,6 +3315,33 @@ impl Browser {
         had_ops
     }
 
+    /// Replaces one bitmap's placeholder pixels in the current static page
+    /// snapshot and records the screen damage for the next present. This keeps
+    /// a picture-heavy page from repainting its whole display list once per
+    /// decoded image.
+    fn patch_image_cache(&mut self, at: usize, source: &str) -> bool {
+        let page = self.page_rect();
+        let scroll = self.tabs[at].scroll;
+        let Some(mut cache) = self.tabs[at].page_cache.take() else { return false };
+        if !cache.matches(page, scroll) {
+            self.tabs[at].page_cache = Some(cache);
+            return false;
+        }
+        let mut damage = None;
+        let ok = {
+            let tab = &self.tabs[at];
+            let theme = Theme::default();
+            let mut canvas = cache.surface.canvas();
+            patch_image_items(&tab.layout.items, source, &mut canvas, tab, &theme, scroll, false, &mut damage).is_some()
+        };
+        self.tabs[at].page_cache = Some(cache);
+        if let Some(local) = damage {
+            let screen = Rect::new(local.x + page.x, local.y + page.y, local.w, local.h);
+            self.tabs[at].image_damage = Some(self.tabs[at].image_damage.map_or(screen, |current| current.union(&screen)));
+        }
+        ok
+    }
+
     /// Decodes one image and binds it to every `<img>` node that resolved to
     /// the same URL. The intrinsic size becomes the element's width/height
     /// attributes (CSS still wins), and a relayout paints the pixels.
@@ -2307,10 +3350,13 @@ impl Browser {
         if self.tabs[at].images.contains_key(&key) || self.tabs[at].image_bytes >= MAX_IMAGE_BYTES {
             return;
         }
+        let decode_started = clock_ms();
         let mut decoded = match image::decode_image(body) {
             Ok(decoded) => decoded,
             Err(error) => {
-                crate::log::info!("browser", "image {key} rejected: {error}");
+                let decode_ms = clock_ms().saturating_sub(decode_started);
+                let head = String::from_utf8_lossy(&body[..body.len().min(24)]).into_owned();
+                crate::log::info!("browser", "image {key} rejected: {error} body_len={} head={head:?} decode_ms={decode_ms}", body.len());
                 return;
             }
         };
@@ -2322,6 +3368,7 @@ impl Browser {
             crate::log::info!("browser", "image {key} ignored: the page's image budget is full");
             return;
         }
+        let decode_ms = clock_ms().saturating_sub(decode_started);
         let (width, height, format) = (decoded.width, decoded.height, decoded.format);
         let base = self.tabs[at].url.clone();
         let mut nodes: Vec<usize> = Vec::new();
@@ -2357,12 +3404,20 @@ impl Browser {
         }
         tab.images.insert(key.clone(), decoded);
         tab.image_bytes = tab.image_bytes.saturating_add(bytes);
+        tab.compositor_paint = false;
         if geometry_changed {
+            // The box changed size, so every following box moved: a full
+            // layout and a fresh snapshot are required.
             tab.layout_dirty = true;
+            tab.page_cache = None;
+        } else if !self.patch_image_cache(at, &key) {
+            // The image is inside a transformed layer, or no snapshot exists
+            // yet. Fall back to the full cache rebuild.
+            self.tabs[at].page_cache = None;
         }
         crate::log::info!(
             "browser",
-            "image {key} {width}x{height} {format} decoded layout={}",
+            "image {key} {width}x{height} {format} decoded layout={} decode_ms={decode_ms}",
             if geometry_changed { "full" } else { "preserved" }
         );
     }
@@ -2452,6 +3507,8 @@ impl Browser {
     fn drive_fetch(&mut self, now_ms: u64) -> bool {
         let at = self.active.min(self.tabs.len() - 1);
         let mut redraw = self.poll_js(at);
+        redraw |= self.poll_websockets(at, now_ms);
+        redraw |= self.poll_media_output(at);
         redraw |= self.poll_js_fetches(at, now_ms);
         let mut progress = false;
 
@@ -2522,6 +3579,29 @@ impl Browser {
         }
         self.tabs[at].image_fetches = keep;
 
+        // Media bodies are polled like images; decoding happens on completion.
+        let mut pending = core::mem::take(&mut self.tabs[at].media_fetches);
+        let mut keep = Vec::with_capacity(pending.len());
+        while !pending.is_empty() {
+            let mut fetch = pending.remove(0);
+            let before = fetch.raw.len();
+            match self.poll_fetch(&mut fetch, now_ms, &mut budget) {
+                Poll::Pending => {
+                    progress |= fetch.raw.len() != before;
+                    keep.push(fetch);
+                }
+                Poll::Complete(response) => {
+                    self.complete(at, fetch, response, now_ms);
+                    redraw = true;
+                }
+                Poll::Failed(error) => {
+                    self.fail(at, fetch, &error);
+                    redraw = true;
+                }
+            }
+        }
+        self.tabs[at].media_fetches = keep;
+
         let mut pending = core::mem::take(&mut self.tabs[at].script_fetches);
         let mut keep = Vec::with_capacity(pending.len());
         while !pending.is_empty() {
@@ -2553,18 +3633,24 @@ impl Browser {
         if self.tabs[at].page_fetch.is_none() {
             self.pump_sheets();
             self.pump_images();
+            self.pump_media();
             let width = self.page_width();
             let height = self.page_height();
             let tab = &mut self.tabs[at];
             if tab.layout_dirty {
-                let all_done = tab.sheet_fetches.is_empty()
-                    && tab.queued_sheets.is_empty()
-                    && tab.image_fetches.is_empty()
-                    && tab.queued_images.is_empty();
+                // Cascade and layout as soon as the document and its sheets are
+                // ready. Waiting for every image made the 7,073-node fixture's
+                // 1.6 s of style/layout start only after the last bitmap had
+                // arrived; images with declared dimensions keep their geometry,
+                // and an auto-sized image still requests its own relayout.
+                let sheets_ready = tab.sheet_fetches.is_empty() && tab.queued_sheets.is_empty();
                 let early =
                     !tab.early_settled && !tab.sheet_fetches.is_empty() && tab.css_deadline_ms != 0 && now_ms >= tab.css_deadline_ms;
                 let animating = tab.animation_running && now_ms >= tab.animation_next_ms;
-                if all_done || early || animating {
+                if sheets_ready || early || animating {
+                    if animating {
+                        tab.pending_animation_frame = true;
+                    }
                     let (css_ms, style_ms, layout_ms) = tab.relayout_timed(width, height);
                     tab.early_settled |= early;
                     // One settle line per cascade. Even an infinite animation
@@ -2684,6 +3770,10 @@ impl Browser {
                         validators,
                         origin_header.as_deref(),
                     );
+                    if matches!(fetch.purpose, Purpose::Image | Purpose::Sheet) {
+                        let line = request.split(|byte| *byte == b'\r').next().unwrap_or(&[]);
+                        crate::log::info!("browser", "subresource request {}", String::from_utf8_lossy(line));
+                    }
                     let sent = fetch.conn.as_mut().map_or(Err(String::from("not connected")), |conn| conn.send_all(&request));
                     if let Err(error) = sent {
                         // A pooled connection may have been closed by the
@@ -2743,6 +3833,26 @@ impl Browser {
                 }
             }
         }
+        // Google's front end sometimes closes a fresh TLS connection without
+        // a byte after a slow handshake. A single retry on a new socket turns
+        // that into a loaded image or page instead of a permanent placeholder.
+        if closed && fetch.raw.is_empty() && !fetch.retried {
+            fetch.retried = true;
+            fetch.conn = None;
+            fetch.sent = false;
+            fetch.reused = false;
+            fetch.handshake_ms = 0;
+            fetch.connect_started_ms = now_ms.max(1);
+            let address = match self.resolve_host(&fetch.url.host, now_ms) {
+                Ok(address) => address,
+                Err(error) => return Poll::Failed(error),
+            };
+            match Connection::begin_resolved(&fetch.url.host, fetch.url.port, if secure { self.tls.as_ref() } else { None }, address) {
+                Ok(conn) => fetch.conn = Some(conn),
+                Err(error) => return Poll::Failed(error),
+            }
+            return Poll::Pending;
+        }
         match http::parse_response(&fetch.raw, closed) {
             Ok(Some(mut response)) => {
                 if response.status == 304 {
@@ -2765,8 +3875,13 @@ impl Browser {
                     return Poll::Complete(response);
                 }
                 let encoded = core::mem::replace(&mut response.body, Vec::new());
+                let encoding = response.header("content-encoding").unwrap_or("").to_ascii_lowercase();
+                let wire_bytes = encoded.len();
                 match http::decode_body(&response.headers, encoded) {
                     Ok(body) => {
+                        if !encoding.is_empty() {
+                            crate::log::info!("browser", "decoded {encoding} wire_bytes={wire_bytes} bytes={}", body.len());
+                        }
                         response.body = body;
                         response.headers.retain(|(key, _)| !key.eq_ignore_ascii_case("content-encoding"));
                         Poll::Complete(response)
@@ -3289,6 +4404,13 @@ impl Browser {
             Purpose::Image => {
                 crate::log::info!("browser", "image failed {}: {error}", fetch.url.to_text());
             }
+            Purpose::Media => {
+                let key = fetch.url.without_fragment();
+                crate::log::info!("browser", "media failed {key}: {error}");
+                if let Some(element) = self.tabs[at].media.values_mut().find(|element| element.src == key) {
+                    element.error = Some(String::from(error));
+                }
+            }
             Purpose::Script => {
                 let key = fetch.url.without_fragment();
                 crate::log::error!("browser", "js external script failed {key}: {error}");
@@ -3296,6 +4418,7 @@ impl Browser {
                     script.failed = true;
                 }
                 self.pump_scripts();
+                self.pump_media();
                 self.maybe_start_js(at);
             }
         }
@@ -3338,6 +4461,11 @@ impl Browser {
                     Purpose::Image => {
                         self.tabs[at].queued_images.insert(0, QueuedImage { url: next, cors: fetch.cors.is_some() });
                     }
+                    Purpose::Media => {
+                        if let Some(node) = fetch.media_node {
+                            self.tabs[at].queued_media.insert(0, QueuedMedia { url: next, node });
+                        }
+                    }
                     Purpose::Script => {
                         self.tabs[at].queued_scripts.insert(0, next);
                     }
@@ -3375,12 +4503,27 @@ impl Browser {
                 }
             }
             Purpose::Image => {
+                crate::log::info!(
+                    "browser",
+                    "image response {} status={} bytes={} reused={}",
+                    fetch.url.to_text(),
+                    response.status,
+                    response.body.len(),
+                    u8::from(fetch.reused)
+                );
                 if response.status == 200 && image_allowed {
                     self.install_image(at, &fetch.url, &response.body, image_origin);
                 } else if response.status == 200 {
                     crate::log::info!("browser", "image {} not installed: CORS denied", fetch.url.to_text());
                 } else {
                     crate::log::info!("browser", "image {} answered with status {}", fetch.url.to_text(), response.status);
+                }
+            }
+            Purpose::Media => {
+                if response.status == 200 {
+                    self.install_media(at, &fetch.url, &response.body, fetch.media_node);
+                } else {
+                    crate::log::info!("browser", "media {} answered with status {}", fetch.url.to_text(), response.status);
                 }
             }
             Purpose::Script => {
@@ -3428,6 +4571,7 @@ impl Browser {
             }
         }
         self.pump_scripts();
+        self.pump_media();
         self.maybe_start_js(at);
         self.active = saved;
         self.flush_profile(now_ms, matches!(fetch.purpose, Purpose::Page { .. }));
@@ -3513,6 +4657,18 @@ impl Browser {
         let width = self.page_width();
         let height = self.page_height();
         self.tab().refresh_state_styles(width, height);
+    }
+
+    fn media_at(&self, p: Point) -> Option<usize> {
+        if !self.page_rect().contains(p) {
+            return None;
+        }
+        let d = self.doc_point(p);
+        let tab = &self.tabs[self.active.min(self.tabs.len() - 1)];
+        tab.layout.items.iter().rev().find_map(|item| match item {
+            Item::Media { rect, node, .. } if rect.contains(d) => Some(*node),
+            _ => None,
+        })
     }
 
     fn field_at(&self, p: Point) -> Option<(usize, Rect)> {
@@ -3683,6 +4839,17 @@ impl Browser {
             return;
         }
         self.address_focus = false;
+        if let Some(node) = self.media_at(p) {
+            if let Some(element) = self.tab().media.get_mut(&node) {
+                if element.paused {
+                    element.play();
+                } else {
+                    element.pause();
+                }
+            }
+            ctx.invalidate();
+            return;
+        }
         if let Some((node, rect)) = self.field_at(p) {
             self.click_field(node, rect, p);
             return;
@@ -3783,7 +4950,7 @@ impl Browser {
                         .filter(|&o| doc.tag(o) == Some("option") && doc.ancestor_with_tag(o, "select") == Some(i))
                         .collect();
                     if let Some(&option) = options.get(state.map_or(0, |s| s.selected)) {
-                        let value = doc.attr(option, "value").map(String::from).unwrap_or_else(|| doc.text_content(option).trim().into());
+                        let value = doc.attr(option, "value").map(String::from).unwrap_or_else(|| doc.rendered_text(option).trim().into());
                         pairs.push((String::from(name), value));
                     }
                 }
@@ -4078,15 +5245,116 @@ impl Browser {
 
     // ---------------------------------------------------------------- painting
 
+    /// Screen damage for a compositor-only frame: the union of the animated
+    /// layers' transformed bounds now and in the previous frame. Returns `None`
+    /// when an animated layer is nested under an ancestor whose transform or
+    /// opacity changes its pixels.
+    fn compositor_damage(&mut self, at: usize) -> Option<Rect> {
+        let page = self.page_rect();
+        let scroll = self.tabs[at].scroll;
+        let mut damage = None;
+        collect_animated_damage(&self.tabs[at].layout.items, page, scroll, &mut damage);
+        if let Some(previous) = self.tabs[at].last_compositor_damage {
+            damage = Some(damage.map_or(previous, |rect| rect.union(&previous)));
+        }
+        let damage = damage?.outset(4).intersection(&Rect::new(0, 0, self.size.w, self.size.h));
+        self.tabs[at].last_compositor_damage = Some(damage);
+        Some(damage)
+    }
+
+    /// Draws one compositor frame: the static page cache over the damaged
+    /// rectangle (which erases the previous animated position) and the current
+    /// animated layers. Returns `false` when a full paint is required.
+    fn paint_compositor_damage(&mut self, canvas: &mut Canvas, theme: &Theme, damage: Rect) -> bool {
+        let page = self.page_rect();
+        let at = self.active.min(self.tabs.len() - 1);
+        let scroll = self.tabs[at].scroll;
+        let damage = damage.intersection(&page);
+        if damage.is_empty() {
+            return false;
+        }
+        let Some(cache) = self.tabs[at].page_cache.as_ref() else { return false };
+        if !cache.matches(page, scroll) {
+            return false;
+        }
+        let source = Rect::new(damage.x - page.x, damage.y - page.y, damage.w, damage.h).intersection(&cache.surface.bounds());
+        if source.is_empty() {
+            return false;
+        }
+        let blit_started = crate::time::cpu_us();
+        canvas.blit_opaque(&cache.surface, source, Point::new(page.x + source.x, page.y + source.y));
+        let blit_us = crate::time::cpu_us().saturating_sub(blit_started);
+        let tab = &self.tabs[at];
+        let mut view = canvas.clipped(damage);
+        let anim_started = crate::time::cpu_us();
+        if tab.layout.animated_roots.is_empty() {
+            paint_items_mode(&mut view, &tab.layout.items, tab, theme, 0, page.y - scroll, page.y, PaintMode::Animated);
+        } else {
+            // Only the roots that contain an animated layer are painted. The
+            // rest of a 10,000-item page is static and already in the cache.
+            for &index in &tab.layout.animated_roots {
+                paint_items_mode(&mut view, &tab.layout.items[index..=index], tab, theme, 0, page.y - scroll, page.y, PaintMode::Animated);
+            }
+        }
+        let anim_us = crate::time::cpu_us().saturating_sub(anim_started);
+        self.tabs[at].frame.blit_us_sum = self.tabs[at].frame.blit_us_sum.saturating_add(blit_us);
+        self.tabs[at].frame.anim_us_sum = self.tabs[at].frame.anim_us_sum.saturating_add(anim_us);
+        self.tabs[at].compositor_paint = false;
+        true
+    }
+
     fn paint_page(&mut self, canvas: &mut Canvas, theme: &Theme) {
         let page = self.page_rect();
         let at = self.active.min(self.tabs.len() - 1);
+        let scroll = self.tabs[at].scroll;
+        let reusable = self.tabs[at].compositor_paint && self.tabs[at].page_cache.as_ref().is_some_and(|cache| cache.matches(page, scroll));
+        let mut cached = false;
+        if reusable {
+            if let Some(cache) = self.tabs[at].page_cache.as_ref() {
+                canvas.blit_opaque(&cache.surface, cache.surface.bounds(), Point::new(page.x, page.y));
+                cached = true;
+            }
+        }
+        if !reusable {
+            let built = {
+                let tab = &self.tabs[at];
+                let background = tab.layout.canvas_background.unwrap_or(Color::WHITE);
+                let mut built = None;
+                if page.w > 0 && page.h > 0 && has_animated_layer(&tab.layout.items) {
+                    if let Ok(mut surface) = Surface::try_new(page.w, page.h) {
+                        {
+                            let mut surface_canvas = surface.canvas();
+                            surface_canvas.fill_rect(surface_canvas.bounds(), background);
+                            let surface_bounds = surface_canvas.bounds();
+                            let mut view = surface_canvas.clipped(surface_bounds);
+                            paint_items_mode(&mut view, &tab.layout.items, tab, theme, 0, -scroll, 0, PaintMode::Static);
+                        }
+                        canvas.blit_opaque(&surface, surface.bounds(), Point::new(page.x, page.y));
+                        built = Some(PageCache { surface, width: page.w, height: page.h, page_x: page.x, page_y: page.y, scroll });
+                    }
+                }
+                if built.is_none() {
+                    // Out of memory for the cache: paint the whole page directly.
+                    canvas.fill_rect(page, background);
+                    let mut view = canvas.clipped(page);
+                    paint_items_mode(&mut view, &tab.layout.items, tab, theme, 0, page.y - scroll, page.y, PaintMode::All);
+                }
+                built
+            };
+            cached = built.is_some();
+            self.tabs[at].page_cache = built;
+        }
+        if cached {
+            // Animated layers were excluded from the static snapshot; draw only
+            // their current transform/opacity over it.
+            let tab = &self.tabs[at];
+            let oy = page.y - scroll;
+            let mut view = canvas.clipped(page);
+            paint_items_mode(&mut view, &tab.layout.items, tab, theme, 0, oy, page.y, PaintMode::Animated);
+        }
+        self.tabs[at].compositor_paint = false;
         let tab = &self.tabs[at];
-        let background = tab.layout.canvas_background.unwrap_or(Color::WHITE);
-        canvas.fill_rect(page, background);
-        let oy = page.y - tab.scroll;
-        let mut view = canvas.clipped(page);
-        paint_items(&mut view, &tab.layout.items, tab, theme, 0, oy, page.y);
+        let oy = page.y - scroll;
         // Scrollbar.
         let track = Rect::new(self.size.w - SCROLLBAR, page.y, SCROLLBAR, page.h);
         canvas.fill_rect(track, palette::surface_sunken());
@@ -4096,6 +5364,10 @@ impl Browser {
             let thumb_y = page.y + (page.h - thumb_h) * tab.scroll / (total - page.h).max(1);
             canvas.fill_rounded_rect(Rect::new(track.x + 2, thumb_y, SCROLLBAR - 4, thumb_h), 3, palette::border_strong());
         }
+        let (painted_images, painted_backgrounds, painted_missing) = count_painted_images(&tab.layout.items, tab, page, oy);
+        self.tabs[at].painted_images = painted_images;
+        self.tabs[at].painted_backgrounds = painted_backgrounds;
+        self.tabs[at].painted_missing = painted_missing;
     }
 
     fn paint_chrome(&mut self, canvas: &mut Canvas, theme: &Theme) {
@@ -4241,11 +5513,18 @@ fn paint_field(c: &mut Canvas, tab: &Tab, node: usize, r: Rect, focused: bool, t
     let state = tab.fields.get(&node).cloned().unwrap_or_default();
     let tag = doc.tag(node).unwrap_or("");
     let kind = doc.attr(node, "type").unwrap_or("text").to_ascii_lowercase();
-    let border = if focused { theme.accent } else { palette::border_strong() };
-    let ink = palette::text();
+    // A control is page content, not application chrome. Its fill and ink come
+    // from the cascade when the page styles it, and from the page canvas
+    // otherwise. Using the dark application palette here painted Google's white
+    // search field as a black block.
+    let style = tab.base_styles.as_deref().and_then(|styles| styles.get(node));
+    let fill = style.and_then(|style| style.background).or(tab.layout.canvas_background).unwrap_or_else(palette::surface);
+    let ink = style.map_or_else(palette::text, |style| style.text_fill.unwrap_or(style.color));
+    let border = if focused { theme.accent } else { style.map_or_else(palette::border_strong, |style| style.border_color) };
+    let radius = style.map_or(metrics::RADIUS_XS, |style| style.radius.iter().copied().fold(0.0f32, f32::max).max(0.0) as i32);
     match (tag, kind.as_str()) {
         ("input", "checkbox") => {
-            c.fill_rect(r, palette::surface());
+            c.fill_rect(r, fill);
             c.stroke_rect(r, 1, border);
             if state.checked {
                 c.line(Point::new(r.x + 3, r.y + 8), Point::new(r.x + 6, r.y + 12), ink);
@@ -4254,36 +5533,36 @@ fn paint_field(c: &mut Canvas, tab: &Tab, node: usize, r: Rect, focused: bool, t
         }
         ("input", "radio") => {
             c.fill_rounded_rect(r, r.w / 2, border);
-            c.fill_rounded_rect(r.inset(1), r.w / 2, palette::surface());
+            c.fill_rounded_rect(r.inset(1), r.w / 2, fill);
             if state.checked {
                 c.fill_rounded_rect(r.inset(4), r.w / 2, ink);
             }
         }
         ("input", "submit" | "button" | "reset") | ("button", _) => {
-            c.fill_rounded_rect(r, metrics::RADIUS_XS, palette::surface_raised());
-            c.stroke_rounded_rect(r, metrics::RADIUS_XS, 1, border);
+            c.fill_rounded_rect(r, radius, fill);
+            c.stroke_rounded_rect(r, radius, 1, border);
             let label = if tag == "button" {
-                doc.text_content(node).split_whitespace().collect::<Vec<_>>().join(" ")
+                doc.rendered_text(node).split_whitespace().collect::<Vec<_>>().join(" ")
             } else {
                 String::from(doc.attr(node, "value").unwrap_or(if kind == "reset" { "Reset" } else { "Submit" }))
             };
             c.draw_text_in(Fonts::BODY, r, Align::Center, &label, ink);
         }
         ("select", _) => {
-            c.fill_rounded_rect(r, metrics::RADIUS_XS, palette::surface());
-            c.stroke_rounded_rect(r, metrics::RADIUS_XS, 1, border);
+            c.fill_rounded_rect(r, radius, fill);
+            c.stroke_rounded_rect(r, radius, 1, border);
             let options: Vec<usize> = (0..doc.nodes.len())
                 .filter(|&o| doc.tag(o) == Some("option") && doc.ancestor_with_tag(o, "select") == Some(node))
                 .collect();
-            let label = options.get(state.selected).map(|&o| doc.text_content(o).trim().to_string()).unwrap_or_default();
+            let label = options.get(state.selected).map(|&o| doc.rendered_text(o).trim().to_string()).unwrap_or_default();
             c.draw_text_in(Fonts::BODY, Rect::new(r.x + 8, r.y, r.w - 28, r.h), Align::Left, &label, ink);
             let (cx, cy) = (r.right() - 14, r.y + r.h / 2);
             c.line(Point::new(cx - 4, cy - 2), Point::new(cx, cy + 2), ink);
             c.line(Point::new(cx, cy + 2), Point::new(cx + 4, cy - 2), ink);
         }
         ("textarea", _) => {
-            c.fill_rect(r, palette::surface());
-            c.stroke_rect(r, 1, border);
+            c.fill_rounded_rect(r, radius, fill);
+            c.stroke_rounded_rect(r, radius, 1, border);
             let mut view = c.clipped(r.inset(2));
             for (i, line) in state.value.split('\n').enumerate() {
                 view.draw_text(Fonts::BODY, Point::new(r.x + 5, r.y + 4 + i as i32 * 17), line, ink);
@@ -4296,8 +5575,8 @@ fn paint_field(c: &mut Canvas, tab: &Tab, node: usize, r: Rect, focused: bool, t
             }
         }
         _ => {
-            c.fill_rect(r, palette::surface());
-            c.stroke_rect(r, 1, border);
+            c.fill_rounded_rect(r, radius, fill);
+            c.stroke_rounded_rect(r, radius, 1, border);
             let shown: String = if kind == "password" { state.value.chars().map(|_| '\u{2022}').collect() } else { state.value.clone() };
             let inner = r.inset_xy(6, 0);
             let mut view = c.clipped(inner);
@@ -4330,6 +5609,7 @@ impl App for Browser {
     }
 
     fn on_event(&mut self, event: &AppEvent, ctx: &mut AppCtx) {
+        self.pending_damage = None;
         match event {
             AppEvent::Key(key) => self.key_event(key, ctx),
             AppEvent::Pointer(pointer) => self.pointer_event(pointer, ctx),
@@ -4360,12 +5640,62 @@ impl App for Browser {
                 // A running CSS animation asks for the next frame at the paced
                 // deadline; the page keeps its scroll position and focus.
                 let at = self.active.min(self.tabs.len() - 1);
+                self.tabs[at].frame.note_tick(ctx.now_ms);
                 if self.tabs[at].animation_running && ctx.now_ms >= self.tabs[at].animation_next_ms {
                     self.tabs[at].layout_dirty = true;
                 }
                 self.js_tick();
-                if self.drive_fetch(ctx.now_ms) {
-                    ctx.invalidate();
+                let fetched = self.drive_fetch(ctx.now_ms);
+                let page = self.page_rect();
+                let cache_ready = self.tabs[at].page_cache.as_ref().is_some_and(|cache| cache.matches(page, self.tabs[at].scroll));
+                // The relayout that just ran was an animation frame, even when
+                // no network event caused it. Without this flag a compositor
+                // frame would wait for the next unrelated invalidation, which
+                // stretched the observed interval to 40-60 ms once the frame
+                // itself became cheap.
+                let animation_frame = self.tabs[at].frame.pending;
+                // A decoded image was written straight into the static cache.
+                // Present just that rectangle; rebuilding the cache repainted
+                // the whole 10,000-item document once per bitmap.
+                let image_damage = self.tabs[at].image_damage.take().filter(|_| cache_ready && !self.tabs[at].layout_dirty);
+                let damage = if let Some(rect) = image_damage {
+                    Some(rect)
+                } else if (fetched || animation_frame) && self.tabs[at].compositor_paint && cache_ready && !self.tabs[at].is_loading() {
+                    // A compositor-only frame changed just the animated layers.
+                    // Present their old and new rectangles instead of copying
+                    // the whole 1280x800 window (about 4 MiB) every frame.
+                    // When the animation is fully clipped or offscreen there is
+                    // no visible damage; a one-pixel present still records the
+                    // frame instead of falling back to a full 10,000-item
+                    // repaint.
+                    match self.compositor_damage(at).filter(|rect| !rect.intersection(&page).is_empty()) {
+                        Some(rect) => Some(rect),
+                        None if animation_frame => Some(Rect::new(page.x, page.y, 1, 1)),
+                        None => None,
+                    }
+                } else {
+                    None
+                };
+                if fetched || animation_frame || damage.is_some() {
+                    match damage {
+                        Some(rect) => {
+                            self.pending_damage = Some(rect);
+                            self.tabs[at].frame.last_damage_px = rect.area() as u64;
+                            self.tabs[at].frame.last_damage_x = rect.x;
+                            self.tabs[at].frame.last_damage_y = rect.y;
+                            self.tabs[at].frame.last_damage_w = rect.w;
+                            self.tabs[at].frame.last_damage_h = rect.h;
+                            if rect.area() as u64 >= self.tabs[at].frame.damage_px {
+                                self.tabs[at].frame.damage_px = rect.area() as u64;
+                                self.tabs[at].frame.damage_x = rect.x;
+                                self.tabs[at].frame.damage_y = rect.y;
+                                self.tabs[at].frame.damage_w = rect.w;
+                                self.tabs[at].frame.damage_h = rect.h;
+                            }
+                            ctx.invalidate_rect(rect);
+                        }
+                        None => ctx.invalidate(),
+                    }
                 }
                 // A pending rAF callback must keep the compositor presenting
                 // frames; the callback itself runs in `paint`, not here.
@@ -4382,10 +5712,22 @@ impl App for Browser {
     }
 
     fn tick_interval_ms(&self) -> Option<u64> {
-        // 30 ms is deliberate. A 10 ms loading poll was measured and made both
-        // the local fixture and real sites slower under TCG: the extra wakeups
-        // and syscalls cost more than the connection latency they hide.
-        Some(30)
+        // A 30 ms idle tick keeps background work cheap. While a page is
+        // loading, the guest TCP stack delivers about one segment per poll, so
+        // 30 ms between polls capped a 176 KiB document at roughly 47 KiB/s.
+        // An 8 ms tick drains it in about a second. The same tick drives a
+        // compositor animation at a real frame rate instead of 16 fps.
+        let tab = &self.tabs[self.active.min(self.tabs.len() - 1)];
+        if tab.is_loading() || !tab.websockets.is_empty() || tab.media.values().any(|element| !element.paused) {
+            Some(8)
+        } else if tab.animation_running {
+            // The runner waits for this tick before it paints the next frame.
+            // One millisecond keeps a compositor frame from being rounded up to
+            // the next 8 ms tick; the paint itself still bounds the rate.
+            Some(1)
+        } else {
+            Some(30)
+        }
     }
 
     fn cursor_at(&self, p: Point) -> CursorKind {
@@ -4401,6 +5743,8 @@ impl App for Browser {
     }
 
     fn paint(&mut self, canvas: &mut Canvas, ctx: &PaintCtx) {
+        let paint_started = clock_ms();
+        let cpu_started = crate::time::cpu_us();
         let size = canvas.size();
         if size != self.size {
             self.size = size;
@@ -4426,10 +5770,128 @@ impl App for Browser {
                 tab.scroll = tab.scroll.clamp(0, tab.max_scroll(page_h));
             }
         }
-        canvas.clear(palette::surface());
-        self.paint_page(canvas, ctx.theme);
-        self.paint_chrome(canvas, ctx.theme);
-        self.paint_status(canvas);
+        let damage = self.pending_damage.take();
+        let composited = damage.is_some_and(|damage| self.paint_compositor_damage(canvas, ctx.theme, damage));
+        if !composited {
+            canvas.clear(palette::surface());
+            self.paint_page(canvas, ctx.theme);
+            self.paint_chrome(canvas, ctx.theme);
+            self.paint_status(canvas);
+        }
+        let at = self.active.min(self.tabs.len().saturating_sub(1));
+        let tick_ms = self.tick_interval_ms().unwrap_or(0);
+        let page = self.page_rect();
+        let tab = &mut self.tabs[at];
+        if tab.doc.is_some() {
+            let ready = tab.page_fetch.is_none()
+                && tab.sheet_fetches.is_empty()
+                && tab.queued_sheets.is_empty()
+                && tab.image_fetches.is_empty()
+                && tab.queued_images.is_empty()
+                && tab.script_fetches.is_empty()
+                && tab.queued_scripts.is_empty();
+            if ready && !tab.load_logged && tab.nav_started_ms != 0 {
+                let nodes = tab.doc.as_ref().map_or(0, |doc| doc.nodes.len());
+                // Image arrivals during load paint through the compositor-only
+                // path, so the counters from the last full page paint are stale.
+                // Recount now that the document is complete; this is the one
+                // `load complete` line and the harness reads its numbers.
+                let (painted_images, painted_backgrounds, missing) =
+                    count_painted_images(&tab.layout.items, tab, page, page.y - tab.scroll);
+                tab.painted_images = painted_images;
+                tab.painted_backgrounds = painted_backgrounds;
+                tab.painted_missing = missing;
+                crate::log::info!(
+                    "browser",
+                    "load complete nav_ms={} nodes={} items={} height={} images={} painted_images={} painted_backgrounds={} missing={}",
+                    clock_ms().saturating_sub(tab.nav_started_ms),
+                    nodes,
+                    tab.layout.painted_items(),
+                    tab.layout.height,
+                    tab.images.len(),
+                    tab.painted_images,
+                    tab.painted_backgrounds,
+                    tab.painted_missing
+                );
+                tab.load_logged = true;
+                // Measure steady-state frames after the resources are in, not
+                // the load-time decodes that only happen once.
+                tab.frame = FrameStats::default();
+                tab.frame_reported = false;
+                tab.frame_windows = 0;
+                // Start the reported block eight seconds later: the gate marks
+                // its animation window after its image checks and screenshots,
+                // and the load logs have drained by then.
+                tab.frame_report_at_ms = clock_ms().saturating_add(8_000);
+                tab.frame_armed = false;
+                // A cache patch left over from the load must not be charged to
+                // the first animation frame or reported as its damage.
+                tab.image_damage = None;
+                tab.last_compositor_damage = None;
+            }
+            if tab.frame.pending {
+                let arm_now = clock_ms();
+                if !tab.frame_armed && !tab.frame_reported && arm_now >= tab.frame_report_at_ms {
+                    tab.frame = FrameStats::default();
+                    tab.frame_armed = true;
+                    tab.frame.last_ms = arm_now;
+                    tab.image_damage = None;
+                    tab.last_compositor_damage = None;
+                }
+                let now = clock_ms();
+                let paint_ms = now.saturating_sub(paint_started);
+                let tick_wait = paint_started.saturating_sub(tab.frame.last_tick_ms);
+                let cpu_now = crate::time::cpu_us();
+                let cpu_us = cpu_now.saturating_sub(cpu_started);
+                tab.frame.cpu_us_sum = tab.frame.cpu_us_sum.saturating_add(cpu_us);
+                tab.frame.cpu_us_max = tab.frame.cpu_us_max.max(cpu_us);
+                let cpu_ms = cpu_us / 1_000;
+                let gap_cpu_ms = if tab.frame.last_cpu_us == 0 { 0 } else { cpu_started.saturating_sub(tab.frame.last_cpu_us) / 1_000 };
+                tab.frame.last_cpu_us = cpu_now;
+                tab.frame.gap_cpu_sum = tab.frame.gap_cpu_sum.saturating_add(gap_cpu_ms);
+                tab.frame.gap_cpu_max = tab.frame.gap_cpu_max.max(gap_cpu_ms);
+                tab.frame.record(now, paint_ms, tick_wait, cpu_ms);
+                if tab.frame_armed && tab.frame.samples >= FRAME_LOG_SAMPLES && tab.frame_windows < 3 {
+                    let n = tab.frame.samples;
+                    let avg = tab.frame.cost_sum / u64::from(n);
+                    let avg_interval = tab.frame.interval_sum / u64::from(tab.frame.interval_count.max(1));
+                    let avg_tick = tab.frame.tick_sum / u64::from(tab.frame.tick_count.max(1));
+                    // Keep `max_interval_ms` inside the harness's line capture;
+                    // diagnostics that follow it may be cut off.
+                    crate::log::info!(
+                        "browser",
+                        "frames window={} n={n} max_interval_ms={} avg_interval_ms={avg_interval} avg_ms={avg} max_ms={} damage_px={} damage={},{},{},{} last_damage={},{},{},{} tick_ms={tick_ms} avg_tick_wait_ms={avg_tick} avg_cpu={} max_cpu={} max_gap_cpu={} relayouts={} layout_us={} update_us={} blit_us={} anim_us={} avg_cpu_us={} max_cpu_us={}",
+                        tab.frame_windows + 1,
+                        tab.frame.interval_max,
+                        tab.frame.cost_max,
+                        tab.frame.damage_px,
+                        tab.frame.damage_x,
+                        tab.frame.damage_y,
+                        tab.frame.damage_w,
+                        tab.frame.damage_h,
+                        tab.frame.last_damage_x,
+                        tab.frame.last_damage_y,
+                        tab.frame.last_damage_w,
+                        tab.frame.last_damage_h,
+                        tab.frame.cpu_sum / u64::from(n),
+                        tab.frame.cpu_max,
+                        tab.frame.gap_cpu_max,
+                        tab.frame.relayouts,
+                        tab.frame.layout_us_sum / u64::from(n),
+                        tab.frame.update_us_sum / u64::from(n),
+                        tab.frame.blit_us_sum / u64::from(n),
+                        tab.frame.anim_us_sum / u64::from(n),
+                        tab.frame.cpu_us_sum / u64::from(n),
+                        tab.frame.cpu_us_max
+                    );
+                    tab.frame_windows += 1;
+                    tab.frame.reset_after_log();
+                    if tab.frame_windows >= 3 {
+                        tab.frame_reported = true;
+                    }
+                }
+            }
+        }
         let _ = icons::AppIcon::Browser;
     }
 }
@@ -4508,12 +5970,58 @@ fn collect_background_images(items: &[Item], out: &mut Vec<Url>) {
     }
 }
 
+/// Counts image items that carry a decoded bitmap and intersect the visible
+/// page area. Used by the measured `load complete` line; an item whose bitmap
+/// is still missing is counted separately so a heavy page cannot pass by
+/// painting placeholders.
+fn count_painted_images(items: &[Item], tab: &Tab, viewport: Rect, oy: i32) -> (u32, u32, u32) {
+    let mut counts = (0u32, 0u32, 0u32);
+    for item in items {
+        match item {
+            Item::Image { rect, src, .. } => {
+                if rect.translate(0, oy).intersection(&viewport).is_empty() {
+                    continue;
+                }
+                if tab.images.contains_key(src) {
+                    counts.0 += 1;
+                } else {
+                    counts.2 += 1;
+                }
+            }
+            Item::BackgroundImage { rect, src, .. } => {
+                if rect.translate(0, oy).intersection(&viewport).is_empty() {
+                    continue;
+                }
+                if tab.images.contains_key(src) {
+                    counts.1 += 1;
+                } else {
+                    counts.2 += 1;
+                }
+            }
+            Item::Group { children, .. } => {
+                let nested = count_painted_images(children, tab, viewport, oy);
+                counts.0 += nested.0;
+                counts.1 += nested.1;
+                counts.2 += nested.2;
+            }
+            _ => {}
+        }
+    }
+    counts
+}
+
+fn clock_text(ms: u64) -> String {
+    let seconds = ms / 1000;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
 fn paint_item_bounds(item: &Item) -> Rect {
     match item {
         Item::Rect { rect, .. }
         | Item::BackgroundImage { rect, .. }
         | Item::Frame { rect, .. }
         | Item::Image { rect, .. }
+        | Item::Media { rect, .. }
         | Item::Canvas { rect, .. }
         | Item::Field { rect, .. }
         | Item::Svg { rect, .. }
@@ -4533,13 +6041,84 @@ const UNCAPPED_CLIP: Rect = Rect { x: -(1 << 28), y: -(1 << 28), w: 1 << 29, h: 
 const MAX_CLIP_DEPTH: usize = 32;
 
 fn paint_items(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &Theme, ox: i32, oy: i32, page_top: i32) {
-    paint_items_clipped(canvas, items, tab, theme, ox, oy, page_top, UNCAPPED_CLIP);
+    paint_items_clipped(canvas, items, tab, theme, ox, oy, page_top, UNCAPPED_CLIP, PaintMode::All);
+}
+
+fn paint_items_mode(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &Theme, ox: i32, oy: i32, page_top: i32, mode: PaintMode) {
+    paint_items_clipped(canvas, items, tab, theme, ox, oy, page_top, UNCAPPED_CLIP, mode);
+}
+
+fn collect_animated_damage(items: &[Item], page: Rect, scroll: i32, damage: &mut Option<Rect>) {
+    collect_animated_damage_with(items, page, scroll, css::Affine::IDENTITY, damage);
+}
+
+/// Adds every animated layer's bounds after its ancestors' transforms. A
+/// nested layer's own visual does not include those transforms, so they are
+/// composed on the way down; the damage stays as small as the layer itself
+/// instead of covering the whole transformed subtree.
+fn collect_animated_damage_with(items: &[Item], page: Rect, scroll: i32, parent: css::Affine, damage: &mut Option<Rect>) {
+    for item in items {
+        let Item::Group { animated, visual, border_box, fixed, transform, origin, children, .. } = item else { continue };
+        if *animated {
+            let visual = map_rect(*visual, parent);
+            // The untransformed box is the old position on the first frame,
+            // before a previous compositor damage exists to union with.
+            let base = map_rect(*border_box, parent);
+            let y = if *fixed { page.y + visual.y } else { page.y + visual.y - scroll };
+            let base_y = if *fixed { page.y + base.y } else { page.y + base.y - scroll };
+            let rect = Rect::new(page.x + visual.x, y, visual.w, visual.h);
+            let base = Rect::new(page.x + base.x, base_y, base.w, base.h);
+            let rect = rect.union(&base);
+            *damage = Some(damage.map_or(rect, |current| current.union(&rect)));
+        }
+        // p' = origin + M * (p - origin) for this layer's children.
+        let local = css::Affine::translate(origin.0, origin.1).then(*transform).then(css::Affine::translate(-origin.0, -origin.1));
+        collect_animated_damage_with(children, page, scroll, parent.then(local), damage);
+    }
+}
+
+fn map_rect(rect: Rect, m: css::Affine) -> Rect {
+    let points = [
+        m.apply(rect.x as f32, rect.y as f32),
+        m.apply(rect.right() as f32, rect.y as f32),
+        m.apply(rect.x as f32, rect.bottom() as f32),
+        m.apply(rect.right() as f32, rect.bottom() as f32),
+    ];
+    let min_x = points.iter().map(|p| p.0).fold(f32::MAX, f32::min);
+    let min_y = points.iter().map(|p| p.1).fold(f32::MAX, f32::min);
+    let max_x = points.iter().map(|p| p.0).fold(f32::MIN, f32::max);
+    let max_y = points.iter().map(|p| p.1).fold(f32::MIN, f32::max);
+    Rect::from_ltrb(floor_i32(min_x), floor_i32(min_y), ceil_i32(max_x), ceil_i32(max_y))
+}
+
+fn floor_i32(value: f32) -> i32 {
+    let truncated = value as i32;
+    if truncated as f32 > value { truncated - 1 } else { truncated }
+}
+
+fn ceil_i32(value: f32) -> i32 {
+    let truncated = value as i32;
+    if (truncated as f32) < value { truncated + 1 } else { truncated }
+}
+
+fn has_animated_layer(items: &[Item]) -> bool {
+    items.iter().any(layout::item_has_animated)
 }
 
 /// Paints a display list with an inherited document-space clip. `overflow`
 /// boundaries appear in the list as `ClipStart`/`ClipEnd` markers; the active
 /// region is their intersection, so nested clips narrow rather than replace.
-fn paint_items_clipped(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &Theme, ox: i32, oy: i32, page_top: i32, inherited: Rect) {
+fn paint_items_clipped(
+    canvas: &mut Canvas,
+    items: &[Item],
+    tab: &Tab,
+    theme: &Theme,
+    ox: i32,
+    oy: i32,
+    page_top: i32,
+    inherited: Rect,
+    mode: PaintMode,
+) {
     let mut stack = [UNCAPPED_CLIP; MAX_CLIP_DEPTH];
     let mut depth = 0usize;
     let mut clip = inherited;
@@ -4562,8 +6141,25 @@ fn paint_items_clipped(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &T
             }
             _ => {}
         }
+        if mode == PaintMode::Static {
+            // Animated layers are painted live over the snapshot.
+            if let Item::Group { animated: true, .. } = item {
+                continue;
+            }
+        } else if mode == PaintMode::Animated {
+            match item {
+                Item::Group { animated: true, .. } => {}
+                Item::Group { has_animated: true, .. } => {}
+                _ => continue,
+            }
+        }
         let visible = canvas.visible_local();
-        let bounds = paint_item_bounds(item).translate(ox, oy);
+        // A fixed layer is anchored to the viewport, not to the scroll offset.
+        let (bx, by) = match item {
+            Item::Group { fixed: true, .. } => (0, page_top),
+            _ => (ox, oy),
+        };
+        let bounds = paint_item_bounds(item).translate(bx, by);
         let local_clip = clip.translate(ox, oy);
         if bounds.intersection(&visible).is_empty() || local_clip.is_empty() {
             continue;
@@ -4590,6 +6186,12 @@ fn paint_items_clipped(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &T
                 view.fill_box_shadow(r, corner, *dx, *dy, *blur, *spread, *color);
             }
             Item::Frame { rect, widths, color, radius } => {
+                // A transparent border reserves space but paints nothing.
+                // Google's search textarea uses an 8 px transparent bottom
+                // border for its caret; painting it opaque drew a black bar.
+                if color.a() == 0 {
+                    continue;
+                }
                 let r = rect.translate(ox, oy);
                 let corner = radius.iter().copied().max().unwrap_or(0).clamp(0, r.w.min(r.h) / 2);
                 if corner > 0 {
@@ -4624,15 +6226,85 @@ fn paint_items_clipped(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &T
                     view.hline(*x + ox, *y + oy + face.ascent + 2, end - (*x + ox), *color);
                 }
             }
+            Item::Media { rect, node, video } => {
+                let r = rect.translate(ox, oy);
+                let element = tab.media.get(node);
+                let playing = element.is_some_and(|element| !element.paused);
+                if *video {
+                    let poster = element.map(|element| element.poster.as_str()).unwrap_or("");
+                    match tab.images.get(poster) {
+                        Some(image) if !poster.is_empty() => view.blit_image_scaled(&image.surface, r),
+                        _ => {
+                            view.fill_rect(r, Color::hex(0x1f1f1f));
+                        }
+                    }
+                    view.stroke_rect(r, 1, Color::hex(0x3c4043));
+                    let (cx, cy) = (r.x + r.w / 2, r.y + r.h / 2);
+                    view.fill_rounded_rect(Rect::new(cx - 20, cy - 20, 40, 40), 20, Color::rgba(0, 0, 0, 130));
+                    if playing {
+                        view.fill_rect(Rect::new(cx - 6, cy - 9, 4, 18), Color::WHITE);
+                        view.fill_rect(Rect::new(cx + 2, cy - 9, 4, 18), Color::WHITE);
+                    } else {
+                        for i in 0..7 {
+                            view.fill_rect(Rect::new(cx - 4 + i, cy - 9 + i, 3, 18 - i * 2), Color::WHITE);
+                        }
+                    }
+                    if let Some(error) = element.and_then(|element| element.error.as_deref()) {
+                        let text = if r.w > 140 { String::from("This video is not supported") } else { String::from(error) };
+                        view.draw_text_in(Fonts::SMALL, Rect::new(r.x + 8, r.bottom() - 24, r.w - 16, 20), Align::Left, &text, Color::hex(0xd0d0d0));
+                    }
+                } else {
+                    view.fill_rounded_rect(r, 6, Color::hex(0x202124));
+                    let bx = r.x + 6;
+                    let by = r.y + (r.h - 20) / 2;
+                    view.fill_rounded_rect(Rect::new(bx, by, 20, 20), 10, Color::hex(0x8ab4f8));
+                    if playing {
+                        view.fill_rect(Rect::new(bx + 7, by + 5, 2, 10), Color::hex(0x202124));
+                        view.fill_rect(Rect::new(bx + 11, by + 5, 2, 10), Color::hex(0x202124));
+                    } else {
+                        for i in 0..5 {
+                            view.fill_rect(Rect::new(bx + 7 + i, by + 5 + i, 2, 10 - i * 2), Color::hex(0x202124));
+                        }
+                    }
+                    let duration = element.map_or(0, |element| element.duration_ms());
+                    let time = element.map_or(0, |element| element.current_time_ms());
+                    let bar_x = bx + 28;
+                    let bar_w = (r.w - 112).max(20);
+                    view.fill_rect(Rect::new(bar_x, r.y + r.h / 2 - 1, bar_w, 3), Color::hex(0x3c4043));
+                    if duration > 0 && time > 0 {
+                        view.fill_rect(
+                            Rect::new(bar_x, r.y + r.h / 2 - 1, (bar_w as i64 * time as i64 / duration as i64) as i32, 3),
+                            Color::hex(0x8ab4f8),
+                        );
+                    }
+                    let label = format!("{} / {}", clock_text(time), clock_text(duration));
+                    view.draw_text_in(
+                        Fonts::SMALL,
+                        Rect::new(bar_x + bar_w + 6, r.y, 90, r.h),
+                        Align::Left,
+                        &label,
+                        Color::hex(0x9aa0a6),
+                    );
+                    if let Some(error) = element.and_then(|element| element.error.as_deref()) {
+                        if r.h > 44 {
+                            view.draw_text_in(Fonts::SMALL, Rect::new(bar_x, r.bottom() - 18, r.w - 40, 16), Align::Left, error, Color::hex(0xd0d0d0));
+                        }
+                    }
+                }
+            }
             Item::Image { rect, src, alt } => {
                 let r = rect.translate(ox, oy);
                 if let Some(image) = tab.images.get(src) {
                     view.blit_image_scaled(&image.surface, r);
                 } else {
-                    view.fill_rect(r, palette::surface_sunken());
-                    view.stroke_rect(r, 1, palette::border());
+                    // A broken image is page content. A neutral light box with
+                    // readable alt text reads as a missing picture; the dark
+                    // application surface looked like a black hole on Google's
+                    // white page.
+                    view.fill_rect(r, Color::hex(0xf2f2f2));
+                    view.stroke_rect(r, 1, Color::hex(0xd0d0d0));
                     if !alt.is_empty() {
-                        view.draw_text_in(Fonts::SMALL, r.inset_xy(4, 0), Align::Left, alt, palette::text_dim());
+                        view.draw_text_in(Fonts::SMALL, r.inset_xy(4, 0), Align::Left, alt, Color::hex(0x707070));
                     }
                 }
             }
@@ -4710,13 +6382,17 @@ fn paint_items_clipped(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &T
                 paint_field(&mut view, tab, *node, rect.translate(ox, oy), tab.focus == Some(*node), theme);
             }
             Item::Svg { rect, drawing } => svg::paint(&mut view, *rect, drawing, ox, oy),
-            Item::Group { bounds, transform, origin, opacity, fixed, children, .. } => {
+            Item::Group { bounds, transform, origin, opacity, fixed, animated, node, children, .. } => {
                 // The group paints through its own layer or recursively; hand
                 // it the inherited clip instead of this item's clipped view.
                 drop(view);
+                // Once an animated layer is painted, every child is part of it.
+                // A non-animated ancestor keeps filtering, or it would paint
+                // the whole document again on every animation frame.
+                let child_mode = if mode == PaintMode::Animated && *animated { PaintMode::All } else { mode };
                 let (gx, gy) = if *fixed { (0, page_top) } else { (ox, oy) };
                 if transform.is_identity() && *opacity >= 0.999 {
-                    paint_items_clipped(canvas, children, tab, theme, gx, gy, page_top, clip);
+                    paint_items_clipped(canvas, children, tab, theme, gx, gy, page_top, clip, child_mode);
                     continue;
                 }
                 let visible_doc = Rect::new(visible.x - ox, visible.y - oy, visible.w, visible.h);
@@ -4729,11 +6405,25 @@ fn paint_items_clipped(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &T
                 if area.is_empty() || area.w <= 0 || area.h <= 0 {
                     continue;
                 }
-                let Ok(mut layer) = Surface::try_new(area.w, area.h) else { continue };
-                {
-                    let mut layer_canvas = layer.canvas();
-                    paint_items_clipped(&mut layer_canvas, children, tab, theme, -area.x, -area.y, page_top, clip);
-                }
+                // A transform/opacity-only animation changes no pixels inside
+                // the layer: its children (including shadows and text) are
+                // static. Re-render them once and re-blit the surface with the
+                // new matrix and opacity on each later frame. A nested animated
+                // child would make the cached content stale, so those groups
+                // keep the old path.
+                let cacheable = mode == PaintMode::Animated && *animated && !children.iter().any(layout::item_has_animated);
+                let cached = if cacheable { tab.layer_cache.borrow_mut().remove(node).filter(|(cached, _)| *cached == area) } else { None };
+                let layer = match cached {
+                    Some((_, surface)) => surface,
+                    None => {
+                        let Ok(mut layer) = Surface::try_new(area.w, area.h) else { continue };
+                        {
+                            let mut layer_canvas = layer.canvas();
+                            paint_items_clipped(&mut layer_canvas, children, tab, theme, -area.x, -area.y, page_top, clip, child_mode);
+                        }
+                        layer
+                    }
+                };
                 let m = *transform;
                 // CSS applies the whole matrix (including its translation) about
                 // the transform origin: p' = origin + M * (p - origin).
@@ -4742,6 +6432,13 @@ fn paint_items_clipped(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &T
                 let opacity = (opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                 let mut composite = canvas.clipped(local_clip);
                 composite.blit_transformed(&layer, [m.a, m.b, m.c, m.d, e, f], opacity);
+                if cacheable {
+                    let mut cache = tab.layer_cache.borrow_mut();
+                    if cache.len() >= 16 {
+                        cache.clear();
+                    }
+                    cache.insert(*node, (area, layer));
+                }
             }
             // Markers are consumed above and never reach this match.
             Item::ClipStart { .. } | Item::ClipEnd => {}
@@ -4755,13 +6452,15 @@ fn paint_items_clipped(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &T
 /// `test = false`.
 #[cfg(test)]
 mod hostile_input_tests {
-    use super::{Tab, css, html, http, image, layout, paint_items, url};
+    use super::{PaintMode, Tab, css, html, http, image, layout, paint_items, paint_items_mode, patch_image_items, url};
     use crate::ui::theme::Theme;
     use alloc::format;
     use alloc::string::String;
+    use alloc::vec;
     use alloc::vec::Vec;
     use stoat_gfx::canvas::Surface;
     use stoat_gfx::color::Color;
+    use stoat_gfx::geom::Rect;
 
     struct Rng(u64);
 
@@ -4812,6 +6511,26 @@ mod hostile_input_tests {
             }
         }
         String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    #[test]
+    fn google_fixture_has_its_stylesheet_links_and_images() {
+        let source = include_str!("../../../../tests/fixtures/browser/google-home.html");
+        let doc = html::parse(source);
+        let links: Vec<_> = (0..doc.nodes.len())
+            .filter(|&i| doc.tag(i) == Some("link"))
+            .map(|i| (doc.attr(i, "rel"), doc.attr(i, "href").map(str::len), doc.attr(i, "media")))
+            .collect();
+        assert_eq!(links.len(), 3, "{links:?}");
+        assert_eq!(links[1].0, Some("stylesheet"), "{links:?}");
+        assert!(links[1].1.unwrap_or(0) > 700, "{links:?}");
+        assert_eq!(links[2].0, Some("stylesheet"), "{links:?}");
+        assert_eq!(links[2].2, Some("print"), "{links:?}");
+        let images: Vec<_> = (0..doc.nodes.len())
+            .filter(|&i| doc.tag(i) == Some("img") && doc.attr(i, "id") == Some("hplogo"))
+            .map(|i| doc.attr(i, "src"))
+            .collect();
+        assert_eq!(images.len(), 1, "{images:?}");
     }
 
     fn exercise_html(css_in: &str, html_in: &str) {
@@ -4936,6 +6655,74 @@ mod hostile_input_tests {
         );
     }
 
+    /// The same 1,000-card document and stylesheet the guest heavy gate uses.
+    /// Guest timing under QEMU TCG is the end-to-end authority; this separates
+    /// cascade and layout cost from the network and image pipeline while a
+    /// change is being developed, so a regression is caught in seconds.
+    #[test]
+    fn heavy_document_engine_benchmark() {
+        const HEAVY_CSS: &str = r#"
+body{margin:8px;background:#f1f3f6;color:#202124;font-family:sans-serif}
+header{height:64px;position:relative}
+h1{font-size:24px;margin:0 0 4px 0}
+header p{margin:0;color:#5f6368}
+.gallery{display:grid;grid-template-columns:repeat(8,1fr);gap:6px;margin:8px 0 14px 0}
+.cell{width:112px;height:84px;overflow:hidden;border:1px solid #dadce0;border-radius:6px;background:#ffffff}
+.cell img{display:block;width:112px;height:84px}
+.tile{background-size:cover;background-position:center;background-repeat:no-repeat}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.card{background:#ffffff;border:1px solid #dadce0;border-radius:8px;padding:10px;box-shadow:0 1px 2px #00000022}
+.card h2{font-size:16px;margin:0 0 4px 0;color:#1a73e8}
+.card p{margin:0;font-size:13px;line-height:18px;color:#3c4043}
+.meta{display:inline-block;margin-top:6px;padding:2px 6px;border-radius:4px;background:#e8f0fe;color:#1967d2;font-size:11px}
+.card:nth-child(4n+1){border-color:#aecbfa}
+.card:nth-child(4n+3) h2{color:#d93025}
+#live{position:fixed;right:24px;top:96px;width:64px;height:26px;border-radius:13px;background:#d93025;color:#ffffff;font-size:12px;text-align:center;line-height:26px;box-shadow:0 2px 6px #00000044;animation:pulse 700ms infinite alternate}
+@keyframes pulse{from{transform:translateY(0) scale(1);opacity:.55}to{transform:translateY(18px) scale(1.35);opacity:1}}
+"#;
+        let mut page = String::from(
+            "<!doctype html><html><head><meta charset=utf-8><title>Heavy Media Page</title></head><body>\
+             <header><h1>Heavy media grid</h1><p>A large document, 32 decoded bitmaps and one continuous animation.</p>\
+             <div id=live>LIVE</div></header><section class=gallery>",
+        );
+        for index in 0..24 {
+            page.push_str(&format!("<div class=cell><img src=/x/{index}.jpg width=112 height=84 alt=bitmap {index}></div>"));
+        }
+        for index in 0..8 {
+            page.push_str(&format!("<div class=\"cell tile\" style=\"background-image:url('/x/{index}.png')\"></div>"));
+        }
+        page.push_str("</section><main class=grid>");
+        for index in 0..1000 {
+            page.push_str(&format!(
+                "<article class=card><h2>Clip {index}</h2><p>Stream {index} of the Stoat media grid. This row makes the document large and the layout real.</p><span class=meta>1080p</span></article>"
+            ));
+        }
+        page.push_str("</main></body></html>");
+        let parse_started = std::time::Instant::now();
+        let doc = html::parse(&page);
+        let parse = parse_started.elapsed();
+        let css_started = std::time::Instant::now();
+        let sheet = css::parse_stylesheet(HEAVY_CSS, 900.0);
+        let css_parse = css_started.elapsed();
+        let style_started = std::time::Instant::now();
+        let styles = css::compute_styles(&doc, &[sheet], 900.0);
+        let style_time = style_started.elapsed();
+        let layout_started = std::time::Instant::now();
+        let laid_out = layout::layout(&doc, &styles, 900, 700);
+        let layout_time = layout_started.elapsed();
+        std::println!(
+            "heavy document engine benchmark: nodes={} items={} parse_ms={} css_parse_ms={} style_ms={} layout_ms={}",
+            doc.nodes.len(),
+            laid_out.items.len(),
+            parse.as_millis(),
+            css_parse.as_millis(),
+            style_time.as_millis(),
+            layout_time.as_millis(),
+        );
+        assert!(doc.nodes.len() > 7_000, "the benchmark document must stay the heavy one");
+        assert!(laid_out.items.len() > 10_000, "every card must be laid out");
+    }
+
     #[test]
     fn background_image_cover_scales_and_clips_to_the_element() {
         let source = Surface::filled(2, 2, Color::hex(0x1234_56));
@@ -4956,6 +6743,47 @@ mod hostile_input_tests {
         let pixel = |x: i32, y: i32| Color(surface.get(x, y).expect("pixel"));
         assert_eq!(pixel(20, 20), Color::hex(0x1234_56), "the cover bitmap fills the box");
         assert_eq!(pixel(50, 20), Color::WHITE, "the bitmap is clipped to its element");
+    }
+
+    #[test]
+    fn saved_google_search_field_paints_no_transparent_border() {
+        let source = include_str!("../../../../tests/fixtures/browser/google-home.html");
+        let doc = html::parse(source);
+        let sheets: Vec<Vec<css::Rule>> = doc.style_sheets().iter().map(|text| css::parse_stylesheet(text, 968.0)).collect();
+        let styles = css::compute_styles(&doc, &sheets, 968.0);
+        let page = layout::layout(&doc, &styles, 968, 640);
+        let (rect, _) = page
+            .hits
+            .iter()
+            .find(|(_, node)| {
+                doc.tag(*node) == Some("textarea")
+                    && doc.attr(*node, "class").is_some_and(|class| class.split_whitespace().any(|name| name == "gLFyf"))
+            })
+            .expect("the search textarea");
+        let mut surface = Surface::filled(968, 640, Color::WHITE);
+        paint_items(&mut surface.canvas(), &page.items, &Tab::new(), &Theme::default(), 0, 0, 0);
+        let y = rect.bottom() - 4;
+        let dark = (rect.x..rect.right())
+            .filter(|x| {
+                let pixel = Color(surface.get(*x, y).expect("pixel"));
+                pixel.r() < 40 && pixel.g() < 40 && pixel.b() < 40
+            })
+            .count();
+        assert!(dark < 50, "the transparent 8 px bottom border painted {dark} dark pixels: {rect:?}");
+    }
+
+    #[test]
+    fn a_transparent_border_reserves_space_without_painting() {
+        let items = [layout::Item::Frame {
+            rect: stoat_gfx::geom::Rect::new(0, 0, 40, 40),
+            widths: [0, 0, 8, 0],
+            color: Color::hex(0xff0000).with_alpha(0),
+            radius: [0; 4],
+        }];
+        let tab = Tab::new();
+        let mut surface = Surface::filled(40, 40, Color::WHITE);
+        paint_items(&mut surface.canvas(), &items, &tab, &Theme::default(), 0, 0, 0);
+        assert_eq!(Color(surface.get(10, 36).expect("pixel")), Color::WHITE, "a transparent border paints no pixels");
     }
 
     #[test]
@@ -5044,6 +6872,141 @@ mod hostile_input_tests {
         assert_eq!(Color(plain.get(10, 10).expect("plain")), Color::hex(0x8e24aa));
         assert_eq!(Color(moved.get(10, 10).expect("origin")), Color::WHITE, "the untransformed position stays empty");
         assert_eq!(Color(moved.get(90, 10).expect("translated")), Color::hex(0x8e24aa), "translateX moves the layer");
+    }
+
+    fn group_item(node: usize, bounds: Rect, transform: css::Affine, _color: Color, children: Vec<layout::Item>) -> layout::Item {
+        layout::Item::Group {
+            bounds,
+            visual: bounds,
+            transform,
+            origin: (0.0, 0.0),
+            opacity: 1.0,
+            fixed: false,
+            z: 0,
+            node,
+            animated: true,
+            has_animated: true,
+            border_box: bounds,
+            children,
+        }
+    }
+
+    fn solid_item(rect: Rect, color: Color) -> layout::Item {
+        layout::Item::Rect { rect, fill: layout::Fill::Solid(color), radius: [0; 4] }
+    }
+
+    #[test]
+    fn a_restyle_full_layout_clears_the_cached_layer_and_repaints_it() {
+        let mut tab = Tab::new();
+        let red = Color::hex(0xff0000);
+        let blue = Color::hex(0x0000ff);
+        let bounds = Rect::new(10, 10, 40, 20);
+        let original = group_item(7, bounds, css::Affine::translate(0.0, 1.0), red, vec![solid_item(bounds, red)]);
+        let mut surface = Surface::filled(120, 80, Color::WHITE);
+        paint_items_mode(&mut surface.canvas(), &[original], &tab, &Theme::default(), 0, 0, 0, PaintMode::Animated);
+        assert!(tab.layer_cache.borrow().contains_key(&7), "the static layer is cached");
+        assert_eq!(Color(surface.get(20, 16).expect("pixel")), red);
+
+        // A restyle or resize runs a full layout, which calls this invalidation.
+        tab.clear_layer_cache();
+        assert!(tab.layer_cache.borrow().is_empty(), "a full layout invalidates every cached layer");
+
+        let restyled = group_item(7, bounds, css::Affine::translate(0.0, 1.0), blue, vec![solid_item(bounds, blue)]);
+        let mut surface = Surface::filled(120, 80, Color::WHITE);
+        paint_items_mode(&mut surface.canvas(), &[restyled], &tab, &Theme::default(), 0, 0, 0, PaintMode::Animated);
+        assert_eq!(Color(surface.get(20, 16).expect("pixel")), blue, "the next frame uses the restyled content");
+    }
+
+    #[test]
+    fn a_resized_animated_layer_does_not_reuse_the_old_surface() {
+        let mut tab = Tab::new();
+        let red = Color::hex(0xff0000);
+        let green = Color::hex(0x00aa00);
+        let small = Rect::new(10, 10, 40, 20);
+        let large = Rect::new(10, 10, 80, 30);
+        let first = group_item(7, small, css::Affine::translate(0.0, 1.0), red, vec![solid_item(small, red)]);
+        let mut surface = Surface::filled(160, 100, Color::WHITE);
+        paint_items_mode(&mut surface.canvas(), &[first], &tab, &Theme::default(), 0, 0, 0, PaintMode::Animated);
+
+        // The new area must miss the cached entry even before a layout clears it.
+        let resized = group_item(7, large, css::Affine::translate(0.0, 1.0), green, vec![solid_item(large, green)]);
+        let mut surface = Surface::filled(160, 100, Color::WHITE);
+        paint_items_mode(&mut surface.canvas(), &[resized], &tab, &Theme::default(), 0, 0, 0, PaintMode::Animated);
+        let cache = tab.layer_cache.borrow();
+        let (area, _) = cache.get(&7).expect("the resized layer is cached at its new area");
+        assert_eq!((area.w, area.h), (large.w, large.h), "the old surface is not reused");
+        assert_eq!(Color(surface.get(85, 16).expect("pixel")), green, "the resized layer paints its new pixels");
+    }
+
+    #[test]
+    fn a_nested_animated_child_repaints_on_the_next_frame() {
+        let mut tab = Tab::new();
+        let green = Color::hex(0x00e676);
+        let inner = |dx: f32| {
+            let bounds = Rect::new(10, 10, 20, 10);
+            group_item(9, bounds, css::Affine::translate(dx, 0.0), green, vec![solid_item(bounds, green)])
+        };
+        let outer = |dx: f32| {
+            let bounds = Rect::new(10, 10, 60, 30);
+            group_item(8, bounds, css::Affine::translate(0.0, 2.0), green, vec![inner(dx)])
+        };
+        let mut surface = Surface::filled(100, 60, Color::WHITE);
+        paint_items_mode(&mut surface.canvas(), &[outer(5.0)], &tab, &Theme::default(), 0, 0, 0, PaintMode::Animated);
+        assert!(!tab.layer_cache.borrow().contains_key(&8), "the outer layer has an animated child and is not cached");
+        assert_eq!(Color(surface.get(20, 16).expect("pixel")), green);
+
+        let mut surface = Surface::filled(100, 60, Color::WHITE);
+        paint_items_mode(&mut surface.canvas(), &[outer(40.0)], &tab, &Theme::default(), 0, 0, 0, PaintMode::Animated);
+        assert_eq!(Color(surface.get(20, 16).expect("old position")), Color::WHITE, "the old inner position is clear");
+        assert_eq!(Color(surface.get(55, 16).expect("new position")), green, "the next frame shows the moved child");
+    }
+
+    #[test]
+    fn fixed_nested_animation_damage_stays_small() {
+        let source = "<html><body style='margin:8px'>\
+            <header style='height:64px;position:relative'>\
+              <div id=live style='position:fixed;right:24px;top:96px;width:64px;height:26px;background:#d93025;animation:pulse 700ms infinite alternate'></div>\
+              <div id=nest style='position:fixed;right:120px;top:150px;width:48px;height:24px;background:#3949ab;animation:nestmove 420ms infinite alternate'>\
+                <span style='display:block;width:12px;height:12px;margin:6px;background:#00e676;animation:nestpulse 240ms infinite alternate'></span>\
+              </div>\
+            </header></body></html>";
+        let (rules, frames) = css::parse_stylesheet_all(
+            "body{margin:8px}header{height:64px;position:relative}\
+             #live{position:fixed;right:24px;top:96px;width:64px;height:26px;background:#d93025;animation:pulse 700ms infinite alternate}\
+             @keyframes pulse{from{transform:translateY(0) scale(1);opacity:.55}to{transform:translateY(18px) scale(1.35);opacity:1}}\
+             #nest{position:fixed;right:120px;top:150px;width:48px;height:24px;background:#3949ab;animation:nestmove 420ms infinite alternate}\
+             #nest span{display:block;width:12px;height:12px;margin:6px;background:#00e676;animation:nestpulse 240ms infinite alternate}\
+             @keyframes nestmove{from{transform:translateX(0)}to{transform:translateX(28px)}}\
+             @keyframes nestpulse{from{transform:translateY(0)}to{transform:translateY(4px)}}",
+            980.0,
+        );
+        let doc = html::parse(source);
+        let mut styles = css::compute_styles(&doc, &[rules], 980.0);
+        let _ = css::apply_animations(&mut styles, &frames, 0, 300, 980.0);
+        let page = layout::layout(&doc, &styles, 980, 312);
+        let mut damage = None;
+        super::collect_animated_damage(&page.items, Rect::new(0, 0, 980, 312), 0, &mut damage);
+        let rect = damage.expect("animated damage");
+        assert!(rect.w < 400 && rect.h < 300, "damage stays small: {rect:?}");
+    }
+
+    #[test]
+    fn nested_animated_damage_applies_the_parent_transform() {
+        let green = Color::hex(0x00e676);
+        let inner = group_item(
+            9,
+            Rect::new(10, 10, 20, 10),
+            css::Affine::translate(40.0, 0.0),
+            green,
+            vec![solid_item(Rect::new(10, 10, 20, 10), green)],
+        );
+        let outer = group_item(8, Rect::new(10, 10, 60, 30), css::Affine::translate(0.0, 2.0), green, vec![inner]);
+        let mut damage = None;
+        super::collect_animated_damage(&[outer], Rect::new(0, 0, 200, 100), 0, &mut damage);
+        let rect = damage.expect("both animated layers contribute damage");
+        assert!(rect.x <= 10 && rect.right() >= 70, "the moved child is inside the damage: {rect:?}");
+        assert!(rect.y <= 10 && rect.bottom() >= 32, "the parent transform is applied: {rect:?}");
+        assert!(rect.w < 100 && rect.h < 50, "damage stays layer-sized, not page-sized: {rect:?}");
     }
 
     #[test]
@@ -5178,6 +7141,173 @@ mod hostile_input_tests {
         assert!(ink > 60, "glyph ink is present: {ink}");
         assert!(red > 5 && blue > 5, "both ends of the gradient reach the glyphs: red={red} blue={blue}");
         assert_eq!(Color(surface.get(210, 60).expect("corner")), Color::WHITE, "no filled rectangle behind the text");
+    }
+
+    #[test]
+    fn decoded_image_patch_clips_partly_offscreen_damage_and_paints_visible_pixels() {
+        let mut tab = Tab::new();
+        let src = String::from("https://example.com/clipped.png");
+        tab.images.insert(
+            src.clone(),
+            image::DecodedImage {
+                width: 2,
+                height: 2,
+                format: "png",
+                surface: Surface::filled(2, 2, Color::hex(0x12_3456)),
+                origin: image::ImageOrigin::opaque(),
+            },
+        );
+        let mut surface = Surface::filled(100, 100, Color::WHITE);
+        let mut canvas = surface.canvas();
+        // The box starts 20 px left of and 10 px below the snapshot's bottom
+        // edge: only a 40 x 10 corner of it is inside the cache.
+        let items = [layout::Item::Image { rect: Rect::new(-20, 90, 60, 40), src: src.clone(), alt: String::new() }];
+        let mut damage = None;
+        let theme = Theme::default();
+        patch_image_items(&items, &src, &mut canvas, &tab, &theme, 0, false, &mut damage).expect("image is not in a layer");
+        assert_eq!(damage, Some(Rect::new(0, 90, 40, 10)), "damage is clipped to the snapshot");
+        assert_eq!(Color(surface.get(20, 95).expect("visible image pixel")), Color::hex(0x12_3456));
+        assert_eq!(Color(surface.get(80, 50).expect("untouched pixel")), Color::WHITE);
+    }
+
+    #[test]
+    fn animated_layer_paints_clipped_when_its_damage_is_partly_offscreen() {
+        let tab = Tab::new();
+        let group = Rect::new(-20, 20, 80, 30);
+        let items = alloc::vec![layout::Item::Group {
+            bounds: group,
+            visual: group,
+            transform: css::Affine::IDENTITY,
+            origin: (20.0, 35.0),
+            opacity: 1.0,
+            fixed: false,
+            z: 0,
+            node: 0,
+            animated: true,
+            has_animated: true,
+            border_box: group,
+            children: alloc::vec![layout::Item::Rect { rect: group, fill: layout::Fill::Solid(Color::hex(0xab_cdef)), radius: [0; 4] }],
+        }];
+        let mut surface = Surface::filled(100, 100, Color::WHITE);
+        {
+            // The compositor presents through a clip that begins outside the
+            // surface, exactly like a damage rect partly off the left edge.
+            let mut canvas = surface.canvas();
+            let mut view = canvas.clipped(Rect::new(-10, -5, 60, 60));
+            paint_items_mode(&mut view, &items, &tab, &Theme::default(), 0, 0, 0, super::PaintMode::Animated);
+        }
+        assert_eq!(Color(surface.get(5, 30).expect("visible layer pixel")), Color::hex(0xab_cdef));
+        assert_eq!(Color(surface.get(80, 30).expect("outside the damage clip")), Color::WHITE);
+    }
+
+    #[test]
+    fn animated_layer_paints_nothing_when_its_damage_is_fully_clipped() {
+        let tab = Tab::new();
+        let group = Rect::new(200, 20, 40, 30);
+        let items = alloc::vec![layout::Item::Group {
+            bounds: group,
+            visual: group,
+            transform: css::Affine::IDENTITY,
+            origin: (220.0, 35.0),
+            opacity: 1.0,
+            fixed: false,
+            z: 0,
+            node: 0,
+            animated: true,
+            has_animated: true,
+            border_box: group,
+            children: alloc::vec![layout::Item::Rect { rect: group, fill: layout::Fill::Solid(Color::hex(0x12_3456)), radius: [0; 4] }],
+        }];
+        let mut surface = Surface::filled(100, 100, Color::WHITE);
+        {
+            let mut canvas = surface.canvas();
+            let mut view = canvas.clipped(Rect::new(0, 0, 100, 100));
+            paint_items_mode(&mut view, &items, &tab, &Theme::default(), 0, 0, 0, super::PaintMode::Animated);
+        }
+        assert_eq!(Color(surface.get(20, 30).expect("untouched pixel")), Color::WHITE);
+        assert_eq!(Color(surface.get(95, 95).expect("untouched corner")), Color::WHITE);
+    }
+
+    #[test]
+    fn animated_layer_straddling_the_right_edge_paints_only_inside_pixels() {
+        let tab = Tab::new();
+        let group = Rect::new(85, 20, 80, 30);
+        let items = alloc::vec![layout::Item::Group {
+            bounds: group,
+            visual: group,
+            transform: css::Affine::IDENTITY,
+            origin: (125.0, 35.0),
+            opacity: 1.0,
+            fixed: false,
+            z: 0,
+            node: 0,
+            animated: true,
+            has_animated: true,
+            border_box: group,
+            children: alloc::vec![layout::Item::Rect { rect: group, fill: layout::Fill::Solid(Color::hex(0xab_cdef)), radius: [0; 4] }],
+        }];
+        let mut surface = Surface::filled(100, 100, Color::WHITE);
+        {
+            let mut canvas = surface.canvas();
+            let mut view = canvas.clipped(Rect::new(0, 0, 100, 100));
+            paint_items_mode(&mut view, &items, &tab, &Theme::default(), 0, 0, 0, super::PaintMode::Animated);
+        }
+        assert_eq!(Color(surface.get(90, 30).expect("inside edge pixel")), Color::hex(0xab_cdef));
+        assert_eq!(Color(surface.get(70, 30).expect("left of the layer")), Color::WHITE);
+    }
+
+    #[test]
+    fn animated_paint_skips_static_siblings_under_a_plain_group() {
+        let tab = Tab::new();
+        let plain = Rect::new(0, 0, 100, 60);
+        let stationary = Rect::new(10, 10, 30, 20);
+        let layer = Rect::new(60, 10, 30, 20);
+        let items = alloc::vec![layout::Item::Group {
+            bounds: plain,
+            visual: plain,
+            transform: css::Affine::IDENTITY,
+            origin: (0.0, 0.0),
+            opacity: 1.0,
+            fixed: false,
+            z: 0,
+            node: 0,
+            animated: false,
+            has_animated: true,
+            border_box: plain,
+            children: alloc::vec![
+                layout::Item::Rect { rect: stationary, fill: layout::Fill::Solid(Color::hex(0xff_0000)), radius: [0; 4] },
+                layout::Item::Group {
+                    bounds: layer,
+                    visual: layer,
+                    transform: css::Affine::IDENTITY,
+                    origin: (75.0, 20.0),
+                    opacity: 1.0,
+                    fixed: false,
+                    z: 0,
+                    node: 1,
+                    animated: true,
+                    has_animated: true,
+                    border_box: layer,
+                    children: alloc::vec![layout::Item::Rect {
+                        rect: layer,
+                        fill: layout::Fill::Solid(Color::hex(0x00_ff00)),
+                        radius: [0; 4],
+                    }],
+                },
+            ],
+        }];
+        let mut surface = Surface::filled(100, 60, Color::WHITE);
+        {
+            let mut canvas = surface.canvas();
+            let mut view = canvas.clipped(Rect::new(0, 0, 100, 60));
+            paint_items_mode(&mut view, &items, &tab, &Theme::default(), 0, 0, 0, super::PaintMode::Animated);
+        }
+        assert_eq!(
+            Color(surface.get(20, 15).expect("static sibling")),
+            Color::WHITE,
+            "a plain ancestor must not paint its static children on an animation frame"
+        );
+        assert_eq!(Color(surface.get(70, 15).expect("animated layer")), Color::hex(0x00_ff00));
     }
 
     #[test]

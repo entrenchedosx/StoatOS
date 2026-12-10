@@ -95,6 +95,8 @@ pub mod number {
     pub const FCNTL: usize = 72;
     /// ABI 1.10: logical CPU executing the calling thread.
     pub const GETCPU: usize = 118;
+    /// CPU microseconds consumed by the calling process.
+    pub const CPU_TIME: usize = 139;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,6 +172,19 @@ pub fn memory_info() -> Result<protocol::MemoryInfo> {
 }
 pub fn pid() -> usize {
     call(number::GETPID, 0, 0, 0, 0).unwrap_or(0)
+}
+
+/// CPU microseconds consumed by this process, including system time. Host
+/// tests have no kernel and get zero.
+pub fn cpu_time_us() -> u64 {
+    #[cfg(all(target_os = "none", not(test)))]
+    {
+        call(number::CPU_TIME, 0, 0, 0, 0).unwrap_or(0) as u64
+    }
+    #[cfg(any(not(target_os = "none"), test))]
+    {
+        0
+    }
 }
 
 /// Logical CPU index executing the calling thread. This is the kernel's stable

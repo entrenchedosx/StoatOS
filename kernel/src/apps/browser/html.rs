@@ -29,7 +29,10 @@ const MAX_NODES: usize = 60_000;
 const MAX_DEPTH: usize = 256;
 
 const VOID: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
-const RAW_TEXT: &[&str] = &["script", "style", "textarea", "title"];
+// `noscript` is raw text because this browser always parses and runs script:
+// a `<style>` inside it must stay inert, or a page like Google's home document
+// that hides its no-script fallback would hide the whole page.
+const RAW_TEXT: &[&str] = &["script", "style", "textarea", "title", "noscript"];
 const BLOCK_START: &[&str] = &[
     "address",
     "article",
@@ -96,6 +99,27 @@ impl Document {
             match &self.nodes[current].kind {
                 NodeKind::Text(text) => out.push_str(text),
                 NodeKind::Element { .. } => stack.extend(self.nodes[current].children.iter().rev()),
+            }
+        }
+        out
+    }
+
+    /// Text that a reader can see: the same as `text_content`, but a
+    /// `style`, `script`, `title`, `noscript` or `template` subtree
+    /// contributes nothing. A button label or an option label must not include
+    /// a stylesheet that the page declared inside the control.
+    pub fn rendered_text(&self, index: usize) -> String {
+        let mut out = String::new();
+        let mut stack = alloc::vec![index];
+        while let Some(current) = stack.pop() {
+            match &self.nodes[current].kind {
+                NodeKind::Text(text) => out.push_str(text),
+                NodeKind::Element { .. } => {
+                    if matches!(self.tag(current), Some("style" | "script" | "title" | "noscript" | "template" | "head")) {
+                        continue;
+                    }
+                    stack.extend(self.nodes[current].children.iter().rev());
+                }
             }
         }
         out
@@ -449,7 +473,9 @@ pub fn parse(html: &str) -> Document {
                 let end = close.map_or(b.len(), |e| i + e);
                 let raw = &html[i..end];
                 let text = if tag == "script" || tag == "style" { String::from(raw) } else { decode_entities(raw) };
-                if !text.is_empty() {
+                // A `noscript` element is not rendered when scripting is on, so
+                // its markup is never turned into nodes or stylesheets.
+                if !text.is_empty() && tag != "noscript" {
                     let _ = doc.add(node, NodeKind::Text(text));
                 }
                 i = html[end..].find('>').map_or(b.len(), |e| end + e + 1);
@@ -515,6 +541,16 @@ mod tests {
     }
 
     #[test]
+    fn noscript_markup_stays_inert() {
+        let doc = parse(
+            "<html><head><style>p{color:red}</style></head><body><noscript><style>div,p{display:none}</style><p>enable script</p></noscript><p>visible</p></body></html>",
+        );
+        assert!(doc.style_sheets().iter().all(|sheet| !sheet.contains("display:none")), "noscript styles must not apply");
+        assert_eq!(doc.find_tag("p").map(|p| doc.text_content(p)).as_deref(), Some("visible"));
+        assert_eq!(doc.nodes.iter().filter(|node| matches!(&node.kind, NodeKind::Text(text) if text.contains("enable script"))).count(), 0);
+    }
+
+    #[test]
     fn builds_a_tree_and_decodes_entities() {
         let doc = parse(
             "<!DOCTYPE html><html><head><title> A &amp; B </title></head><body><p class=x id='y'>Hi &lt;there&gt; &#65;&#x42;</p></body></html>",
@@ -549,6 +585,14 @@ mod tests {
         assert_eq!(doc.style_sheets(), ["p{color:red}"]);
         let img = doc.find_tag("img").expect("img");
         assert_eq!(doc.attr(img, "alt"), Some("pic"));
+    }
+
+    #[test]
+    fn rendered_text_skips_stylesheets_and_scripts() {
+        let doc = parse("<button>AI Mode<style>.b{color:red}</style><script>var x = 1</script></button>");
+        let button = doc.find_tag("button").expect("button");
+        assert_eq!(doc.text_content(button), "AI Mode.b{color:red}var x = 1");
+        assert_eq!(doc.rendered_text(button), "AI Mode");
     }
 
     #[test]

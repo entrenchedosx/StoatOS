@@ -497,6 +497,38 @@ impl<'a> Canvas<'a> {
             return;
         }
         let inv_det = 1.0 / det;
+        // Translate + scale is the common compositor case (a CSS animation
+        // without rotation or skew). Its inverse matrix maps destination
+        // columns straight to source columns, so resolve those once instead of
+        // multiplying by the full inverse for every pixel of every frame.
+        if b == 0.0 && c == 0.0 && a != 0.0 && d != 0.0 {
+            let (inv_a, inv_d) = (1.0 / a, 1.0 / d);
+            let mut columns = Vec::with_capacity(vis.w as usize);
+            for bx in vis.x..vis.right() {
+                columns.push(floor_i32(((bx - self.origin.x) as f32 + 0.5 - e) * inv_a));
+            }
+            for by in vis.y..vis.bottom() {
+                let y = (by - self.origin.y) as f32 + 0.5;
+                let sy = floor_i32((y - f) * inv_d);
+                if sy < 0 || sy >= src.height() {
+                    continue;
+                }
+                let row = src.row(sy);
+                for (index, bx) in (vis.x..vis.right()).enumerate() {
+                    let sx = columns[index];
+                    if sx < 0 || sx >= src.width() {
+                        continue;
+                    }
+                    let color = Color(row[sx as usize]).fade(opacity);
+                    if color.a() == 0 {
+                        continue;
+                    }
+                    let at = self.index(bx, by);
+                    self.pixels[at] = blend_over(self.pixels[at], color.0);
+                }
+            }
+            return;
+        }
         for by in vis.y..vis.bottom() {
             let y = (by - self.origin.y) as f32 + 0.5;
             for bx in vis.x..vis.right() {
@@ -930,6 +962,27 @@ mod tests {
         s.canvas().fade_rect(Rect::new(0, 0, 1, 2), 128);
         assert!((Color(s.get(0, 0).unwrap()).a() as i32 - 128).abs() <= 1);
         assert_eq!(Color(s.get(1, 0).unwrap()).a(), 255);
+    }
+
+    #[test]
+    fn axis_aligned_scaled_blit_keeps_the_exact_source_mapping() {
+        let mut src = Surface::new(2, 2);
+        {
+            let mut canvas = src.canvas();
+            canvas.fill_rect(Rect::new(0, 0, 1, 1), Color::hex(0xff_0000));
+            canvas.fill_rect(Rect::new(1, 0, 1, 1), Color::hex(0x00_ff00));
+            canvas.fill_rect(Rect::new(0, 1, 1, 1), Color::hex(0x00_00ff));
+            canvas.fill_rect(Rect::new(1, 1, 1, 1), Color::hex(0xff_ff00));
+        }
+        let mut dst = Surface::filled(8, 8, Color::BLACK);
+        // Scale 2x about the origin and translate by (1, 1).
+        dst.canvas().blit_transformed(&src, [2.0, 0.0, 0.0, 2.0, 1.0, 1.0], 255);
+        assert_eq!(dst.get(1, 1), Some(Color::hex(0xff_0000).0));
+        assert_eq!(dst.get(3, 1), Some(Color::hex(0x00_ff00).0));
+        assert_eq!(dst.get(1, 3), Some(Color::hex(0x00_00ff).0));
+        assert_eq!(dst.get(3, 3), Some(Color::hex(0xff_ff00).0));
+        assert_eq!(dst.get(0, 0), Some(Color::BLACK.0), "nothing left of the translation");
+        assert_eq!(dst.get(5, 5), Some(Color::BLACK.0), "nothing past the scaled source");
     }
 
     #[test]

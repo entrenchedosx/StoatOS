@@ -95,6 +95,18 @@ fn stoat_random(buffer: &mut [u8]) -> Result<(), getrandom::Error> {
 }
 getrandom::register_custom_getrandom!(stoat_random);
 
+/// Fills `bytes` from the kernel's generator. Returns false when the system
+/// call is unavailable, so a caller can fall back instead of failing.
+pub fn random(bytes: &mut [u8]) -> bool {
+    for chunk in bytes.chunks_mut(256) {
+        let n = sys(GETRANDOM, chunk.as_mut_ptr() as usize, chunk.len(), 0, 0);
+        if n != chunk.len() as i64 {
+            return false;
+        }
+    }
+    true
+}
+
 /// The TLS settings shared by every secure connection: built once, on first use.
 pub struct TlsContext {
     config: Arc<rustls::ClientConfig>,

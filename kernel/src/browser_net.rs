@@ -11,6 +11,12 @@ pub enum Recv {
     Closed,
 }
 
+/// The compatibility desktop has no entropy service exposed here, so callers
+/// fall back to a time-derived value. The isolated browser fills the buffer.
+pub fn random(_bytes: &mut [u8]) -> bool {
+    false
+}
+
 pub struct Connection;
 
 pub fn resolve(_host: &str) -> Result<[u8; 4], String> {

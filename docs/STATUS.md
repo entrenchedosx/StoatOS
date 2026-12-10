@@ -81,9 +81,9 @@ build is a compatibility mode and is labelled as not isolated.
 | Settings | WORKING | Appearance, wallpaper picker with paging, clock format, pointer speed, glass tier, reduced motion, desktop icons; only controls with a real effect are shown |
 | System Information / Processes | WORKING | Live values parsed from `/sys`; end-process and child input; no invented CPU percentage |
 | StoatSheet | WORKING | 200 x 26 grid, formulas (`SUM/AVERAGE/MIN/MAX`, references, arithmetic), CSV open/save, visible error cells; no charts, styling, multi-sheet, undo or XLSX |
-| Image Viewer | WORKING | Real PNG, baseline JPEG and BMP; fit, 100%, zoom, previous/next, Set wallpaper; no GIF/WebP/APNG, progressive/EXIF JPEG or panning |
+| Image Viewer | WORKING | Real PNG, baseline and progressive JPEG and BMP; fit, 100%, zoom, previous/next, Set wallpaper; no GIF/WebP/APNG, EXIF-oriented JPEG or panning |
 | PDF Reader | WORKING | Real PDF parse and render: text, paths, JPEG/Flate images, pages, scroll, fit/zoom, explicit errors; bounded subset, no encryption, forms, JavaScript or arbitrary fonts |
-| Stoat Browser | PARTIAL | HTML/CSS, flex/grid, custom properties, animations/transitions, inline SVG, forms, cookies, tabs, bookmarks, HTTPS, PNG/JPEG/GIF and CSS background images, bounded JavaScript with DOM/events/fetch/timers/modules; no WebSocket, IndexedDB, service workers, media, WebGL, CORS enforcement or full modern-site compatibility |
+| Stoat Browser | PARTIAL | HTML/CSS, flex/grid, custom properties, animations/transitions, inline SVG, forms, cookies, tabs, bookmarks, HTTPS, PNG/JPEG/GIF and CSS background images, bounded JavaScript with DOM/events/fetch/timers/modules/WebSocket, WAVE audio media and a software WebGL 1 subset; no IndexedDB, service workers, video codecs, MSE, full WebGL or complete modern-site compatibility |
 | Calculator, Help, About, Code | PARTIAL | Ship as signed packages provisioned on first boot; Calculator and Help have no dedicated final-tree guest gate, and Code is not asserted by an editing gate |
 | StoatWin | PARTIAL | Tested Win32/PE subset: windows, GDI text/rect, per-thread TEB/TLS, threads; no CRT, process creation or general Win32 |
 

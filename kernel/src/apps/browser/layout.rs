@@ -67,6 +67,13 @@ pub enum Item {
         src: String,
         alt: String,
     },
+    /// An `<audio>` or `<video>` element. The painter reads its live playback
+    /// state from the tab; the display list only carries the box and node.
+    Media {
+        rect: Rect,
+        node: usize,
+        video: bool,
+    },
     /// A `background-image: url(...)` bitmap painted behind the element's
     /// content. `position` is the horizontal/vertical background-position in
     /// percent of the leftover space and `repeat` tiles it across the box.
@@ -112,8 +119,23 @@ pub enum Item {
         opacity: f32,
         fixed: bool,
         z: i32,
+        /// Element that owns this layer, used to resample an animation without
+        /// rebuilding the whole document layout.
+        node: usize,
+        /// The element declares a CSS animation, so a compositor-only frame can
+        /// update this layer while the cached static page stays untouched.
+        animated: bool,
+        /// This layer or any descendant is animated. Computed once per layout so
+        /// an animation frame can skip a whole subtree in O(1).
+        has_animated: bool,
+        /// Untransformed border box, for re-resolving the transform.
+        border_box: Rect,
         children: Vec<Item>,
     },
+}
+
+pub fn item_has_animated(item: &Item) -> bool {
+    matches!(item, Item::Group { has_animated: true, .. })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -148,6 +170,11 @@ pub struct Layout {
     /// Computed font size for each entry in `headings`, so a harness can see
     /// what a length expression such as `clamp()` actually resolved to.
     pub heading_fonts: Vec<f32>,
+    /// Top-level items that contain an animated layer. An animation frame
+    /// paints only these roots instead of walking every static item in the
+    /// document, which is the difference between a bounded frame and a frame
+    /// proportional to a 10,000-item page.
+    pub animated_roots: Vec<usize>,
 }
 
 impl Layout {
@@ -185,6 +212,9 @@ impl Layout {
 struct GroupRec {
     start: usize,
     end: usize,
+    node: usize,
+    animated: bool,
+    border_box: Rect,
     opacity: f32,
     transform: Affine,
     origin: (f32, f32),
@@ -244,6 +274,15 @@ pub fn face_for(style: &Style) -> &'static FontFace {
     }
 }
 
+/// A length that does not need a containing block to resolve.
+fn fixed_len(len: Len) -> Option<i32> {
+    match len {
+        Len::Px(p) => Some(round(p)),
+        Len::Calc(px, pct) if pct == 0.0 => Some(round(px)),
+        _ => None,
+    }
+}
+
 fn round(v: f32) -> i32 {
     // CSS is attacker-controlled. A huge or non-finite length must not reach
     // layout as i32::MAX and overflow a later addition or multiplication.
@@ -269,6 +308,7 @@ fn ceil_i32(value: f32) -> i32 {
 struct Mark {
     items: usize,
     links: usize,
+    probes: usize,
 }
 
 struct BoxInfo {
@@ -280,6 +320,10 @@ struct BoxInfo {
     shadow: Option<usize>,
     /// The `ClipStart` this box opened, if `overflow` clips.
     clip: Option<usize>,
+    /// This box's own `data-probe` entry, if it has one.
+    probe: Option<usize>,
+    /// End of this box's `data-probe` range in `Layout::probes`.
+    probes_end: usize,
     /// Border box to padding box insets: top, right, bottom, left.
     clip_insets: [i32; 4],
     mark: Mark,
@@ -354,12 +398,13 @@ pub fn layout_with_base(doc: &Document, styles: &[Style], width: i32, height: i3
     let flat = core::mem::take(&mut cx.out.items);
     let groups = core::mem::take(&mut cx.groups);
     cx.out.items = build_tree(flat, &groups);
+    cx.out.animated_roots = cx.out.items.iter().enumerate().filter(|(_, item)| item_has_animated(item)).map(|(index, _)| index).collect();
     cx.out
 }
 
 impl<'a> Ctx<'a> {
     fn mark(&self) -> Mark {
-        Mark { items: self.out.items.len(), links: self.out.links.len() }
+        Mark { items: self.out.items.len(), links: self.out.links.len(), probes: self.out.probes.len() }
     }
 
     fn full(&self) -> bool {
@@ -381,6 +426,9 @@ impl<'a> Ctx<'a> {
         for link in &mut self.out.links[mark.links..] {
             link.rect = link.rect.translate(dx, dy);
         }
+        for (_, rect) in &mut self.out.probes[mark.probes..] {
+            *rect = rect.translate(dx, dy);
+        }
     }
 
     /// Shifts exactly one box's own items and links, not later siblings.
@@ -393,6 +441,9 @@ impl<'a> Ctx<'a> {
         }
         for link in &mut self.out.links[info.mark.links..info.link_end] {
             link.rect = link.rect.translate(dx, dy);
+        }
+        for (_, rect) in &mut self.out.probes[info.mark.probes..info.probes_end] {
+            *rect = rect.translate(dx, dy);
         }
     }
 
@@ -411,7 +462,7 @@ impl<'a> Ctx<'a> {
     }
 
     fn is_replaced(&self, node: usize) -> bool {
-        matches!(self.doc.tag(node), Some("img" | "input" | "button" | "select" | "textarea" | "svg" | "canvas"))
+        matches!(self.doc.tag(node), Some("img" | "input" | "button" | "select" | "textarea" | "svg" | "canvas" | "audio" | "video"))
     }
 
     // ------------------------------------------------------------ box model
@@ -542,8 +593,20 @@ impl<'a> Ctx<'a> {
                 self.layout_generated_text(style, content_x, content_y, content_w)
             } else {
                 match style.display {
-                    Display::Flex => self.layout_flex(node, content_x, content_y, content_w, resolve_height(style.height)),
-                    Display::Grid => self.layout_grid(node, content_x, content_y, content_w),
+                    Display::Flex => self.layout_flex(
+                        node,
+                        content_x,
+                        content_y,
+                        content_w,
+                        resolve_height(style.height).or_else(|| resolve_height(style.min_height)),
+                    ),
+                    Display::Grid => self.layout_grid(
+                        node,
+                        content_x,
+                        content_y,
+                        content_w,
+                        resolve_height(style.height).or_else(|| resolve_height(style.min_height)),
+                    ),
                     Display::Table => self.layout_table(node, content_x, content_y, content_w),
                     Display::ListItem => self.layout_list_item(node, content_x, content_y, content_w),
                     _ => self.flow_children(node, content_x, content_y, content_w),
@@ -553,10 +616,17 @@ impl<'a> Ctx<'a> {
             h
         };
         self.containing = parent_containing;
-        let content_h = match resolve_height(style.height) {
+        let mut content_h = match resolve_height(style.height) {
             Some(h) => h,
             None => content_h,
         };
+        // `min-height` wins over `max-height` when they conflict, matching CSS.
+        if let Some(max) = resolve_height(style.max_height) {
+            content_h = content_h.min(max.max(0));
+        }
+        if let Some(min) = resolve_height(style.min_height) {
+            content_h = content_h.max(min.max(0));
+        }
         let height = content_h + pt + pb + bt + bb;
         if clip.is_some() {
             // Close the clip after the content and any positioned descendants.
@@ -569,13 +639,15 @@ impl<'a> Ctx<'a> {
             self.out.headings.push(Rect::new(bx, y, border_w, height));
             self.out.heading_fonts.push(style.font_px);
         }
-        let info = BoxInfo {
+        let mut info = BoxInfo {
             height,
             background,
             background_images,
             frame,
             shadow,
             clip,
+            probe: None,
+            probes_end: 0,
             clip_insets,
             mark,
             end: self.out.items.len(),
@@ -600,9 +672,11 @@ impl<'a> Ctx<'a> {
             self.shift_since(mark, dx, dy);
         }
         let (bx, y) = (bx + offset.0, y + offset.1);
-        if let Some(name) = self.doc.attr(node, "data-probe") {
+        info.probe = self.doc.attr(node, "data-probe").map(|name| {
             self.out.probes.push((String::from(name), Rect::new(bx, y, border_w, height)));
-        }
+            self.out.probes.len() - 1
+        });
+        info.probes_end = self.out.probes.len();
         self.make_group(node, mark, bx, y, border_w, height);
         info
     }
@@ -614,7 +688,10 @@ impl<'a> Ctx<'a> {
         let style = &self.styles[node];
         let matrix = style.transform_affine(border_w as f32, height as f32);
         let positioned = style.position != Position::Static;
-        if !positioned && matrix.is_identity() && style.opacity >= 0.999 {
+        let animated = !style.animations.is_empty();
+        // An animated element needs a layer even at its neutral keyframe, so
+        // later transform/opacity samples have something to composite.
+        if !positioned && matrix.is_identity() && style.opacity >= 0.999 && !animated {
             return;
         }
         let (ox, oy) = style.transform_origin_point(border_w as f32, height as f32);
@@ -635,6 +712,9 @@ impl<'a> Ctx<'a> {
         self.groups.push(GroupRec {
             start: mark.items,
             end: self.out.items.len(),
+            node,
+            animated,
+            border_box: Rect::new(bx, y, border_w, height),
             opacity: style.opacity.clamp(0.0, 1.0),
             transform: matrix,
             origin,
@@ -684,6 +764,11 @@ impl<'a> Ctx<'a> {
     fn stretch(&mut self, info: &BoxInfo, height: i32) {
         if height <= info.height {
             return;
+        }
+        if let Some(probe) = info.probe {
+            if let Some((_, rect)) = self.out.probes.get_mut(probe) {
+                rect.h = height;
+            }
         }
         for index in
             info.background_images.iter().copied().chain([info.background, info.frame, info.shadow, info.clip].into_iter().flatten())
@@ -928,11 +1013,11 @@ impl<'a> Ctx<'a> {
                         toks.push(Tok::Break);
                         return;
                     }
-                    "img" | "input" | "button" | "select" | "textarea" | "svg" | "canvas" => {
+                    "img" | "input" | "button" | "select" | "textarea" | "svg" | "canvas" | "audio" | "video" => {
                         if tag == "input" && matches!(doc.attr(node, "type"), Some("hidden")) {
                             return;
                         }
-                        let (w, h) = self.atom_size(node);
+                        let (w, h) = self.atom_size_in(node, avail);
                         toks.push(Tok::Atom { node, style: node, link, w, h, content: None });
                         return;
                     }
@@ -985,12 +1070,20 @@ impl<'a> Ctx<'a> {
     }
 
     fn atom_size(&self, node: usize) -> (i32, i32) {
+        self.atom_size_in(node, self.viewport.w)
+    }
+
+    fn atom_size_in(&self, node: usize, avail: i32) -> (i32, i32) {
         let doc = self.doc;
         let style = &self.styles[node];
         let attr_px = |name: &str| doc.attr(node, name).and_then(|v| v.trim_end_matches("px").parse::<i32>().ok());
+        // A percentage CSS size on an inline replaced element resolves against
+        // the line box it sits in, not against the viewport. Google's 24 px
+        // icon wrappers use `svg{width:100%;height:100%}`.
         let css = |len: Len| match len {
             Len::Px(p) => Some(round(p)),
-            Len::Calc(px, pct) if pct == 0.0 => Some(round(px)),
+            Len::Percent(p) => Some(round(avail as f32 * p / 100.0)),
+            Len::Calc(px, pct) => Some(round(px + avail as f32 * pct / 100.0)),
             _ => None,
         };
         match doc.tag(node) {
@@ -1020,6 +1113,28 @@ impl<'a> Ctx<'a> {
                             if alt.is_empty() { (24, 24) } else { (face_for(style).text_width(alt) + 12, 22) }
                         }
                     },
+                }
+            }
+            Some("audio") => {
+                let width = css(style.width).or(attr_px("width")).unwrap_or(300).max(80);
+                let height = css(style.height).or(attr_px("height")).unwrap_or(32).clamp(24, 120);
+                (width, height)
+            }
+            Some("video") => {
+                let attr_w = attr_px("width");
+                let attr_h = attr_px("height");
+                let (dw, dh) = match (attr_w, attr_h) {
+                    (Some(w), Some(h)) if w > 0 && h > 0 => (w, h),
+                    (Some(w), None) if w > 0 => (w, (w * 9 / 16).max(1)),
+                    (_, _) => (300, 150),
+                };
+                let width_for = |h: i32| (h * dw / dh.max(1)).max(1);
+                let height_for = |w: i32| (w * dh / dw.max(1)).max(1);
+                match (css(style.width), css(style.height)) {
+                    (Some(w), Some(h)) => (w.max(1), h.max(1)),
+                    (Some(w), None) => (w.max(1), height_for(w.max(1))),
+                    (None, Some(h)) => (width_for(h.max(1)), h.max(1)),
+                    (None, None) => (dw, dh),
                 }
             }
             Some("canvas") => {
@@ -1054,7 +1169,7 @@ impl<'a> Ctx<'a> {
                 }
             }
             Some("button") => {
-                let label = self.doc.text_content(node);
+                let label = self.doc.rendered_text(node);
                 let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
                 (face_for(style).text_width(&label) + 28, 28)
             }
@@ -1081,7 +1196,17 @@ impl<'a> Ctx<'a> {
                     (Some(w), Some(h)) => (w.max(1), h.max(1)),
                     (Some(w), None) => (w.max(1), (w as f32 * native.1 as f32 / native.0.max(1) as f32 + 0.5).max(1.0) as i32),
                     (None, Some(h)) => ((h as f32 * native.0 as f32 / native.1.max(1) as f32 + 0.5).max(1.0) as i32, h.max(1)),
-                    (None, None) => (aw.unwrap_or(native.0).max(1), ah.unwrap_or(native.1).max(1)),
+                    // With no attribute or CSS size, a viewBox is the icon's
+                    // intrinsic size: a 0 0 24 24 icon is 24x24, not the
+                    // 300x150 replaced default that clips into fragments at a
+                    // viewport edge. The 300x150 default remains when the SVG
+                    // declares no viewBox at all.
+                    (None, None) => match (aw, ah) {
+                        (Some(w), Some(h)) => (w.max(1), h.max(1)),
+                        (Some(w), None) => (w.max(1), (w as f32 * native.1 as f32 / native.0.max(1) as f32 + 0.5).max(1.0) as i32),
+                        (None, Some(h)) => ((h as f32 * native.0 as f32 / native.1.max(1) as f32 + 0.5).max(1.0) as i32, h.max(1)),
+                        (None, None) => (native.0.max(1), native.1.max(1)),
+                    },
                 }
             }
             _ => (0, 0),
@@ -1095,7 +1220,7 @@ impl<'a> Ctx<'a> {
         while let Some(n) = stack.pop() {
             for &c in self.doc.nodes[n].children.iter().rev() {
                 if self.doc.tag(c) == Some("option") {
-                    out.push(self.doc.text_content(c).split_whitespace().collect::<Vec<_>>().join(" "));
+                    out.push(self.doc.rendered_text(c).split_whitespace().collect::<Vec<_>>().join(" "));
                 } else {
                     stack.push(c);
                 }
@@ -1241,6 +1366,12 @@ impl<'a> Ctx<'a> {
                             cx_ctx.push(Item::Image { rect: Rect::new(px, top, aw, ah), src, alt });
                         } else if cx_ctx.doc.tag(node) == Some("canvas") {
                             cx_ctx.push(Item::Canvas { rect: Rect::new(px, top, aw, ah), node });
+                        } else if matches!(cx_ctx.doc.tag(node), Some("audio" | "video")) {
+                            cx_ctx.push(Item::Media {
+                                rect: Rect::new(px, top, aw, ah),
+                                node,
+                                video: cx_ctx.doc.tag(node) == Some("video"),
+                            });
                         } else if cx_ctx.doc.tag(node) == Some("svg") {
                             let drawing = super::svg::drawing(cx_ctx.doc, node, styles);
                             if !drawing.shapes.is_empty() {
@@ -1337,13 +1468,27 @@ impl<'a> Ctx<'a> {
                 if style.display == Display::None {
                     return 0;
                 }
-                if matches!(tag.as_str(), "img" | "input" | "button" | "select" | "textarea" | "svg") {
+                if matches!(tag.as_str(), "img" | "input" | "button" | "select" | "textarea" | "svg" | "canvas" | "audio" | "video") {
                     return self.atom_size(node).0;
                 }
                 let extras = round(style.padding[1] + style.padding[3] + style.border_w[1] + style.border_w[3]);
+                // `min-width` and `max-width` are part of the preferred width
+                // too. A flex item sized to its child's max-content otherwise
+                // stays narrower than a pill whose min-width exceeds its text,
+                // and the child paints past the container and the viewport.
+                let clamp = |content: i32| {
+                    let mut width = content;
+                    if let Some(min) = fixed_len(style.min_width) {
+                        width = width.max(min);
+                    }
+                    if let Some(max) = fixed_len(style.max_width) {
+                        width = width.min(max);
+                    }
+                    width + extras
+                };
                 match style.width {
-                    Len::Px(w) => return round(w) + extras,
-                    Len::Calc(px, pct) if pct == 0.0 => return round(px) + extras,
+                    Len::Px(w) => return clamp(round(w)),
+                    Len::Calc(px, pct) if pct == 0.0 => return clamp(round(px)),
                     _ => {}
                 }
                 let children = &doc.nodes[node].children;
@@ -1353,7 +1498,7 @@ impl<'a> Ctx<'a> {
                     let cs = &self.styles[child];
                     let block = matches!(doc.nodes[child].kind, NodeKind::Element { .. })
                         && !matches!(cs.display, Display::Inline | Display::InlineBlock | Display::None)
-                        && !matches!(doc.tag(child), Some("img" | "input" | "button" | "select" | "textarea" | "svg"));
+                        && !matches!(doc.tag(child), Some("img" | "input" | "button" | "select" | "textarea" | "svg" | "canvas" | "audio" | "video"));
                     let margins = round(cs.margin[1] + cs.margin[3]);
                     if block {
                         best = best.max(inline_sum);
@@ -1376,7 +1521,7 @@ impl<'a> Ctx<'a> {
                 } else {
                     best.max(inline_sum)
                 };
-                content + extras
+                clamp(content)
             }
         }
     }
@@ -1399,7 +1544,9 @@ impl<'a> Ctx<'a> {
             .collect();
         let gap = round(style.gap);
         if style.column {
+            let start = self.mark();
             let mut cy = y;
+            let mut placed: Vec<BoxInfo> = Vec::new();
             for (i, &item) in items.iter().enumerate() {
                 if i > 0 {
                     cy += gap;
@@ -1407,9 +1554,36 @@ impl<'a> Ctx<'a> {
                 cy += round(styles[item].margin[0]);
                 let info = self.layout_box(item, x, cy, w, BoxOpts::default());
                 cy += info.height + round(styles[item].margin[2]);
+                placed.push(info);
+            }
+            let natural = (cy - y).max(0);
+            // `justify-content` distributes the leftover height of a column. A
+            // page that centres its hero this way must not stay pinned to the
+            // top just because the items already fit.
+            let extra = container_height.map(|h| h - natural).unwrap_or(0).max(0);
+            if extra > 0 && !placed.is_empty() {
+                let count = placed.len() as i32;
+                let (lead, between) = match style.justify {
+                    Justify::Center => (extra / 2, 0),
+                    Justify::End => (extra, 0),
+                    Justify::SpaceBetween if count > 1 => (0, extra / (count - 1)),
+                    Justify::SpaceAround => {
+                        let each = extra / count;
+                        (each / 2, each)
+                    }
+                    _ => (0, 0),
+                };
+                if lead != 0 {
+                    self.shift_since(start, 0, lead);
+                }
+                if between != 0 {
+                    for (index, info) in placed.iter().enumerate() {
+                        self.shift_box(info, 0, between * index as i32);
+                    }
+                }
             }
             self.layout_positioned_children(node);
-            return cy - y;
+            return natural + extra;
         }
         let basis_of = |cx: &Self, item: usize| -> i32 {
             let st = &styles[item];
@@ -1568,7 +1742,7 @@ impl<'a> Ctx<'a> {
 
     // ------------------------------------------------------------------ grid
 
-    fn layout_grid(&mut self, node: usize, x: i32, y: i32, w: i32) -> i32 {
+    fn layout_grid(&mut self, node: usize, x: i32, y: i32, w: i32, container_height: Option<i32>) -> i32 {
         let styles = self.styles;
         let style = &styles[node];
         let doc = self.doc;
@@ -1583,15 +1757,17 @@ impl<'a> Ctx<'a> {
             })
             .collect();
         let gap = round(style.gap);
-        let mut tracks: Vec<Track> = style.columns.clone();
+        let mut columns = style.columns.clone();
         if let Some(min) = style.auto_columns {
             let n = ((w + gap) / (round(min) + gap).max(1)).clamp(1, 24) as usize;
-            tracks = alloc::vec![Track::Fr(1.0); n];
+            columns = alloc::vec![Track::Fr(1.0); n];
         }
-        if tracks.is_empty() {
-            tracks.push(Track::Fr(1.0));
+        if columns.is_empty() {
+            columns.push(Track::Fr(1.0));
         }
-        let fixed: i32 = tracks
+        columns.truncate(24);
+        let column_count = columns.len().max(1);
+        let fixed: i32 = columns
             .iter()
             .map(|t| match t {
                 Track::Px(p) => round(*p),
@@ -1599,7 +1775,7 @@ impl<'a> Ctx<'a> {
                 _ => 0,
             })
             .sum();
-        let fr_total: f32 = tracks
+        let fr_total: f32 = columns
             .iter()
             .map(|t| {
                 if let Track::Fr(f) = t {
@@ -1611,8 +1787,8 @@ impl<'a> Ctx<'a> {
                 }
             })
             .sum();
-        let left = (w - fixed - gap * (tracks.len() as i32 - 1)).max(0);
-        let widths: Vec<i32> = tracks
+        let left = (w - fixed - gap * (column_count as i32 - 1)).max(0);
+        let widths: Vec<i32> = columns
             .iter()
             .map(|t| match t {
                 Track::Px(p) => round(*p),
@@ -1621,32 +1797,139 @@ impl<'a> Ctx<'a> {
                 Track::Auto => round(left as f32 / fr_total.max(0.0001)),
             })
             .collect();
-        let mut cy = y;
-        for row in items.chunks(tracks.len()) {
-            let mut row_h = 0;
-            let mut px = x;
-            let mut infos: Vec<(BoxInfo, i32)> = Vec::new();
-            for (col, &item) in row.iter().enumerate() {
-                let st = &styles[item];
-                let outer = widths[col];
-                let info = self.layout_box(
-                    item,
-                    px,
-                    cy,
-                    outer,
-                    BoxOpts { border_width: Some((outer - round(st.margin[1] + st.margin[3])).max(0)) },
-                );
-                row_h = row_h.max(info.height);
-                infos.push((info, outer));
-                px += outer + gap;
+        let mut column_x = Vec::with_capacity(column_count);
+        let mut cursor_x = x;
+        for width in &widths {
+            column_x.push(cursor_x);
+            cursor_x += *width + gap;
+        }
+
+        // Placement: explicit `grid-row`/`grid-column`/`grid-area` lines win,
+        // then every remaining item flows row-major into a free cell. Layered
+        // hero grids rely on several items sharing one cell.
+        let mut cells: Vec<(usize, usize)> = alloc::vec![(usize::MAX, 0); items.len()];
+        let mut occupied: Vec<(usize, usize)> = Vec::new();
+        for (index, &item) in items.iter().enumerate() {
+            let st = &styles[item];
+            if st.col_start > 0 || st.row_start > 0 {
+                let col = (st.col_start.max(1) as usize - 1).min(column_count - 1);
+                let row = st.row_start.max(1) as usize - 1;
+                cells[index] = (row, col);
+                for r in row..row + st.row_span.clamp(1, 64) as usize {
+                    for c in col..(col + st.col_span.clamp(1, 64) as usize).min(column_count) {
+                        occupied.push((r, c));
+                    }
+                }
             }
-            for (info, _) in &infos {
-                self.stretch(info, row_h);
+        }
+        let mut flow = 0usize;
+        for (index, &item) in items.iter().enumerate() {
+            if cells[index].0 != usize::MAX {
+                continue;
             }
-            cy += row_h + gap;
+            let col_span = (styles[item].col_span.clamp(1, 64) as usize).min(column_count);
+            let row_span = styles[item].row_span.clamp(1, 64) as usize;
+            loop {
+                let row = flow / column_count;
+                let col = flow % column_count;
+                flow += 1;
+                if col + col_span > column_count {
+                    continue;
+                }
+                let free = (row..row + row_span).all(|r| (col..col + col_span).all(|c| !occupied.contains(&(r, c))));
+                if free {
+                    cells[index] = (row, col);
+                    for r in row..row + row_span {
+                        for c in col..col + col_span {
+                            occupied.push((r, c));
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        let mut row_count = style.rows.len();
+        for (index, &item) in items.iter().enumerate() {
+            row_count = row_count.max(cells[index].0 + styles[item].row_span.clamp(1, 64) as usize);
+        }
+        let row_count = row_count.max(1).min(256);
+
+        // Lay every item out once at its final width, then move it to its row.
+        let mut placed: Vec<(BoxInfo, usize, usize, i32, usize)> = Vec::with_capacity(items.len());
+        let mut heights = alloc::vec![0i32; row_count];
+        for (index, &item) in items.iter().enumerate() {
+            let st = &styles[item];
+            let (row, col) = cells[index];
+            let col_span = (st.col_span.clamp(1, 64) as usize).min(column_count - col);
+            let row_span = st.row_span.clamp(1, 64) as usize;
+            let span_w = (col..col + col_span).map(|c| widths[c]).sum::<i32>() + gap * (col_span as i32 - 1).max(0);
+            let justify = st.justify_self.unwrap_or(style.justify_items);
+            let margin_x = round(st.margin[1] + st.margin[3]);
+            let natural = (self.max_content(item) + margin_x).min(span_w).max(1);
+            let (avail, dx) = match justify {
+                Justify::Center => (natural, (span_w - natural) / 2),
+                Justify::End => (natural, span_w - natural),
+                _ => (span_w, 0),
+            };
+            let info = self.layout_box(item, column_x[col], y, avail.max(1), BoxOpts::default());
+            let share = (info.height + row_span as i32 - 1) / row_span as i32;
+            for height in heights.iter_mut().skip(row).take(row_span.min(row_count - row)) {
+                *height = (*height).max(share);
+            }
+            placed.push((info, row, row_span, dx, item));
+        }
+
+        // Explicit row tracks: fixed rows get their size, `fr` rows share what
+        // a definite container height leaves over.
+        let mut fr_rows = 0.0f32;
+        for (index, track) in style.rows.iter().enumerate().take(row_count) {
+            match track {
+                Track::Px(p) => heights[index] = heights[index].max(round(*p)),
+                Track::Percent(p) => heights[index] = heights[index].max(round(w as f32 * p / 100.0)),
+                Track::Fr(f) => fr_rows += *f,
+                Track::Auto => {}
+            }
+        }
+        if fr_rows > 0.0 {
+            if let Some(h) = container_height {
+                let fixed_rows: i32 = heights
+                    .iter()
+                    .enumerate()
+                    .map(|(index, height)| if matches!(style.rows.get(index), Some(Track::Fr(_))) { 0 } else { *height })
+                    .sum();
+                let avail = (h - fixed_rows - gap * (row_count as i32 - 1)).max(0);
+                for (index, track) in style.rows.iter().enumerate().take(row_count) {
+                    if let Track::Fr(f) = track {
+                        heights[index] = heights[index].max(round(avail as f32 * f / fr_rows));
+                    }
+                }
+            }
+        }
+        let mut row_tops = alloc::vec![0i32; row_count];
+        let mut cursor_y = y;
+        for (index, height) in heights.iter().enumerate() {
+            row_tops[index] = cursor_y;
+            cursor_y += *height + gap;
+        }
+        let natural_total = (cursor_y - y - gap).max(0);
+        for (info, row, row_span, dx, item) in &placed {
+            let st = &styles[*item];
+            let total_h = heights[*row..(*row + *row_span).min(row_count)].iter().sum::<i32>() + gap * (*row_span as i32 - 1).max(0);
+            let align = st.align_self.unwrap_or(style.cross);
+            let slack = (total_h - info.height).max(0);
+            let dy = row_tops[*row] - y
+                + match align {
+                    Cross::Center => slack / 2,
+                    Cross::End => slack,
+                    _ => 0,
+                };
+            self.shift_box(info, *dx, dy);
+            if align == Cross::Stretch {
+                self.stretch(info, total_h);
+            }
         }
         self.layout_positioned_children(node);
-        (cy - y - gap).max(0)
+        natural_total
     }
 
     // ----------------------------------------------------------------- table
@@ -1787,6 +2070,7 @@ fn shift_item(item: &mut Item, dx: i32, dy: i32) {
         | Item::Frame { rect, .. }
         | Item::Shadow { rect, .. }
         | Item::Image { rect, .. }
+        | Item::Media { rect, .. }
         | Item::Canvas { rect, .. }
         | Item::Field { rect, .. }
         | Item::Svg { rect, .. } => *rect = rect.translate(dx, dy),
@@ -1796,9 +2080,10 @@ fn shift_item(item: &mut Item, dx: i32, dy: i32) {
         }
         Item::ClipStart { rect } => *rect = rect.translate(dx, dy),
         Item::ClipEnd => {}
-        Item::Group { bounds, visual, origin, children, .. } => {
+        Item::Group { bounds, visual, origin, border_box, children, .. } => {
             *bounds = bounds.translate(dx, dy);
             *visual = visual.translate(dx, dy);
+            *border_box = border_box.translate(dx, dy);
             origin.0 += dx as f32;
             origin.1 += dy as f32;
             for child in children {
@@ -1814,6 +2099,7 @@ fn item_bounds(item: &Item) -> Rect {
         | Item::BackgroundImage { rect, .. }
         | Item::Frame { rect, .. }
         | Item::Image { rect, .. }
+        | Item::Media { rect, .. }
         | Item::Canvas { rect, .. }
         | Item::Field { rect, .. }
         | Item::Svg { rect, .. }
@@ -1839,6 +2125,33 @@ fn union_all(items: &[Item]) -> Rect {
         first = false;
     }
     bounds
+}
+
+/// Re-samples every animated layer from the current frame styles. Only the
+/// layer transform, origin and opacity change: the document boxes are the same,
+/// so a transform/opacity animation needs no full layout. Returns the number of
+/// layers updated.
+pub fn update_compositor_groups(items: &mut [Item], styles: &[Style]) -> usize {
+    fn update(items: &mut [Item], styles: &[Style]) -> usize {
+        let mut updated = 0usize;
+        for item in items {
+            let Item::Group { node, animated, border_box, bounds, visual, transform, origin, opacity, children, .. } = item else {
+                continue;
+            };
+            if *animated && *node < styles.len() {
+                let style = &styles[*node];
+                *transform = style.transform_affine(border_box.w as f32, border_box.h as f32);
+                let (ox, oy) = style.transform_origin_point(border_box.w as f32, border_box.h as f32);
+                *origin = (border_box.x as f32 + ox, border_box.y as f32 + oy);
+                *opacity = style.opacity.clamp(0.0, 1.0);
+                *visual = transformed_bounds(*bounds, *transform, *origin);
+                updated += 1;
+            }
+            updated += update(children, styles);
+        }
+        updated
+    }
+    update(items, styles)
 }
 
 fn transformed_bounds(rect: Rect, matrix: Affine, origin: (f32, f32)) -> Rect {
@@ -1907,6 +2220,7 @@ fn build_range(
             let mut kids = build_range(slots, groups, children, &children[index], cursor, stop);
             let bounds = union_all(&kids);
             let visual = transformed_bounds(bounds, rec.transform, rec.origin);
+            let has_animated = rec.animated || kids.iter().any(item_has_animated);
             kids.shrink_to_fit();
             let layer = Item::Group {
                 bounds,
@@ -1916,12 +2230,19 @@ fn build_range(
                 opacity: rec.opacity,
                 fixed: rec.fixed,
                 z: rec.z,
+                node: rec.node,
+                animated: rec.animated,
+                has_animated,
+                border_box: rec.border_box,
                 children: kids,
             };
             units.push((
                 if rec.z < 0 {
                     0
-                } else if rec.z > 0 {
+                } else if rec.z > 0 || rec.fixed {
+                    // A fixed layer is painted over normal flow even with
+                    // `z-index: auto`, matching the CSS painting order. Without
+                    // this, a fixed badge is hidden by later in-flow content.
                     2
                 } else {
                     1
@@ -2110,6 +2431,20 @@ mod tests {
     }
 
     #[test]
+    fn media_elements_are_replaced_atoms_with_their_boxes() {
+        let page = lay(
+            "<body style='margin:0'><video data-probe=v width=200 height=100 style='display:block'></video><audio data-probe=a style='display:block'></audio></body>",
+            400,
+        );
+        let video = page.probes.iter().find(|(name, _)| name == "v").expect("video probe").1;
+        assert_eq!((video.x, video.y, video.w, video.h), (0, 0, 200, 100), "video keeps its attribute size");
+        let audio = page.probes.iter().find(|(name, _)| name == "a").expect("audio probe").1;
+        assert_eq!((audio.x, audio.y, audio.w, audio.h), (0, 100, 300, 32), "audio has its control bar height");
+        assert!(page.items.iter().any(|item| matches!(item, Item::Media { video: true, .. })));
+        assert!(page.items.iter().any(|item| matches!(item, Item::Media { video: false, .. })));
+    }
+
+    #[test]
     fn flex_row_distributes_space() {
         let page = lay(
             "<body style='margin:0'><div style='display:flex; justify-content: space-between'><div style='width:50px;background:#f00'>a</div><div style='width:50px;background:#0f0'>b</div></div></body>",
@@ -2283,6 +2618,163 @@ mod tests {
         assert!(page.items.iter().any(|item| matches!(item, Item::Shadow { .. })));
         assert!(page.items.iter().any(|item| matches!(item, Item::Rect { fill: Fill::Gradient(_), radius, .. } if radius[0] == 12)));
         assert!(page.items.iter().any(|item| matches!(item, Item::Group { opacity, .. } if (*opacity - 0.5).abs() < 0.01)));
+    }
+
+    #[test]
+    fn grid_rows_overlap_explicitly_placed_items() {
+        let page = lay(
+            "<body style='margin:0'><div style='display:grid;grid-template-rows:minmax(0,1fr);height:200px;width:300px'>\
+             <div data-probe=back style='grid-area:1/1;background:#eeeeee'></div>\
+             <div data-probe=front style='grid-area:1/1;width:100px;height:40px;background:#ff0000'></div>\
+             </div></body>",
+            300,
+        );
+        let probe = |name: &str| page.probes.iter().find(|(n, _)| n == name).map(|(_, r)| *r).expect(name);
+        let (back, front) = (probe("back"), probe("front"));
+        assert_eq!((back.x, back.y), (0, 0), "the first child fills row one, column one");
+        assert_eq!(back.h, 200, "a 1fr row takes the definite container height");
+        assert_eq!((front.x, front.y), (0, 0), "grid-area:1/1 places the second child in the same cell");
+    }
+
+    #[test]
+    fn justify_items_centres_a_grid_item() {
+        let page = lay(
+            "<body style='margin:0'><div style='display:grid;grid-template-columns:1fr;justify-items:center;width:300px'>\
+             <div data-probe=box style='width:80px;height:20px;background:#00c853'></div>\
+             </div></body>",
+            300,
+        );
+        let rect = page.probes.iter().find(|(name, _)| name == "box").expect("probe").1;
+        assert_eq!(rect.x, 110, "justify-items:center puts the 80 px item in the middle of 300 px");
+        assert_eq!(rect.w, 80, "centring keeps the declared width");
+    }
+
+    #[test]
+    fn flex_percentage_basis_and_column_justify_reach_layout() {
+        let page = lay(
+            "<body style='margin:0'>\
+             <div style='display:flex;width:300px'><textarea data-probe=q rows=1 style='flex:100%'></textarea></div>\
+             <div style='display:flex;flex-direction:column;justify-content:flex-end;height:200px'>\
+               <div data-probe=end style='width:10px;height:10px;background:#0000ff'></div></div></body>",
+            300,
+        );
+        let probe = |name: &str| page.probes.iter().find(|(n, _)| n == name).map(|(_, r)| *r).expect(name);
+        let field = probe("q");
+        assert!(field.w >= 280, "flex:100% gives the search field the row width: {field:?}");
+        let end = probe("end");
+        assert_eq!(end.y, 190, "justify-content:flex-end pushes the item to the bottom: {end:?}");
+    }
+
+    #[test]
+    fn min_height_pads_a_short_box() {
+        let page = lay(
+            "<body style='margin:0'><div data-probe=bar style='display:flex;min-height:50px;width:100px'><span>x</span></div></body>",
+            300,
+        );
+        let bar = page.probes.iter().find(|(name, _)| name == "bar").expect("probe").1;
+        assert_eq!(bar.h, 50, "min-height:50px raises a one-line flex bar");
+    }
+
+    /// An animation frame paints only the roots that contain the animated
+    /// layer. On a page with thousands of static cards the full-list walk was
+    /// several milliseconds per frame; the index must find the one layer.
+    #[test]
+    fn a_large_page_indexes_the_animated_root() {
+        let mut source = String::from("<html><body style='margin:0'>");
+        for index in 0..1200 {
+            source.push_str(&alloc::format!("<div style='height:8px'>row {index}</div>"));
+        }
+        source.push_str(
+            "<div style='position:fixed;left:4px;top:4px;width:40px;height:20px;background:#f00;\
+             animation:pulse 700ms infinite alternate'><span>live</span></div>\
+             <style>@keyframes pulse{from{transform:translateY(0);opacity:.5}to{transform:translateY(18px);opacity:1}}</style>\
+             </body></html>",
+        );
+        let page = lay(&source, 300);
+        assert!(page.items.len() > 1000, "the static list stays in the layout: {}", page.items.len());
+        assert_eq!(page.animated_roots.len(), 1, "one root contains the animation: {:?}", page.animated_roots);
+        let root = page.animated_roots[0];
+        assert!(root < page.items.len());
+        assert!(item_has_animated(&page.items[root]), "the indexed item is the animated root");
+    }
+
+    /// A right-aligned pill often sets a `min-width` larger than its text.
+    /// The flex item must reserve that width, or the pill grows past the
+    /// container and the viewport.
+    #[test]
+    fn a_right_aligned_pill_keeps_its_min_width_inside_the_container() {
+        let page = lay(
+            "<body style='margin:0'><div style='display:flex;justify-content:flex-end;width:300px'>\
+             <a style='display:inline-block;background:#0b57d0;color:#fff;min-width:85px;padding:10px 12px'>Sign in</a></div></body>",
+            300,
+        );
+        let pill = page
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Rect { rect, fill: Fill::Solid(color), .. } if color.b() > 150 => Some(*rect),
+                _ => None,
+            })
+            .expect("the pill paints");
+        assert_eq!(pill.right(), 300, "the pill sits on the container's right content edge: {pill:?}");
+        assert!(pill.w >= 109, "the pill keeps its min-width and padding: {pill:?}");
+    }
+
+    /// The saved Google home document declares `<style>` blocks inside its
+    /// body, including inside buttons. Their CSS text is not content: it must
+    /// not paint and must not decide a control's intrinsic width. Before this
+    /// was fixed, one search button measured 19,883 px and pushed the page
+    /// 20,000 px wide.
+    #[test]
+    fn google_home_keeps_stylesheet_text_out_of_layout() {
+        let source = include_str!("../../../../tests/fixtures/browser/google-home.html");
+        let doc = parse(source);
+        let sheets: Vec<_> = doc.style_sheets().iter().map(|s| parse_stylesheet(s, 968.0)).collect();
+        let styles = compute_styles(&doc, &sheets, 968.0);
+        let page = layout(&doc, &styles, 968, 640);
+        let mut texts = Vec::new();
+        fn walk(items: &[Item], texts: &mut Vec<String>) {
+            for item in items {
+                match item {
+                    Item::Group { children, .. } => walk(children, texts),
+                    Item::Text { text, .. } => texts.push(text.clone()),
+                    _ => {}
+                }
+            }
+        }
+        walk(&page.items, &mut texts);
+        // The apps-grid SVG declares only `viewbox="0 0 24 24"`; its CSS size
+        // arrives from a stylesheet this saved copy does not have. The engine
+        // must use the viewBox size, not the 300x150 replaced default that
+        // painted clipped fragments at the right edge.
+        let mut icon = None;
+        let mut pill = None;
+        for item in &page.items {
+            match item {
+                Item::Svg { rect, .. } => icon = Some(*rect),
+                Item::Rect { rect, fill: Fill::Solid(color), .. } if color.b() > 150 && color.r() < 30 => pill = Some(*rect),
+                _ => {}
+            }
+        }
+        let icon = icon.expect("the apps-grid icon paints");
+        assert_eq!((icon.w, icon.h), (24, 24), "a viewBox-only icon uses its coordinate size: {icon:?}");
+        let pill = pill.expect("the Sign in pill paints");
+        assert!(pill.right() <= 968, "the right-aligned pill stays inside the viewport: {pill:?}");
+        assert!(texts.iter().any(|t| t == "Sign in"), "the header text paints: {texts:?}");
+        assert!(!texts.iter().any(|t| t.contains('{') || t.contains("display:")), "stylesheet text never becomes page text: {texts:?}");
+        let button = page
+            .hits
+            .iter()
+            .find(|(_, node)| doc.attr(*node, "class") == Some("plR5qb"))
+            .map(|(rect, _)| *rect)
+            .expect("the AI Mode button");
+        assert!(button.w < 200, "a control sizes to its label, not its inline stylesheet: {button:?}");
+        assert!(page.height < 900, "the page height stays the document height: {}", page.height);
+        for (rect, node) in &page.hits {
+            if doc.tag(*node).is_some_and(|tag| tag != "html" && tag != "body") {
+                assert!(rect.w <= 968, "no element is wider than the viewport: {:?} {:?}", doc.tag(*node), rect);
+            }
+        }
     }
 
     #[test]

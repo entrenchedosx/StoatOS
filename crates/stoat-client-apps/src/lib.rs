@@ -9,6 +9,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod apps;
+pub mod browser_audio;
 pub mod browser_net;
 pub mod clipboard;
 pub mod desktop;

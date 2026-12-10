@@ -391,9 +391,82 @@ function __wrap(n) {
     __raw: n
   };
   if (n.tag === "canvas") __canvasElement(n, w);
+  if (n.tag === "audio" || n.tag === "video") __mediaElement(n, w);
   n.wrapped = w;
   return w;
 }
+// ------------------------------------------------------------- media elements
+// The browser owns the decoded stream and its clock. The element surface stays
+// here so page code sees the usual properties and events; play/pause crosses
+// the protocol, never a host audio call.
+function __mediaElement(node, element) {
+  var state = {ready: false, paused: true, duration: 0, time: 0, volume: 1, muted: false, loop: false, ended: false};
+  node.__media = state;
+  function emit(command, value) { __emit("MD", node.id, command, __hex(value == null ? "" : String(value))); }
+  element.play = function() {
+    state.paused = false;
+    state.ended = false;
+    emit("play", "");
+    return Promise.resolve();
+  };
+  element.pause = function() { state.paused = true; emit("pause", ""); };
+  element.load = function() { state.ready = false; state.time = 0; state.ended = false; emit("load", ""); };
+  Object.defineProperty(element, "src", {
+    get: function() { return __attr(node, "src") || ""; },
+    set: function(value) { __setAttr(node, "src", String(value)); state.ready = false; state.time = 0; }
+  });
+  Object.defineProperty(element, "currentSrc", {get: function() { return __attr(node, "src") || ""; }});
+  Object.defineProperty(element, "paused", {get: function() { return state.paused; }});
+  Object.defineProperty(element, "ended", {get: function() { return state.ended; }});
+  Object.defineProperty(element, "readyState", {get: function() { return state.ready ? 4 : 0; }});
+  Object.defineProperty(element, "duration", {get: function() { return state.ready ? state.duration : NaN; }});
+  Object.defineProperty(element, "currentTime", {
+    get: function() { return state.time; },
+    set: function(value) { var ms = Math.max(0, Math.round(Number(value) * 1000) || 0); state.time = ms / 1000; emit("time", ms); }
+  });
+  Object.defineProperty(element, "volume", {
+    get: function() { return state.volume; },
+    set: function(value) { var v = Math.max(0, Math.min(1, Number(value))); if (!isFinite(v)) return; state.volume = v; emit("volume", Math.round(v * 100)); }
+  });
+  Object.defineProperty(element, "muted", {
+    get: function() { return state.muted; },
+    set: function(value) { state.muted = !!value; emit("mute", state.muted ? "1" : "0"); }
+  });
+  Object.defineProperty(element, "loop", {
+    get: function() { return state.loop; },
+    set: function(value) { state.loop = !!value; emit("loop", state.loop ? "1" : "0"); }
+  });
+  Object.defineProperty(element, "autoplay", {
+    get: function() { return __attr(node, "autoplay") != null; },
+    set: function(value) { __setAttr(node, "autoplay", value ? "" : ""); if (value) emit("play", ""); }
+  });
+}
+function __mediaEvent(id, kind, a, b, c, d, e) {
+  var node = __byId[String(id)];
+  var state = node && node.__media;
+  if (!state) return;
+  var element = node.wrapped || __wrap(node);
+  if (kind === "ready") {
+    state.ready = Number(a) > 0;
+    state.duration = (Number(a) || 0) / 1000;
+    state.paused = b === "1";
+    state.muted = c === "1";
+    state.volume = Number(d) >= 0 ? Number(d) / 100 : state.volume;
+    state.time = 0;
+  } else if (kind === "state") {
+    state.paused = a === "1";
+    state.time = (Number(b) || 0) / 1000;
+    state.duration = (Number(c) || 0) / 1000;
+    state.volume = (Number(d) || 0) / 100;
+    state.muted = e === "1";
+    __dispatchTo(node.id, __event(state.paused ? "pause" : "play", {bubbles: false}));
+  } else if (kind === "ended") {
+    state.ended = true;
+    state.paused = true;
+    __dispatchTo(node.id, __event("ended", {bubbles: false}));
+  }
+}
+
 // ---------------------------------------------------------------- HTML canvas
 // The shell records 2D context calls over the protocol; the browser applies
 // them to a real backing store with its own rasteriser, fonts and PNG encoder.
@@ -485,8 +558,10 @@ function __canvasElement(node, element) {
     set: function(value) { setDimension("height", value); }
   });
   element.getContext = function(kind) {
-    if (String(kind).toLowerCase() !== "2d") return null;
-    return __canvas2d(node);
+    var name = String(kind).toLowerCase();
+    if (name === "2d") return __canvas2d(node);
+    if (name === "webgl" || name === "experimental-webgl") return __webglContext(node);
+    return null;
   };
 }
 function __canvas2d(node) {
@@ -807,6 +882,12 @@ function __command(line) {
     __drain();
   } else if (parts[0] === "X") {
     __fetchError(parts[1], __unhex(parts[2] || ""));
+    __drain();
+  } else if (parts[0] === "W") {
+    __wsEvent(parts[1], parts[2], parts[3], parts[4]);
+    __drain();
+  } else if (parts[0] === "M") {
+    __mediaEvent(parts[1], parts[2], parts[3], parts[4], parts[5], parts[6], parts[7]);
     __drain();
   } else if (parts[0] === "Q") {
     return false;
@@ -1780,6 +1861,113 @@ function __storageArea(kind) {
     get length() { return Number(__storageRequest(kind, "length")) || 0; }
   };
 }
+// ------------------------------------------------------------- WebSocket
+// The browser owns the TCP/TLS connection and the framing. The shell keeps one
+// socket object per id and receives W|<id>|open|message|close|error lines on
+// the same pipe as every other asynchronous event, so a script never needs a
+// host socket, a thread or a shared buffer.
+var __wsById = Object.create(null);
+var __wsNext = 1;
+function WebSocket(url, protocols) {
+  if (!(this instanceof WebSocket)) throw new TypeError("WebSocket must be constructed with new");
+  var list = [];
+  if (typeof protocols === "string") list = [protocols];
+  else if (protocols && typeof protocols.length === "number") {
+    for (var i = 0; i < protocols.length; i++) list.push(String(protocols[i]));
+  }
+  var self = this;
+  self.__id = String(__wsNext++);
+  self.__listeners = Object.create(null);
+  self.url = String(url);
+  self.readyState = WebSocket.CONNECTING;
+  self.bufferedAmount = 0;
+  self.binaryType = "blob";
+  self.extensions = "";
+  self.protocol = "";
+  self.onopen = null;
+  self.onmessage = null;
+  self.onerror = null;
+  self.onclose = null;
+  __wsById[self.__id] = self;
+  __emit("WS", self.__id, __hex(self.url), __hex(list.join(",")));
+}
+WebSocket.CONNECTING = 0;
+WebSocket.OPEN = 1;
+WebSocket.CLOSING = 2;
+WebSocket.CLOSED = 3;
+WebSocket.prototype.addEventListener = function(type, fn) {
+  if (typeof fn === "function") (this.__listeners[String(type)] || (this.__listeners[String(type)] = [])).push(fn);
+};
+WebSocket.prototype.removeEventListener = function(type, fn) {
+  var list = this.__listeners[String(type)];
+  if (list) this.__listeners[String(type)] = list.filter(function(have) { return have !== fn; });
+};
+WebSocket.prototype.dispatchEvent = function(event) {
+  if (!event || typeof event.type !== "string") return false;
+  __wsFire(this, event.type, event);
+  return true;
+};
+WebSocket.prototype.send = function(data) {
+  if (this.readyState !== WebSocket.OPEN) throw new Error("WebSocket is not open");
+  var binary = false, bytes = "";
+  if (typeof ArrayBuffer !== "undefined" && data instanceof ArrayBuffer) {
+    binary = true; bytes = __hexBytes(new Uint8Array(data));
+  } else if (typeof ArrayBuffer !== "undefined" && ArrayBuffer.isView && ArrayBuffer.isView(data)) {
+    binary = true;
+    bytes = __hexBytes(new Uint8Array(data.buffer, data.byteOffset || 0, data.byteLength));
+  } else {
+    bytes = __hex(String(data));
+  }
+  __emit("WSS", this.__id, binary ? "1" : "0", bytes);
+};
+WebSocket.prototype.close = function(code, reason) {
+  if (this.readyState === WebSocket.CLOSING || this.readyState === WebSocket.CLOSED) return;
+  var status = code == null ? 1000 : Number(code) | 0;
+  if (status !== 1000 && (status < 3000 || status > 4999)) status = 1000;
+  __emit("WSX", this.__id, status, __hex(reason == null ? "" : String(reason)));
+  this.readyState = WebSocket.CLOSING;
+};
+function __wsFire(socket, type, event) {
+  if (!socket) return;
+  if (!event) event = {type: type, target: socket, currentTarget: socket};
+  event.type = type;
+  event.target = socket;
+  event.currentTarget = socket;
+  var handler = socket["on" + type];
+  if (typeof handler === "function") { try { handler.call(socket, event); } catch (error) { __error(error, "ws " + type); } }
+  var list = socket.__listeners[type] || [];
+  for (var i = 0; i < list.length; i++) { try { list[i].call(socket, event); } catch (error) { __error(error, "ws " + type); } }
+}
+function __wsEvent(id, kind, a, b) {
+  var socket = __wsById[String(id)];
+  if (!socket) return;
+  if (kind === "open") {
+    socket.readyState = WebSocket.OPEN;
+    socket.protocol = a ? __unhex(a) : "";
+    __wsFire(socket, "open");
+  } else if (kind === "m") {
+    var binary = a === "1";
+    var data;
+    if (binary) {
+      var bytes = __unhexBytes(b || "");
+      if (socket.binaryType === "arraybuffer") {
+        var buffer = new ArrayBuffer(bytes.length);
+        new Uint8Array(buffer).set(bytes);
+        data = buffer;
+      } else { data = bytes; }
+    } else { data = __unhex(b || ""); }
+    __wsFire(socket, "message", {data: data, origin: ""});
+  } else if (kind === "close") {
+    socket.readyState = WebSocket.CLOSED;
+    __wsFire(socket, "close", {code: Number(a) || 1006, reason: __unhex(b || ""), wasClean: Number(a) === 1000});
+    delete __wsById[String(id)];
+  } else if (kind === "e") {
+    socket.readyState = WebSocket.CLOSED;
+    __wsFire(socket, "error", {message: __unhex(a || "")});
+    __wsFire(socket, "close", {code: 1006, reason: "", wasClean: false});
+    delete __wsById[String(id)];
+  }
+}
 var localStorage = __storageArea("local");
 var sessionStorage = __storageArea("session");
 Object.defineProperty(document, "cookie", {
@@ -1824,6 +2012,7 @@ var window = this;
 window.document = document;
 window.fetch = fetch;
 window.AbortController = AbortController;
+window.WebSocket = WebSocket;
 window.XMLHttpRequest = XMLHttpRequest;
 window.localStorage = localStorage;
 window.sessionStorage = sessionStorage;
@@ -1879,6 +2068,8 @@ function __error(e, where) {
     // base URLs are handed to the driver's module loader, which fetches the
     // rest of the graph over the browser's network stack and links it with
     // SpiderMonkey's native module API after the classic scripts have run.
+    out.push('\n');
+    out.push_str(include_str!("webgl.js"));
     out.push_str("\n__moduleRoots = [\n");
     for (ordinal, script) in scripts.iter().enumerate().filter(|(_, s)| s.module) {
         let base_url = script.src.as_ref().map(|url| url.without_fragment()).unwrap_or_else(|| base.to_string());
@@ -1983,6 +2174,33 @@ pub enum Op {
         command: String,
         args: Vec<String>,
     },
+    /// Starts a page WebSocket. The browser resolves and opens it; the shell
+    /// gets `W|` events on the same pipe as fetch responses.
+    Ws {
+        id: String,
+        url: String,
+        protocols: String,
+    },
+    /// Sends one text (`binary == false`) or binary message.
+    WsSend {
+        id: String,
+        binary: bool,
+        data: Vec<u8>,
+    },
+    /// Starts the closing handshake with a status code and reason.
+    WsClose {
+        id: String,
+        code: u16,
+        reason: String,
+    },
+    /// One `HTMLMediaElement` method or property change. The value is a
+    /// protocol string: milliseconds for time, percent for volume, `1`/`0`
+    /// for mute and loop.
+    Media {
+        id: String,
+        command: String,
+        value: String,
+    },
     /// A script-originated fetch/XHR. `kind` is `f` or `x`, and `credentials`
     /// is the normalized Fetch `RequestCredentials` mode.
     Fetch {
@@ -2048,6 +2266,26 @@ pub fn parse(line: &str) -> Option<Op> {
             credentials: arg(&mut parts),
         },
         "AB" => Op::Abort(arg(&mut parts)),
+        "WS" => Op::Ws {
+            id: arg(&mut parts),
+            url: unhex(parts.next().unwrap_or("")),
+            protocols: unhex(parts.next().unwrap_or("")),
+        },
+        "WSS" => Op::WsSend {
+            id: arg(&mut parts),
+            binary: parts.next() == Some("1"),
+            data: unhex_bytes(parts.next().unwrap_or("")),
+        },
+        "WSX" => Op::WsClose {
+            id: arg(&mut parts),
+            code: parts.next().and_then(|value| value.parse().ok()).unwrap_or(1000),
+            reason: unhex(parts.next().unwrap_or("")),
+        },
+        "MD" => Op::Media {
+            id: arg(&mut parts),
+            command: arg(&mut parts),
+            value: unhex(parts.next().unwrap_or("")),
+        },
         "RAF" => Op::Raf(parts.next() == Some("1")),
         "CV" => Op::Canvas {
             id: arg(&mut parts),
@@ -2280,6 +2518,22 @@ mod tests {
         assert_eq!(parse("__TB|RAF|0"), Some(Op::Raf(false)));
         assert_eq!(parse("__TB|AB|7"), Some(Op::Abort(String::from("7"))));
         assert_eq!(
+            parse("__TB|WS|9|77733a2f2f782f6563686f|63686174"),
+            Some(Op::Ws { id: String::from("9"), url: String::from("ws://x/echo"), protocols: String::from("chat") })
+        );
+        assert_eq!(
+            parse("__TB|WSS|9|0|6869"),
+            Some(Op::WsSend { id: String::from("9"), binary: false, data: b"hi".to_vec() })
+        );
+        assert_eq!(
+            parse("__TB|WSX|9|1000|627965"),
+            Some(Op::WsClose { id: String::from("9"), code: 1000, reason: String::from("bye") })
+        );
+        assert_eq!(
+            parse("__TB|MD|12|volume|3530"),
+            Some(Op::Media { id: String::from("12"), command: String::from("volume"), value: String::from("50") })
+        );
+        assert_eq!(
             parse("__TB|FETCH|3|f|474554|687474703a2f2f78||"),
             Some(Op::Fetch {
                 id: String::from("3"),
@@ -2375,6 +2629,9 @@ mod tests {
         assert!(source.contains("defer.js"));
         assert!(source.contains("requestAnimationFrame"));
         assert!(source.contains("XMLHttpRequest"));
+        assert!(source.contains("function WebSocket"));
+        assert!(source.contains("__wsEvent"));
+        assert!(source.contains("function __mediaElement"));
         assert!(source.contains("localStorage"));
         assert!(source.contains("AbortController"));
         assert!(source.contains("__fetchChunk"));

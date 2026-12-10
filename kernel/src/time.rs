@@ -194,6 +194,11 @@ pub fn uptime_ms() -> u64 {
     uptime_us() / 1_000
 }
 
+/// CPU microseconds consumed by the calling process group.
+pub fn cpu_us() -> u64 {
+    crate::process::cpu_time_us()
+}
+
 /// Microsecond clock for frame pacing and profiling. Unlike `uptime_us`, the
 /// calibrated cycle clock is used immediately so clients can measure intervals
 /// shorter than a timer interrupt. Both clocks have the tick source's origin,

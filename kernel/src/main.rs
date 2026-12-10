@@ -21,6 +21,8 @@ mod boot;
 /// Network shim for the shared browser engine; only the legacy in-kernel
 /// browser compiles it. Ring 3 has its own implementation.
 #[cfg(feature = "legacy-desktop")]
+mod browser_audio;
+#[cfg(feature = "legacy-desktop")]
 mod browser_net;
 mod clipboard;
 fn clip_set(text: &str) {
@@ -319,7 +321,7 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
         // wire, while the desktop can still be preempted between chunks.
         #[cfg(feature = "bench")]
         let log_started = time::tsc_now();
-        log::drain(log::FLUSH_CHUNK);
+        log::drain(log::FLUSH_CHUNK * 4);
         #[cfg(feature = "bench")]
         bench::note_log(bench_us_since(log_started));
         #[cfg(feature = "bench")]

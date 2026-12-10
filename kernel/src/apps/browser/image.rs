@@ -1,11 +1,13 @@
-//! A bounded PNG decoder for the browser.
+//! Bounded image decoding for the browser.
 //!
 //! It accepts the 8-bit, non-interlaced PNGs that ordinary websites serve:
 //! greyscale, RGB, palette, greyscale+alpha and RGBA, with the five standard
 //! filters and optional `tRNS` transparency. Width, height, pixel count, chunk
 //! sizes and the inflated scanline size are all checked before a buffer is
-//! resized, and every chunk CRC is verified. JPEG, GIF, WebP, APNG animation
-//! and 16-bit samples are deliberately refused rather than guessed at.
+//! resized, and every chunk CRC is verified. JPEG bodies dispatch to the shared
+//! baseline/progressive decoder, and GIF87a/GIF89a bodies decode their first
+//! frame. WebP, APNG animation and 16-bit samples are deliberately refused
+//! rather than guessed at.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -663,6 +665,8 @@ mod tests {
     fn jpeg_and_unsupported_bodies_dispatch_by_signature() {
         let jpeg = decode_image(include_bytes!("../../../../crates/stoat-gfx/testdata/photo.jpg")).expect("jpeg");
         assert_eq!((jpeg.width, jpeg.height, jpeg.format), (32, 24, "jpeg"));
+        let progressive = decode_image(include_bytes!("../../../../crates/stoat-gfx/testdata/progressive.jpg")).expect("progressive jpeg");
+        assert_eq!((progressive.width, progressive.height, progressive.format), (64, 48, "jpeg"));
         let pixel = |x: i32, y: i32| Color(jpeg.surface.get(x, y).expect("pixel"));
         // The fixture's four 16x12 quadrants are red, green, blue and white.
         assert!(pixel(8, 6).r() > 200 && pixel(8, 6).g() < 60, "red quadrant: {:?}", pixel(8, 6));

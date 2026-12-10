@@ -307,8 +307,8 @@ a selection with `Ctrl+Shift+A` or the context menu. The Terminal's
 opening by path and double-clicking take the same association decision. A real
 8x8 PNG, a real 32x24 JPEG, a BMP and a two-page PDF are exercised by `cargo
 xtask ux`; the viewer fits by default, uses `+`/`-` to zoom, `1` for 100%, `0`
-to reset and Left/Right to move through the folder. JPEG is baseline sequential
-only; progressive/arithmetic/CMYK files are refused with an error, and the PDF
+to reset and Left/Right to move through the folder. JPEG is 8-bit baseline or
+progressive (SOF0/SOF1/SOF2); arithmetic/CMYK files are refused with an error, and the PDF
 reader reports its documented subset limits instead of pretending to render
 them. The same UX run saves a CSV from StoatSheet, double-clicks it in Files,
 and checks the reopened computed and error values.

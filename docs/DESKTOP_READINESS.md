@@ -109,9 +109,9 @@ streams beyond the object scan, LZW/ASCII85/RunLength streams, inline images,
 JPEG 2000/JBIG2, transparency groups/soft masks, shadings/patterns, page
 rotation, tagged/accessibility text or arbitrary embedded fonts. Text is drawn
 with the nearest bundled bitmap face, so unusual font metrics may not match a
-commercial renderer; text runs are positioned per glyph. JPEG is baseline
-sequential only (SOF0/SOF1); progressive, arithmetic-coded, CMYK/Adobe-inverted
-and EXIF-rotated JPEGs are refused rather than mis-rendered. PDF images are
+commercial renderer; text runs are positioned per glyph. JPEG is 8-bit baseline or
+progressive (SOF0/SOF1/SOF2); arithmetic-coded, CMYK/Adobe-inverted and
+EXIF-rotated JPEGs are refused rather than mis-rendered. PDF images are
 limited to 4096 px per edge and 2,000,000 pixels; a page is limited to the same
 surface bounds.
 
@@ -218,8 +218,8 @@ is `04-10-image-alpha-fit.png`, `04-11-image-alpha-100.png`,
 
 **Limits:** GIF, WebP, APNG, EXIF orientation, transparency compositing
 checkerboard, panning beyond the window and image editing are not implemented.
-JPEG is baseline sequential only; progressive, arithmetic and CMYK JPEGs are
-refused with an error. The source dimensions are shown but camera metadata is
+JPEG accepts 8-bit baseline and progressive files (SOF0/SOF1/SOF2); arithmetic
+and CMYK JPEGs are refused with an error. The source dimensions are shown but camera metadata is
 not read. BMP is limited to uncompressed 24/32-bit files.
 
 ## File safety: recoverable deletion in Files
@@ -413,7 +413,7 @@ These are real gaps, not hidden by the implemented rows above.
 | Mission area | Status | Missing part |
 | --- | --- | --- |
 | Files | PARTIAL | Modification-time column and sort (the VFS `DirEntry` has no timestamp), file-association editor, encrypted/ZIP64 archives, removable-media mount/unmount and hot-plug handling |
-| Document and media apps | PARTIAL | Music/video player, calendar and screenshot utility are missing. StoatSheet covers light CSV spreadsheet work; the Image Viewer covers PNG, baseline JPEG and BMP; PDF Reader covers a bounded document subset; Notes/Code cover text; Files opens and creates ZIP archives. EXIF orientation, progressive/CMYK JPEG, panning and image editing are not implemented |
+| Document and media apps | PARTIAL | Music/video player, calendar and screenshot utility are missing. StoatSheet covers light CSV spreadsheet work; the Image Viewer covers PNG, baseline/progressive JPEG and BMP; PDF Reader covers a bounded document subset; Notes/Code cover text; Files opens and creates ZIP archives. EXIF orientation, arithmetic/CMYK JPEG, panning and image editing are not implemented |
 | Application Centre | PARTIAL | Discovery includes the signed repository on the writable volume and packages supplied to the image; there is no remote download, progress display or signed update feed. Install/remove/update of a supplied package is real |
 | Settings | PARTIAL | Display mode/resolution, audio device and volume, networking, storage, users, accessibility, power management and a keyboard layout editor. Resolution remains a boot parameter; volume lives in the top bar |
 | Accounts and onboarding | MISSING | No kernel-enforced users, login screen, initial account setup, language/timezone picker or welcome flow. The single `stoat` identity is not an account |
@@ -469,8 +469,8 @@ evidence. Their logs remain under `build/` and the exact counts are recorded in
    project, not one increment: the tree has one virtio-blk queue and one data
    volume, no USB mass-storage driver, no FAT or other foreign filesystem
    reader, no VFS unmount, and no PCI/ACPI hot-plug path.
-3. JPEG EXIF orientation and progressive-photo handling, and image panning at
-   high zoom, now that baseline JPEG and PDF page rendering exist.
+3. JPEG EXIF orientation, and image panning at high zoom, now that baseline
+   and progressive JPEG and PDF page rendering exist.
 4. Settings pages only where a kernel or service interface exists; do not add
    controls that cannot change behaviour.
 5. A remote, signed package catalogue with visible download progress and an

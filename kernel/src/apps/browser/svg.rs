@@ -492,7 +492,14 @@ fn parse_path(data: &str) -> Vec<Vec<(f32, f32)>> {
                 last_quad = None;
             }
             b'C' | b'S' => {
-                let (x1, y1, x2, y2, mut x, mut y) = if upper == b'C' {
+                // A smooth (`S`) command's first control point is the
+                // reflection of the previous one, already in absolute user
+                // coordinates. Only the two explicit control values and the
+                // endpoint are relative offsets. Adding the current point to
+                // the reflection again sheared every circle of Google's
+                // apps-grid icon into a shard.
+                let smooth = upper == b'S';
+                let (mut x1, mut y1, mut x2, mut y2, mut x, mut y) = if upper == b'C' {
                     let Some(x1) = read(&mut parser) else { break };
                     let Some(y1) = read(&mut parser) else { break };
                     let Some(x2) = read(&mut parser) else { break };
@@ -514,8 +521,13 @@ fn parse_path(data: &str) -> Vec<Vec<(f32, f32)>> {
                 if relative {
                     x += point.0;
                     y += point.1;
+                    x2 += point.0;
+                    y2 += point.1;
+                    if !smooth {
+                        x1 += point.0;
+                        y1 += point.1;
+                    }
                 }
-                let (x1, y1, x2, y2) = if relative { (x1 + point.0, y1 + point.1, x2 + point.0, y2 + point.1) } else { (x1, y1, x2, y2) };
                 for p in cubic(point, (x1, y1), (x2, y2), (x, y)) {
                     current.push(p);
                 }
@@ -988,6 +1000,18 @@ mod tests {
         assert!(contours[0].contains(&(30.0, 20.0)));
         assert!(contours[0].contains(&(20.0, 20.0)));
         assert!(contours[0].contains(&(20.0, 15.0)));
+    }
+
+    #[test]
+    fn a_relative_smooth_curve_matches_its_absolute_form() {
+        let absolute = parse_path("M0 0 C0 10 10 10 10 0 S20 -10 20 0");
+        let relative = parse_path("M0 0 c0 10 10 10 10 0 s10 -10 10 0");
+        assert_eq!(absolute.len(), relative.len());
+        assert_eq!(absolute[0].len(), relative[0].len());
+        for (a, r) in absolute[0].iter().zip(&relative[0]) {
+            assert!((a.0 - r.0).abs() < 0.01 && (a.1 - r.1).abs() < 0.01, "{a:?} != {r:?}");
+        }
+        assert_eq!(*relative[0].last().unwrap(), (20.0, 0.0));
     }
 
     #[test]

@@ -236,20 +236,14 @@ fn queue(bytes: &[u8]) {
     // Make room for the whole record before taking any of it. A record is queued
     // all or nothing: half a line on the wire reads as a complete line to every
     // consumer, and a test that parsed one as complete saw four of eight names.
-    let mut stalled = 0;
-    while !PENDING.lock().fits(bytes) {
-        // The wire is the bottleneck: wait for it in one bounded chunk, so no
-        // interrupt-off section is longer than `FLUSH_CHUNK` bytes on the wire.
-        if drain_blocking(FLUSH_CHUNK) == 0 {
-            stalled += 1;
-            if stalled > 4 {
-                WIRE_DROPS.fetch_add(1, Ordering::Relaxed);
-                WIRE_LOST.fetch_add(bytes.len() as u64, Ordering::Relaxed);
-                return;
-            }
-        } else {
-            stalled = 0;
-        }
+    if !PENDING.lock().fits(bytes) {
+        // Never wait for the wire. A blocking drain of one chunk took 68-78 ms
+        // under TCG and preempted a 60 fps animation every few frames. Drop the
+        // record whole and count it; the ring log still has it, and a UI frame
+        // must never depend on a serial port.
+        WIRE_DROPS.fetch_add(1, Ordering::Relaxed);
+        WIRE_LOST.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        return;
     }
     let queued = PENDING.lock().push(bytes);
     debug_assert_eq!(queued, bytes.len(), "a record that fits was only partly queued");
