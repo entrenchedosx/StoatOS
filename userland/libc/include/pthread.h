@@ -131,6 +131,7 @@ int pthread_attr_setstacksize(pthread_attr_t *attr, size_t size);
 int pthread_attr_getstacksize(const pthread_attr_t *attr, size_t *size);
 
 int pthread_setname_np(pthread_t thread, const char *name);
+int pthread_getname_np(pthread_t thread, char *name, size_t len);
 int pthread_getattr_np(pthread_t thread, pthread_attr_t *attr);
 int pthread_attr_getstack(const pthread_attr_t *attr, void **address, size_t *size);
 int pthread_attr_getguardsize(const pthread_attr_t *attr, size_t *size);

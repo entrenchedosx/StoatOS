@@ -2308,6 +2308,14 @@ impl Browser {
                             &socket.protocols,
                             &cookie,
                         );
+                        let first_line = request.split(|byte| *byte == b'\n').next().unwrap_or(&[]);
+                        crate::log::info!(
+                            "browser",
+                            "websocket {} sending {} bytes, first line {:?}",
+                            socket.id,
+                            request.len(),
+                            core::str::from_utf8(first_line).unwrap_or("")
+                        );
                         let sent = socket.conn.as_mut().map_or(Err(String::from("not connected")), |conn| conn.send_all(&request));
                         match sent {
                             Ok(()) => {
@@ -2379,7 +2387,11 @@ impl Browser {
                         }
                     } else if socket.raw.len() > 64 * 1024 {
                         error = Some(String::from("the WebSocket handshake response was too large"));
-                    } else if now_ms.saturating_sub(socket.sent_ms) > LOAD_TIMEOUT_MS {
+                    } else if socket.sent && now_ms.saturating_sub(socket.sent_ms) > LOAD_TIMEOUT_MS {
+                        // The handshake deadline starts when the request is
+                        // sent. `sent_ms` is 0 while the connection is still
+                        // being established, and comparing it with the boot
+                        // clock would make every socket time out at once.
                         error = Some(String::from("the WebSocket handshake timed out"));
                     }
                 } else {
@@ -2397,6 +2409,7 @@ impl Browser {
                 }
             }
             if let Some(failure) = error {
+                crate::log::info!("browser", "websocket {} failed: {}", socket.id, failure);
                 events.push(format!("W|{}|e|{}\n", socket.id, hex_text(&failure)));
                 socket.done = true;
             }

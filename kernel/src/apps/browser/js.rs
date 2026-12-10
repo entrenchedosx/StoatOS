@@ -30,8 +30,8 @@ pub const DRIVER_PATH: &str = "/home/stoat/.stoat-browser/run.js";
 /// SHA-256 of the stripped static shell used for the integration pass. A
 /// mismatch is refused rather than executing an unexpected binary.
 pub const HELPER_SHA256: [u8; 32] = [
-    0x75, 0x02, 0x49, 0xa6, 0xa0, 0x8d, 0x71, 0xc5, 0x32, 0x6e, 0x47, 0xb9, 0x69, 0x96, 0xc3, 0x3c, 0x95, 0xff, 0x5d, 0xce, 0x59, 0x44,
-    0x70, 0x8b, 0x67, 0x87, 0x3c, 0x44, 0x77, 0xdf, 0x75, 0xcf,
+    0x28, 0x99, 0x9c, 0xf5, 0x69, 0x37, 0x31, 0x2d, 0x8d, 0x17, 0x5c, 0x4f, 0xd3, 0x27, 0xf2, 0x4f, 0xbe, 0xc3,
+    0x74, 0xbb, 0xc9, 0x43, 0x00, 0x3e, 0x05, 0x10, 0x55, 0x35, 0x7d, 0xa9, 0x38, 0xf0,
 ];
 pub const TIMEOUT_MS: u64 = 30_000;
 const MAX_DRIVER_BYTES: usize = 1_500_000;
@@ -453,13 +453,26 @@ function __mediaEvent(id, kind, a, b, c, d, e) {
     state.muted = c === "1";
     state.volume = Number(d) >= 0 ? Number(d) / 100 : state.volume;
     state.time = 0;
+    if (state.ready) {
+      __dispatchTo(node.id, __event("loadedmetadata", {bubbles: false}));
+      __dispatchTo(node.id, __event("durationchange", {bubbles: false}));
+      __dispatchTo(node.id, __event("canplay", {bubbles: false}));
+      if (!state.paused) {
+        __dispatchTo(node.id, __event("play", {bubbles: false}));
+        __dispatchTo(node.id, __event("playing", {bubbles: false}));
+      }
+    }
   } else if (kind === "state") {
+    var wasPaused = state.paused;
     state.paused = a === "1";
     state.time = (Number(b) || 0) / 1000;
     state.duration = (Number(c) || 0) / 1000;
     state.volume = (Number(d) || 0) / 100;
     state.muted = e === "1";
-    __dispatchTo(node.id, __event(state.paused ? "pause" : "play", {bubbles: false}));
+    if (wasPaused !== state.paused) {
+      __dispatchTo(node.id, __event(state.paused ? "pause" : "play", {bubbles: false}));
+      if (!state.paused) __dispatchTo(node.id, __event("playing", {bubbles: false}));
+    }
   } else if (kind === "ended") {
     state.ended = true;
     state.paused = true;
@@ -470,7 +483,8 @@ function __mediaEvent(id, kind, a, b, c, d, e) {
 // ---------------------------------------------------------------- HTML canvas
 // The shell records 2D context calls over the protocol; the browser applies
 // them to a real backing store with its own rasteriser, fonts and PNG encoder.
-// `getContext` returns null for webgl/webgl2, which are not implemented.
+// `getContext` returns the software WebGL 1 context for "webgl"/"experimental-webgl";
+// WebGL2 and WebGPU remain null.
 function __canvasDim(node, name, fallback) {
   var raw = __attr(node, name);
   if (raw == null) return fallback;
@@ -2044,6 +2058,12 @@ function __error(e, where) {
 }
 "##,
     );
+    // The software WebGL implementation must run before any page script: a
+    // page calls getContext("webgl") synchronously, and its `var __GL` table
+    // is initialised by this text. Function declarations are hoisted, but a
+    // var initialiser that comes later is not defined yet.
+    out.push_str(include_str!("webgl.js"));
+    out.push('\n');
     // Classic scripts run in page order. Deferred scripts follow the ordinary
     // batch, and async scripts follow those. The helper is launched only after
     // the browser has fetched every external script, so this is deliberately
@@ -2069,7 +2089,6 @@ function __error(e, where) {
     // rest of the graph over the browser's network stack and links it with
     // SpiderMonkey's native module API after the classic scripts have run.
     out.push('\n');
-    out.push_str(include_str!("webgl.js"));
     out.push_str("\n__moduleRoots = [\n");
     for (ordinal, script) in scripts.iter().enumerate().filter(|(_, s)| s.module) {
         let base_url = script.src.as_ref().map(|url| url.without_fragment()).unwrap_or_else(|| base.to_string());

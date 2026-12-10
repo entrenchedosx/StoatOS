@@ -290,7 +290,7 @@ measured payload is **5,831 KiB** with a **2,762 KiB** initramfs, leaving
 
 | Quantity | Phase 54 measured value |
 | --- | --- |
-| Shell binary | `build/ext/gecko-build/dist/bin/js`: 18,312,192 bytes, static x86-64 ELF, stripped, base `0x400000` |
+| Shell binary | `build/ext/gecko-build/dist/bin/js`: 18,079,616 bytes, static x86-64 ELF, stripped, base `0x400000` |
 | Shell compressed | 6,809,688 bytes with `gzip -9` (6.49 MiB) |
 | Product initramfs | 2,856 KiB packed (browser ELF 1,136 KiB packed) |
 | Product boot payload | 5,925 KiB of a 9,216 KiB limit for a 128 MiB guest |
@@ -323,7 +323,7 @@ payload, that is an alternative; if not, the on-disk helper is the only path
 that preserves the 128 MiB boot contract.
 
 Phase 55 implemented steps 1 and 2 and the first slice of step 3. The browser
-verifies the pinned 18,312,192-byte shell at
+verifies the pinned 18,079,616-byte shell at
 `/home/stoat/.stoat-browser/js`, generates a driver at
 `/home/stoat/.stoat-js-run.js`, spawns it with `SPAWNV` pipes and applies a
 line-protocol DOM/console batch to the live document; class/attribute/text and
@@ -373,9 +373,10 @@ This is **not** a Gecko DOM or a complete JavaScript environment: present-driven
 `requestAnimationFrame`, Promise `fetch` with streamed bodies and abort, async
 XHR, cookies, Web Storage and static ES modules now work (SpiderMonkey's own
 `parseModule`/`registerModule`/`moduleLink`/`moduleEvaluate`, with the browser
-fetching the graph and resolving specifiers), but there is no WebSocket,
-IndexedDB, service worker, canvas/WebGL or media support, no dynamic `import()`
-or import maps, no event default actions, no page focus/input/submit lifecycle,
+fetching the graph and resolving specifiers), WebSocket, canvas 2D, WAVE media
+and a software WebGL 1 subset now work (all guest-verified), but there is no
+IndexedDB, service worker, Web Audio or video codec, no dynamic `import()` or
+import maps, no event default actions, no page focus/input/submit lifecycle,
 and no sibling-combinator or `:has()` selectors. There is no CORS enforcement or same-origin/site-isolation
 model. The helper is an ordinary Ring 3 process with
 the browser's zero capabilities, not yet a capability-limited package. The

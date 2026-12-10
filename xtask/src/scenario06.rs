@@ -53,6 +53,147 @@ fn page(title: &str, body: &str) -> String {
     format!("<html><head><title>{title}</title></head><body>{body}</body></html>")
 }
 
+/// A 2 s, 48 kHz stereo 16-bit 440 Hz WAV. The browser's media path must
+/// decode this real RIFF file, resample nothing (it is already 48 kHz), and
+/// hand it to the system mixer; the host recording is the proof it left the
+/// guest.
+fn tone_wav() -> Vec<u8> {
+    let rate = 48_000u32;
+    let frames = rate * 2;
+    let data_len = frames as usize * 4;
+    let mut wav = Vec::with_capacity(44 + data_len);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&((36 + data_len) as u32).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&rate.to_le_bytes());
+    wav.extend_from_slice(&(rate * 4).to_le_bytes());
+    wav.extend_from_slice(&4u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&(data_len as u32).to_le_bytes());
+    for frame in 0..frames {
+        let sample = (f64::sin(std::f64::consts::TAU * 440.0 * f64::from(frame) / f64::from(rate)) * 12_000.0) as i16;
+        wav.extend_from_slice(&sample.to_le_bytes());
+        wav.extend_from_slice(&sample.to_le_bytes());
+    }
+    wav
+}
+
+/// Returns (loud sample count, peak amplitude) from the WAV QEMU is recording.
+/// The header may not be finalized while QEMU still runs, so the data chunk is
+/// read from its fixed offset. The recorder appends for the whole run, so only
+/// a bounded window at the end is read: a plain read-to-EOF on the live file
+/// follows a moving end for as long as QEMU writes. The tone loops, so the
+/// latest audio proves the mixer path without depending on the file length.
+fn wav_signal(path: &Path) -> (usize, i16) {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else { return (0, 0) };
+    let Ok(len) = file.metadata().map(|meta| meta.len()) else { return (0, 0) };
+    const WINDOW: u64 = 8 * 1024 * 1024;
+    let start = if len > WINDOW + 44 { (len - WINDOW) & !1 } else { 0 };
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return (0, 0);
+    }
+    let mut bytes = Vec::new();
+    if file.take(WINDOW).read_to_end(&mut bytes).is_err() {
+        return (0, 0);
+    }
+    if bytes.len() < 44 {
+        return (0, 0);
+    }
+    let data = if start == 0 {
+        if &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+            return (0, 0);
+        }
+        if &bytes[36..40] == b"data" { &bytes[44..] } else { &bytes[..] }
+    } else {
+        &bytes[..]
+    };
+    let mut loud = 0usize;
+    let mut peak = 0i16;
+    for pair in data.as_chunks::<2>().0 {
+        let sample = i16::from_le_bytes(*pair);
+        let level = sample.unsigned_abs();
+        if level > 200 {
+            loud += 1;
+        }
+        peak = peak.max(sample);
+    }
+    (loud, peak)
+}
+
+/// Audio, WebSocket and WebGL in one page. Each result is visible in the guest
+/// serial log and either the host server log or the framebuffer, so a no-op
+/// cannot pass.
+fn subsystems_page() -> String {
+    String::from(
+        r##"<html><head><title>Live Subsystems</title><style>
+        body{margin:0;background:#ffffff;font-family:sans-serif}
+        #wsbox{width:220px;height:28px;margin:8px 10px;background:#eeeeee;color:#111111;font-size:14px;line-height:28px}
+        #gl{display:block;margin:10px;width:200px;height:120px}
+        </style></head><body>
+        <div id=wsbox data-probe=wsbox>ws pending</div>
+        <canvas id=gl width=200 height=120 data-probe=gl></canvas>
+        <audio id=tone data-probe=tone src="/subsystems.wav" autoplay loop></audio>
+        <script>
+        console.log("subsystems-start");
+        var tone = document.getElementById("tone");
+        tone.addEventListener("playing", function() { console.log("audio-playing=1"); });
+        tone.addEventListener("loadedmetadata", function() { console.log("audio-duration=" + Math.round(tone.duration * 1000)); });
+        tone.addEventListener("error", function() { console.log("audio-error=1"); });
+        var playing = false;
+        try { playing = tone.play(); } catch (error) { console.log("audio-play-error=" + error); }
+        console.log("audio-state=" + tone.readyState + "," + tone.paused);
+        var ws = new WebSocket("ws://10.0.2.2:8084/echo");
+        ws.onopen = function() { console.log("ws-open=1"); ws.send("stoat-ws-ping"); };
+        ws.onmessage = function(event) {
+          console.log("ws-message=" + event.data);
+          var box = document.getElementById("wsbox");
+          box.style.background = "#00c853";
+          box.textContent = "ws " + event.data;
+        };
+        ws.onclose = function(event) { console.log("ws-closed=" + event.code); };
+        ws.onerror = function() { console.log("ws-error=1"); };
+        var canvas = document.getElementById("gl");
+        var gl = canvas.getContext("webgl");
+        console.log("webgl-context=" + (gl ? "ok" : "null"));
+        if (gl) {
+          gl.viewport(0, 0, 200, 120);
+          gl.clearColor(0.05, 0.1, 0.6, 1.0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          var vertexSource = "attribute vec2 a_pos; uniform vec2 u_shift; void main() { gl_Position = vec4(a_pos + u_shift, 0.0, 1.0); }";
+          var fragmentSource = "uniform vec3 u_color; void main() { gl_FragColor = vec4(u_color, 1.0); }";
+          var vertex = gl.createShader(gl.VERTEX_SHADER);
+          gl.shaderSource(vertex, vertexSource); gl.compileShader(vertex);
+          console.log("webgl-vertex=" + (gl.getShaderParameter(vertex, gl.COMPILE_STATUS) ? "ok" : gl.getShaderInfoLog(vertex)));
+          var fragment = gl.createShader(gl.FRAGMENT_SHADER);
+          gl.shaderSource(fragment, fragmentSource); gl.compileShader(fragment);
+          console.log("webgl-fragment=" + (gl.getShaderParameter(fragment, gl.COMPILE_STATUS) ? "ok" : gl.getShaderInfoLog(fragment)));
+          var program = gl.createProgram();
+          gl.attachShader(program, vertex); gl.attachShader(program, fragment); gl.linkProgram(program);
+          console.log("webgl-link=" + (gl.getProgramParameter(program, gl.LINK_STATUS) ? "ok" : "fail"));
+          gl.useProgram(program);
+          var buffer = gl.createBuffer();
+          gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-0.8, -0.8, 0.7, -0.8, 0.0, 0.75]), gl.STATIC_DRAW);
+          var position = gl.getAttribLocation(program, "a_pos");
+          gl.enableVertexAttribArray(position);
+          gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
+          gl.uniform2f(gl.getUniformLocation(program, "u_shift"), 0.35, -0.15);
+          gl.uniform3f(gl.getUniformLocation(program, "u_color"), 1.0, 0.5, 0.0);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+          console.log("webgl-error=" + gl.getError());
+          console.log("webgl-draw=ok");
+        }
+        console.log("subsystems-done=1");
+        </script>
+        </body></html>"##,
+    )
+}
+
 /// The heavy-page fixture. It puts a large DOM, 24 `<img>` bitmaps (baseline
 /// and progressive JPEG) and 8 CSS background bitmaps (GIF and PNG) on the
 /// first screen, then 1,000 cards of text to force real style and layout work.
@@ -659,7 +800,7 @@ fn canvas_page() -> String {
         console.log("canvas-measure=" + (measured > 20 ? "ok" : "small=" + measured));
         var cx = ctxOf("cx"); cx.fillStyle = "#ff0000"; cx.fillRect(0, 0, 64, 32);
         console.log("canvas-ctx-same=" + (cx === ctxOf("cx") ? 1 : 0));
-        console.log("canvas-webgl=" + String(document.getElementById("cx").getContext("webgl")));
+        console.log("canvas-webgl=" + (document.getElementById("cx").getContext("webgl") ? "ok" : "null"));
         var made = document.createElement("canvas");
         console.log("canvas-default=" + made.width + "x" + made.height);
         made.width = 200;
@@ -1094,6 +1235,12 @@ fn serve_cors(stop: Arc<AtomicBool>) -> Result<Arc<Mutex<Vec<String>>>> {
 }
 
 fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>, Vec<u8>) {
+    if path == "/subsystems.html" {
+        return (200, "text/html", vec![], subsystems_page().into_bytes());
+    }
+    if path == "/subsystems.wav" {
+        return (200, "audio/wav", vec![], tone_wav());
+    }
     if path == "/heavy.html" {
         // Real servers gzip HTML; the browser advertises gzip and decodes it.
         // The uncompressed page is 176 KiB, which at this guest's TCP rate
@@ -1355,7 +1502,217 @@ fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>,
     (status, kind, extra, text.into_bytes())
 }
 
+/// SHA-1 for the WebSocket accept key. Kept here because the host test server
+/// must implement the protocol, not call the guest's implementation.
+fn sha1(input: &[u8]) -> [u8; 20] {
+    let mut data = input.to_vec();
+    let bits = (input.len() as u64) * 8;
+    data.push(0x80);
+    while data.len() % 64 != 56 {
+        data.push(0);
+    }
+    data.extend_from_slice(&bits.to_be_bytes());
+    let mut h = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0];
+    for chunk in data.chunks(64) {
+        let mut w = [0u32; 80];
+        for (i, word) in w.iter_mut().take(16).enumerate() {
+            *word = u32::from_be_bytes(chunk[i * 4..i * 4 + 4].try_into().expect("sha1 word"));
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e) = (h[0], h[1], h[2], h[3], h[4]);
+        for (i, word) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5a827999),
+                20..=39 => (b ^ c ^ d, 0x6ed9eba1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8f1bbcdc),
+                _ => (b ^ c ^ d, 0xca62c1d6),
+            };
+            let temp = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(*word);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+    }
+    let mut out = [0u8; 20];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+fn base64(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let a = chunk[0];
+        let b = chunk.get(1).copied().unwrap_or(0);
+        let c = chunk.get(2).copied().unwrap_or(0);
+        out.push(TABLE[(a >> 2) as usize] as char);
+        out.push(TABLE[(((a & 3) << 4) | (b >> 4)) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[(((b & 15) << 2) | (c >> 6)) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(c & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+/// Minimal RFC 6455 echo server on 127.0.0.1:8084. It proves the browser's
+/// client performs a real HTTP Upgrade and masks a real client frame; it is a
+/// host fixture, not the browser's own WebSocket implementation.
+fn serve_ws(stop: Arc<AtomicBool>) -> Result<Arc<Mutex<Vec<String>>>> {
+    serve_ws_at(8084, stop)
+}
+
+/// The guest proves the browser side; this proves the fixture server answers a
+/// real RFC 6455 handshake (status line, key echo and no early close).
+#[test]
+fn ws_server_answers_a_valid_handshake() {
+    use std::io::{Read, Write};
+    let stop = Arc::new(AtomicBool::new(false));
+    let _seen = serve_ws_at(18084, stop.clone()).expect("the echo server binds");
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", 18084)).expect("connect to the echo server");
+    stream.set_read_timeout(Some(Duration::from_secs(5))).expect("read timeout");
+    let request = b"GET /echo HTTP/1.1\r\nHost: 10.0.2.2:18084\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nOrigin: http://10.0.2.2:8081\r\n\r\n";
+    // A TCG guest opens the TCP connection in one browser frame and writes the
+    // handshake in a later one. If the accepted socket stayed non-blocking,
+    // the server's first read would fail before the request arrives.
+    std::thread::sleep(Duration::from_millis(200));
+    stream.write_all(request).expect("send the handshake");
+    let mut response = [0u8; 256];
+    let count = stream.read(&mut response).expect("read the handshake response");
+    let text = String::from_utf8_lossy(&response[..count]);
+    assert!(text.starts_with("HTTP/1.1 101"), "response was {text:?}");
+    assert!(text.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="), "accept key missing in {text:?}");
+    stop.store(true, Ordering::Relaxed);
+}
+
+fn serve_ws_at(port: u16, stop: Arc<AtomicBool>) -> Result<Arc<Mutex<Vec<String>>>> {
+    let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("cannot bind 127.0.0.1:{port}: {e}"))?;
+    listener.set_nonblocking(true)?;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        while !stop.load(Ordering::Relaxed) {
+            let (mut stream, _) = match listener.accept() {
+                Ok(pair) => pair,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(20));
+                    continue;
+                }
+                Err(_) => break,
+            };
+            // On Windows an accepted socket inherits the listener's
+            // non-blocking mode. Without this, the first read returns
+            // WouldBlock before the guest's handshake arrives, which looks
+            // like EOF and closed the connection under it. The HTTP fixtures
+            // already reset the mode here for the same reason.
+            let _ = stream.set_nonblocking(false);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(20)));
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            while raw.len() < 16 * 1024 {
+                let n = match stream.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(_) => break,
+                };
+                raw.extend_from_slice(&buf[..n]);
+                if raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let request = String::from_utf8_lossy(&raw);
+            let path = request.lines().next().and_then(|line| line.split_whitespace().nth(1)).unwrap_or("/").to_string();
+            log.lock().expect("ws log").push(format!(
+                "RAW bytes={} {:?}",
+                raw.len(),
+                String::from_utf8_lossy(&raw[..raw.len().min(160)])
+            ));
+            // The header name is case-insensitive; the base64 key is not.
+            let key = request
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.trim().eq_ignore_ascii_case("sec-websocket-key").then(|| value.trim().to_string())
+                })
+                .unwrap_or_default();
+            log.lock().expect("ws log").push(format!("REQ {path} key={}", if key.is_empty() { "missing" } else { "present" }));
+            if key.is_empty() {
+                continue;
+            }
+            let accept = base64(&sha1(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes()));
+            let response = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+            );
+            if stream.write_all(response.as_bytes()).is_err() {
+                continue;
+            }
+            let mut header = [0u8; 2];
+            if stream.read_exact(&mut header).is_err() {
+                continue;
+            }
+            let masked = header[1] & 0x80 != 0;
+            let mut length = u64::from(header[1] & 0x7f);
+            if length == 126 {
+                let mut extra = [0u8; 2];
+                if stream.read_exact(&mut extra).is_err() {
+                    continue;
+                }
+                length = u64::from(u16::from_be_bytes(extra));
+            } else if length == 127 {
+                let mut extra = [0u8; 8];
+                if stream.read_exact(&mut extra).is_err() {
+                    continue;
+                }
+                length = u64::from_be_bytes(extra);
+            }
+            if length > 1024 * 1024 {
+                continue;
+            }
+            let mut mask = [0u8; 4];
+            if masked && stream.read_exact(&mut mask).is_err() {
+                continue;
+            }
+            let mut payload = vec![0u8; length as usize];
+            if stream.read_exact(&mut payload).is_err() {
+                continue;
+            }
+            if masked {
+                for (i, byte) in payload.iter_mut().enumerate() {
+                    *byte ^= mask[i % 4];
+                }
+            }
+            let text = String::from_utf8_lossy(&payload).into_owned();
+            log.lock().expect("ws log").push(format!("WS {path} {text}"));
+            let reply = b"stoat-ws-pong";
+            let mut frame = Vec::with_capacity(reply.len() + 2);
+            frame.push(0x81);
+            frame.push(reply.len() as u8);
+            frame.extend_from_slice(reply);
+            let _ = stream.write_all(&frame);
+            let _ = stream.write_all(&[0x88, 0x02, 0x03, 0xe8]);
+        }
+    });
+    Ok(seen)
+}
+
 /// Serves the fixtures until `stop`. Returns the log of `METHOD path | cookie`.
+#[cfg(test)]
+#[test]
+fn websocket_accept_key_matches_rfc6455() {
+    let accept = base64(&sha1(b"dGhlIHNhbXBsZSBub25jZQ==258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
+    assert_eq!(accept, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+}
+
 #[cfg(test)]
 #[test]
 fn google_fixture_routes_serve_their_files() {
@@ -1514,47 +1871,21 @@ pub fn install_js_helper(data_image: &std::path::Path) -> crate::Result<bool> {
         return crate::err("the SpiderMonkey shell is not an ELF executable");
     }
     println!("helper install: read {} bytes", bytes.len());
-    let mut file = std::fs::OpenOptions::new().read(true).write(true).open(data_image)?;
-    // Browser runs are reproducible and the helper write must not accumulate
-    // stale COW blocks across gates; re-extend the image as a fresh zero disk.
-    use std::io::{Seek, SeekFrom, Write};
-    let len = file.metadata()?.len();
-    file.set_len(0)?;
-    file.set_len(len)?;
-    file.seek(SeekFrom::Start(0))?;
-    file.write_all(&[0u8; 1024 * 1024])?;
-    file.sync_all()?;
-    println!("helper install: image zeroed");
+    let file = std::fs::OpenOptions::new().read(true).write(true).open(data_image)?;
+    // The freshly created data volume already carries the home seed, the
+    // signed desktop package set (including Browser) and the repository.
+    // Mount it as-is: zeroing it here would remove those packages, and the
+    // desktop would boot with no Browser to launch. Only add the helper file.
     let disk = crate::image::FileDisk { file };
-    let mut seed = stoat_vfs::ramfs::RamFs::new();
-    let home = crate::util::repo_root().join("assets").join("initramfs").join("home");
-    copy_home_seed(&home, "/", &mut seed)?;
-    println!("helper install: seed copied, mounting");
-    let mut fs = stoat_vfs::cowfs::CowFs::mount(disk, seed).map_err(|e| format!("cannot format the browser data disk: {e}"))?;
+    println!("helper install: mounting existing volume");
+    let mut fs = stoat_vfs::cowfs::CowFs::mount(disk, stoat_vfs::ramfs::RamFs::new())
+        .map_err(|e| format!("cannot mount the browser data disk: {e}"))?;
     println!("helper install: mounted, writing helper");
     fs.create_dir("/stoat/.stoat-browser").map_err(|e| format!("cannot create the JS helper directory: {e}"))?;
     fs.write_file("/stoat/.stoat-browser/js", &bytes).map_err(|e| format!("cannot write the JS helper: {e}"))?;
     println!("helper install: helper written");
     println!("JavaScript helper on disk: {} ({} bytes, SHA-256 pinned by the browser)", data_image.display(), bytes.len());
     Ok(true)
-}
-
-fn copy_home_seed(dir: &std::path::Path, target: &str, seed: &mut stoat_vfs::ramfs::RamFs) -> crate::Result<()> {
-    use stoat_vfs::FileSystem;
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let path = format!("{}/{name}", target.trim_end_matches('/'));
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
-            seed.create_dir(&path).map_err(|e| format!("cannot seed {path}: {e}"))?;
-            copy_home_seed(&entry.path(), &path, seed)?;
-        } else if kind.is_file() {
-            let bytes = std::fs::read(entry.path())?;
-            seed.write_file(&path, &bytes).map_err(|e| format!("cannot seed {path}: {e}"))?;
-        }
-    }
-    Ok(())
 }
 
 /// The test CA as DER, for the guest's certificate directory.
@@ -1783,17 +2114,24 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, js_available: b
     let seen = serve(stop.clone())?;
     serve_tls(&stop, &seen)?;
     let cors_seen = serve_cors(stop.clone())?;
+    let ws_seen = serve_ws(stop.clone())?;
     let perf = if std::env::var_os("STOAT_BROWSER_PERF").is_some() { Some(serve_perf(stop.clone())?) } else { None };
     let mut d = Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
     let result = match perf {
         Some(perf) => perf_scenario(&mut d, &seen, &perf),
-        None => scenario(&mut d, &seen, &cors_seen, js_available),
+        None => scenario(&mut d, &seen, &cors_seen, js_available, &ws_seen),
     };
     stop.store(true, Ordering::Relaxed);
     result
 }
 
-fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>, cors_seen: &Arc<Mutex<Vec<String>>>, js_available: bool) -> Result<()> {
+fn scenario(
+    d: &mut Driver<'_>,
+    seen: &Arc<Mutex<Vec<String>>>,
+    cors_seen: &Arc<Mutex<Vec<String>>>,
+    js_available: bool,
+    ws_seen: &Arc<Mutex<Vec<String>>>,
+) -> Result<()> {
     std::thread::sleep(Duration::from_millis(1500));
     d.shot("b00-desktop")?;
 
@@ -2975,7 +3313,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>, cors_seen: &Arc<
             "browser: js console: canvas-png=ok",
             "browser: js console: canvas-resize-clear=1",
             "browser: js console: canvas-ctx-same=1",
-            "browser: js console: canvas-webgl=null",
+            "browser: js console: canvas-webgl=ok",
             "browser: js console: canvas-default=300x150",
             "browser: js console: canvas-size=300x150,200x150",
         ] {
@@ -3050,6 +3388,83 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>, cors_seen: &Arc<
             chit(cscale, 130, 50, [0x00, 0xc0, 0xff], 10, 3) && chit(cscale, 20, 10, [0x00, 0xc0, 0xff], 10, 3),
             "",
         );
+
+        // 4d-7. The three live subsystems on one real page: WAV audio through the
+        // system mixer, a masked RFC 6455 round trip to a host echo server, and a
+        // WebGL clear plus a uniform-transformed triangle in the framebuffer.
+        let mark = d.mark();
+        go(
+            d,
+            &format!("10.0.2.2:{PORT}/subsystems.html"),
+            "title=\"Live Subsystems\"",
+            "the live audio/WebSocket/WebGL page loads",
+        )?;
+        d.expect("the browser decoded the WAV and started its element", mark, "browser: media http://10.0.2.2:8081/subsystems.wav ready");
+        d.expect("the media element reports its decoded duration", mark, "browser: js console: audio-duration=2000");
+        if js_available {
+            d.expect("the WebSocket handshake completes", mark, "browser: js console: ws-open=1");
+            d.expect("the WebSocket round trip returns the echo", mark, "browser: js console: ws-message=stoat-ws-pong");
+            d.expect("the WebSocket closes cleanly", mark, "browser: js console: ws-closed=1000");
+            // One guard: a second `lock()` in the same statement would wait
+            // forever because the first temporary lives to the end of the call.
+            let ws_log = ws_seen.lock().expect("ws log").clone();
+            d.report.check(
+                "the host server received the masked client text frame",
+                ws_log.iter().any(|line| line == "WS /echo stoat-ws-ping"),
+                format!("ws log={ws_log:?}"),
+            );
+            d.expect("the WebGL context exists", mark, "browser: js console: webgl-context=ok");
+            d.expect("both WebGL shaders compile", mark, "browser: js console: webgl-vertex=ok");
+            d.expect("both WebGL shaders compile", mark, "browser: js console: webgl-fragment=ok");
+            d.expect("the WebGL program links", mark, "browser: js console: webgl-link=ok");
+            d.expect("the WebGL draw reports no error", mark, "browser: js console: webgl-error=0");
+            d.expect("the page finished its subsystem script", mark, "browser: js console: subsystems-done=1");
+        } else {
+            d.report.block("WebSocket and WebGL need the JavaScript helper", "the pinned SpiderMonkey helper is absent");
+        }
+        std::thread::sleep(Duration::from_millis(2500));
+        let audio_path = std::env::var_os("STOATOS_AUDIO_WAV").map(std::path::PathBuf::from);
+        println!("  audio evidence: analysing {:?}", audio_path);
+        let (loud, peak) = audio_path.as_deref().map(wav_signal).unwrap_or((0, 0));
+        d.report.check(
+            "WAV audio decoded and reached QEMU's mixer (recorded non-silent PCM)",
+            loud > 1_000 && peak > 500,
+            format!("recording={audio_path:?} loud_samples={loud} peak={peak}"),
+        );
+        println!("  audio evidence: done; capturing the subsystem page");
+        let subsystem_shot = d.shot("b04t-subsystems")?;
+        println!("  audio evidence: screenshot captured");
+        if js_available {
+            let gl = last_probe_from_log(&d.guest.log(), mark, "gl").unwrap_or((0, 0, 0, 0));
+            let (px, py) = page_origin(d, window)?;
+            let hit = |x: i32, y: i32, colour: [u8; 3]| {
+                let sx = (px + gl.0 + x).max(0) as usize;
+                let sy = (py + gl.1 + y).max(0) as usize;
+                subsystem_shot.contains_color(sx.saturating_sub(4), sy.saturating_sub(4), sx + 4, sy + 4, colour, 24)
+            };
+            d.report.check(
+                "the WebGL clear colour is visible in the framebuffer",
+                gl.2 >= 190 && gl.3 >= 110 && hit(15, 15, [13, 26, 153]),
+                format!("canvas={gl:?}"),
+            );
+            d.report.check(
+                "the uniform-transformed orange triangle is visible",
+                hit(140, 90, [255, 128, 0]),
+                format!("canvas={gl:?}"),
+            );
+            d.report.check(
+                "the WebSocket result turns its status box green",
+                subsystem_shot.contains_color(
+                    (px + 10).max(0) as usize,
+                    (py + 8).max(0) as usize,
+                    (px + 230).max(0) as usize,
+                    (py + 36).max(0) as usize,
+                    [0x00, 0xc8, 0x53],
+                    18,
+                ),
+                "",
+            );
+        }
 
         // Scroll and repaint: canvases below the fold must stay unpainted until the
         // viewport reaches them, then composite correctly with the rest of the page.

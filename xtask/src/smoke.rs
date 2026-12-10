@@ -469,6 +469,12 @@ pub fn run(opts: &Options) -> Result<()> {
     }
     crate::image::ensure_data_image_mib(&data_image, opts.data_mib)?;
     let js_helper = if opts.browser { crate::scenario06::install_js_helper(&data_image)? } else { true };
+    let audio_wav = opts.browser.then(|| evidence_dir.join("audio.wav"));
+    if let Some(path) = &audio_wav {
+        let _ = std::fs::remove_file(path);
+        // SAFETY: the validation lock is held and QEMU is not spawned yet.
+        unsafe { std::env::set_var("STOATOS_AUDIO_WAV", path) };
+    }
 
     let config = qemu::Config {
         network: true,
@@ -558,6 +564,10 @@ pub fn run(opts: &Options) -> Result<()> {
                 println!("{line}");
             }
         }
+    }
+    if audio_wav.is_some() {
+        // SAFETY: no QEMU child remains alive and the validation lock is held.
+        unsafe { std::env::remove_var("STOATOS_AUDIO_WAV") };
     }
     println!("\n{} checks, {} failed, {} blocked", report.rows.len(), report.failures(), report.blocked());
     println!("screenshots: {}", shots.display());

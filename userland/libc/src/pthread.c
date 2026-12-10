@@ -45,6 +45,7 @@ struct pthread {
     void *result;
     uint32_t state;
     uint32_t tid; /* the kernel's thread id, stored by the thread itself */
+    char name[16]; /* POSIX thread name; the kernel does not publish it */
 };
 
 extern void __stoat_thread_entry(void);
@@ -360,9 +361,23 @@ static void take_ownership(pthread_mutex_t *m, unsigned count)
 
 int pthread_setname_np(pthread_t thread, const char *name)
 {
-    (void)thread;
-    (void)name;
-    return 0; /* the kernel does not expose per-thread names */
+    struct pthread *t = (struct pthread *)thread;
+    if (!t || !name) {
+        return EINVAL;
+    }
+    strncpy(t->name, name, sizeof t->name - 1);
+    t->name[sizeof t->name - 1] = '\0';
+    return 0;
+}
+
+int pthread_getname_np(pthread_t thread, char *name, size_t len)
+{
+    struct pthread *t = (struct pthread *)thread;
+    if (!t || !name || len < sizeof t->name) {
+        return ERANGE;
+    }
+    memcpy(name, t->name, sizeof t->name);
+    return 0;
 }
 
 int pthread_getattr_np(pthread_t thread, pthread_attr_t *attr)

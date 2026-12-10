@@ -104,7 +104,7 @@ no termios/tty layer. libc++ is built with `_LIBCPP_HAS_LOCALIZATION=1` and a
 real classic C locale, so Mozilla's `std::ostringstream`/`setprecision` code
 uses the normal libc++ implementation rather than a StoatOS-specific shim.
 
-The link produces `dist/bin/js`: a 23 MB stripped, static x86-64 ELF image at
+The link produces `dist/bin/js`: an 18 MB stripped, static x86-64 ELF image at
 `0x400000` (separate loadable segments, 4 KiB maximum page size). `make` still
 returns 2 after the successful link because of unrelated `js-gdb.py` and host
 Cargo workspace targets; the shell itself is complete.
