@@ -25,7 +25,7 @@ NSPR is the first genuine Mozilla runtime executing natively in StoatOS.
 | --- | --- |
 | Official source | NSPR 4.35, `https://archive.mozilla.org/pub/nspr/releases/v4.35/src/nspr-4.35.tar.gz` |
 | Source SHA-256 | `7ea3297ea5969b5d25a5dd8d47f2443cda88e9ee746301f6e1e1426f8a6abc8f` |
-| Compilation | 70 NSPR objects linked into `build/c/ports/nspr/libnspr4.a` (529,564 bytes) |
+| Compilation | 71 NSPR objects linked into `build/c/ports/nspr/libnspr4.a` |
 | Platform layer | `userland/ports/nspr/_stoat.h`, `_stoat.cfg`, `nsprtest.c` |
 | Guest test | `nspr: SUMMARY pass=28 fail=0`, process exit status 0 |
 | C gate | 63 checks, 0 failures, at both 128 MiB and 512 MiB; includes `ctest: PASS nspr` |
@@ -286,7 +286,9 @@ StoatOS. Phase 54 measured why it cannot enter the initramfs; Phase 55 made it
 the Ring 3 browser's on-disk script helper. The size boundary is concrete rather
 than an estimate. The Phase 54 measurements are retained below; Phase 56's
 measured payload is **5,831 KiB** with a **2,762 KiB** initramfs, leaving
-**3,385 KiB** of headroom under the 9,216 KiB boot budget.
+**3,385 KiB** of headroom under the 9,216 KiB boot budget. Both sets are
+historical: the product image now carries neither the browser ELF nor a browser
+module ([BOOT_MEMORY.md](BOOT_MEMORY.md), Phase 64).
 
 | Quantity | Phase 54 measured value |
 | --- | --- |
@@ -325,7 +327,7 @@ that preserves the 128 MiB boot contract.
 Phase 55 implemented steps 1 and 2 and the first slice of step 3. The browser
 verifies the pinned 18,079,616-byte shell at
 `/home/stoat/.stoat-browser/js`, generates a driver at
-`/home/stoat/.stoat-js-run.js`, spawns it with `SPAWNV` pipes and applies a
+`/home/stoat/.stoat-browser/run.js`, spawns it with `SPAWNV` pipes and applies a
 line-protocol DOM/console batch to the live document; class/attribute/text and
 created-element mutations trigger real layout and repaint, and a missing helper
 produces a clear diagnostic. A bounded shim covers `console`, exception text,
@@ -377,8 +379,8 @@ fetching the graph and resolving specifiers), WebSocket, canvas 2D, WAVE media
 and a software WebGL 1 subset now work (all guest-verified), but there is no
 IndexedDB, service worker, Web Audio or video codec, no dynamic `import()` or
 import maps, no event default actions, no page focus/input/submit lifecycle,
-and no sibling-combinator or `:has()` selectors. There is no CORS enforcement or same-origin/site-isolation
-model. The helper is an ordinary Ring 3 process with
+and no sibling-combinator or `:has()` selectors. CORS is enforced on `fetch` and XHR, mixed content is not blocked,
+and there is no same-origin/site-isolation model. The helper is an ordinary Ring 3 process with
 the browser's zero capabilities, not yet a capability-limited package. The
 custom engine still paints inline SVG shapes (Phase 54).
 

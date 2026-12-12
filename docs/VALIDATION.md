@@ -89,7 +89,7 @@ and must not be read as a result for the current commit.
 | `cargo xtask ux --tcg --mem 1024` | Full desktop usability workflow across two boots: Terminal, Notes, Files, Image Viewer, PDF, StoatSheet, windows, input, settings | The everyday paths a person uses, on the real framebuffer | `build/final-ux.log`; `build/validation/debug-tcg-1024m-ux-disk128m-run11/` |
 | `cargo xtask glasscheck --tcg --mem 1024` | Cached and uncached compositor frames after glass invalidation | Damage and backdrop caching stay pixel-identical | `build/glasscheck-final4.log` |
 | `cargo xtask apps --tcg --mem 1024` | SDK build, package install/upgrade/uninstall, launch, reboot | The signed application platform end to end | `build/final-apps.log` |
-| `cargo xtask shots --tcg --mem 1024` | Boots the desktop and captures every application and overlay | The shell and apps start and paint; screenshots for review | `build/final-shots.log` |
+| `cargo xtask shots --tcg --mem 1024` | Boots the desktop and captures every application and overlay | The shell and apps start and paint; screenshots for review | `build/final-shots2.log` |
 | `cargo xtask smoke --tcg --mem 1024` | Headless boot, QMP keyboard/pointer, launcher and basic windows | Boot, input and the legacy desktop path | `build/final-smoke.log` |
 | `cargo xtask image` | Builds the bootable disk image and packs the initramfs | The product image boots and every packed member round-trips | `build/final-image.log` |
 | `cargo xtask install-test --tcg --mem 1024` | Graphical install to a disposable SATA disk, legacy-home migration, reboot | Installer write/verify and upgrade of an older home volume | **55 checks, 0 failed**; `build/final-installer4.log`, run `installer-debug-tcg-1024m-run2-run3-run4-run5-run6` |

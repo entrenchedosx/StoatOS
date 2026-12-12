@@ -88,7 +88,7 @@ Stoat Code is installed by `stoatcode` as
 Ring 3 process launched by the desktop with no extra capabilities. It reuses
 StoatOS's monospaced font, surface and event infrastructure. It is not a kernel
 app and cannot create windows or edit files on another process's behalf.
-Packaging it keeps the 249 KiB editor out of the 128 MiB product initramfs;
+Packaging it keeps the editor out of the 128 MiB product initramfs;
 `open code` reports that the package is required if it is not installed.
 
 | Action | Key |

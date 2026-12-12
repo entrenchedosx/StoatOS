@@ -9,10 +9,8 @@ nothing here should be presented as shipped.
 - Music and video playback: compressed audio and video decoding, a player and
   media associations. The system mixer and the browser's WAVE parser work; the
   desktop has no player.
-- A calendar and a richer notes workflow; the current Notes editor has no word
-  wrap.
-- Shared text input across applications, terminal output selection and job
-  control.
+- A calendar, and a richer notes workflow beyond word wrap.
+- Shared text input across applications, and terminal job control.
 - Accessibility controls and keyboard layout selection. Light and dark
   appearance already ship.
 - Taskbar previews and a quick-settings surface.

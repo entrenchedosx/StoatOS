@@ -1,11 +1,13 @@
 # Native userspace applications
 
-The product desktop applications are separately linked Rust ELF64 executables:
-`/bin/stoat-terminal.elf`, `stoat-files`, `stoat-notes`, `stoat-settings`,
-`stoat-about`, `stoat-processes`, `stoat-browser`, `stoat-installer`,
-`stoat-calculator`, `stoat-help`, `stoat-code` and `stoat-image`. StoatSheet is
-an alternate Notes mode (`sheet:`) and PDF Reader is an alternate Image Viewer
-mode (`pdf:`), so each pair shares one executable without merging processes.
+The product desktop applications are separately linked Rust ELF64 executables.
+The image carries `/bin/stoat-terminal.elf`, `stoat-files`, `stoat-notes`,
+`stoat-settings`, `stoat-about`, `stoat-processes`, `stoat-image` and
+`stoat-installer`. StoatSheet is an alternate Notes mode (`sheet:`) and PDF
+Reader is an alternate Image Viewer mode (`pdf:`), so each pair shares one
+executable without merging processes. Browser, Help and Calculator are signed
+packages provisioned into a fresh data disk (see [APPS.md](APPS.md)); Code
+installs on demand through Apps.
 The desktop launcher starts each as a separate Ring 3 process with only the
 capabilities listed in [ABI.md](ABI.md). Terminal, Files, Notes, Settings and
 About share their rendering and logic with the kernel compatibility

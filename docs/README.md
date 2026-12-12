@@ -3,8 +3,8 @@
 Current release: **3.1.0**. Userspace ABI: **1.23**. Validated tree:
 `main`, 12 December 2026.
 
-This page is the entry point. Each document owns one kind of claim; this index
-does not repeat their numbers.
+This page is the entry point. Each document owns one kind of claim; current
+status is in [STATUS.md](STATUS.md) and gate results are in [VALIDATION.md](VALIDATION.md).
 
 ## Current state
 

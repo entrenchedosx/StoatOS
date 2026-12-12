@@ -1,5 +1,8 @@
 # StoatRender II: retained backdrop bodies and z-aware invalidation
 
+> Record of this renderer change on the tree at the time. Budget and gate numbers in it are
+> historical; current results are in [VALIDATION.md](VALIDATION.md).
+
 This phase makes the existing StoatGlass compositor reuse more of the work it
 already retained. It does **not** add a global backdrop texture: two glass
 windows at different z-order positions do not necessarily see the same pixels,

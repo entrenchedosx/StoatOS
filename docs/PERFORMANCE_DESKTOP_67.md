@@ -135,6 +135,6 @@ The worktree was restored before the after runs.
 
 ## Gates and boot budget
 
-See the final gate table in `docs/VALIDATION.md`. The browser gate remains
-blocked on the absent external SpiderMonkey shell
-(`build/ext/gecko-build/dist/bin/js`) and was not weakened.
+See the final gate table in `docs/VALIDATION.md`. The browser gate last recorded
+385 checks, 0 failed, 0 blocked (run 121, 10 December 2026) with the external
+SpiderMonkey shell present; it was not re-run on this tree.

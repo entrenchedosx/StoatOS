@@ -64,10 +64,10 @@ for its function and I/O BAR.
 `/sys/acpi` and `/sys/pci` expose the validated reports. `/sys/install` is a
 read-only installer plan: it parses an attached GPT/MBR, reports partitions and
 refuses destructive installation. It cannot write. `cargo xtask hardware`
-boots seven q35/pc configurations with one, two and four exposed CPUs, a
-disposable GPT target, forced virtio-blk INTx through the IOAPIC, and the
-legacy PIC fallback; those runs are guest evidence, not physical-hardware
-validation.
+boots fifteen q35/pc variants, from one to eight exposed CPUs, with a
+disposable GPT target, forced virtio-blk INTx through the IOAPIC, AHCI, NVMe,
+xHCI input and the legacy PIC fallback; those runs are guest evidence, not
+physical-hardware validation.
 
 ## Address spaces and ownership
 
@@ -93,9 +93,11 @@ supervisor tables. Heap growth stays inside this shared hierarchy.
 memory/user.rs rejects W+X, zero-fills new frames and tracks ownership. The
 host-tested stoat-elf parser validates the entire static x86-64 ET_EXEC before
 allocation: bounds, program headers, alignment, readable non-overlapping
-segments, BSS, permissions and executable entry. Dynamic loading and runtime
-relocations are unsupported, but a validated `PT_TLS` template is copied into
-every thread's private TLS slot and the scheduler sets that thread's FS base.
+segments, BSS, permissions and executable entry. A static PIE is accepted with
+`R_X86_64_RELATIVE` relocations, and `PT_INTERP` may name the system dynamic
+interpreter; other relocations belong to that interpreter. A validated
+`PT_TLS` template is copied into every thread's private TLS slot, and the
+scheduler sets that thread's FS base.
 
 Syscalls check the entire address range and output write permission before
 copying through owned physical pages' HHDM aliases. They never form Rust
@@ -317,8 +319,8 @@ The original apps share desktop task0 and return promptly from callbacks.
 Stoat Processes displays copied per-process GUI_TEXT records, routes stdin,
 and manages programs it launches. The status logic executes in a genuine ELF;
 the compositor owns rendering. Shared pixel surfaces are implemented and used by
-the six isolated apps; a separate general-purpose window server is still future
-work. Notes gains bounded undo/redo; Files gains editable paths/history and ELF
+the isolated Ring 3 applications; a separate general-purpose window server is
+still future work. Notes gains bounded undo/redo; Files gains editable paths/history and ELF
 launch. Settings use /home/stoat/stoat-desktop.conf.
 See [DESKTOP.md](DESKTOP.md).
 

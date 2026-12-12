@@ -1,5 +1,8 @@
 # Project StoatForge: native development inside StoatOS
 
+> Phase 37–39 record. Gate counts describe the tree at that time; `build/stoatforge/` is not
+> retained in this checkout. Current capability is in [STATUS.md](STATUS.md).
+
 Phase 37 turned the existing Ring 3 userspace, persistent `/home` and ELF loader
 into a working C development loop that runs entirely on the guest:
 
@@ -29,15 +32,15 @@ through the guest's own Terminal and windows:
 | 2 | 8 | source persisted through a hard power-off, project reopened and rebuilt, Stoatfile debug project rebuilt, uninstall, no-compiler refusal, reinstall restores build/run |
 | Host | 3 | no kernel exception/panic on either boot, compiler spawn was Ring 3 |
 
-Total: 47 checks, 0 failures. (The Phase 38 total was 28; Phase 39 adds the debugger and editor-interaction checks.) Evidence is in `build/stoatforge/` (serial logs,
-the persistent disk and before/after C-GUI screenshots). This remains a
+Total: 47 checks, 0 failures. (The Phase 38 total was 28; Phase 39 adds the debugger and editor-interaction checks.) Evidence was written to `build/stoatforge/` (serial logs,
+the persistent disk and before/after C-GUI screenshots); it is not retained in this checkout. This remains a
 compiler-workload configuration; the 128 MiB Desktop boot requirement is
 unchanged and the compiler has **not** been measured there. The compiler, SDK
-and 298 KiB editor are installed packages, not part of the 128 MiB product
+and editor are installed packages, not part of the 128 MiB product
 initramfs; `cargo xtask bootlimit --tcg` verifies that budget independently.
 
-The earlier compiler gate, `cargo xtask devflow --tcg`, remains at 39/39 and the
-C runtime suite at 67/67. Neither uses a host compiler for guest programs.
+The earlier compiler gate, `cargo xtask devflow --tcg`, reported 39/39 and the
+C runtime suite 67/67 on their trees. Neither uses a host compiler for guest programs.
 
 ## Compiler provenance
 

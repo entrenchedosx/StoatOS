@@ -1,4 +1,4 @@
-# Dynamic linking (StoatOS 3.0 phase 2)
+# Dynamic linking
 
 Status: **GUEST-VERIFIED** for the capabilities listed under "What is verified". The design differs from a classic
 `PT_INTERP` interpreter; read "What this is not" before relying on it.

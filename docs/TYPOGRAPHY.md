@@ -40,7 +40,7 @@ no privileged font parser was added.
 | Integration into a Rust desktop app | WORKING, GUEST-VERIFIED (feature-gated) | `stoat-notes-text` is the real Notes app with `shaped-notes`; `notes-text`: 14/14 checks, 67 glyphs in the first row, a bidi row with 59 glyphs/5 runs, and 75 rows with text ink in the capture |
 | Product Rust desktop app | NOT SHIPPED | The native archives exceed the 128 MiB product boot budget; product `stoat-notes` remains bitmap |
 | Reusable shared text library | WORKING, GUEST-VERIFIED | `libstoattext.a` (286 KiB, 11 objects) behind `userland/text/stoat_text.h`; used by the native suite, the shaped fixture and the packaged app; no IPC service and no kernel font parser |
-| Installable shaped Notes package | BUILT AND VALIDATED, NOT GUEST-INSTALLED | `cargo xtask text-package`: `stoat.notes.text-1.0.0.sapp`, 1,941 KiB, 4 files (ELF + fonts under `share/`), executable 1,466,328 bytes |
+| Installable shaped Notes package | BUILT; GUEST RUN NEEDS EXTERNAL SOURCES | `cargo xtask text-package` builds `stoat.notes.text-1.0.0.sapp` from the Firefox text tree; the install-and-launch gate needs that tree, which this checkout lacks |
 | Release size guard | PASS, MEASURED | `app-sizes --release` (fat LTO, stripped): `stoat-terminal` 385 KiB, next largest app 289 KiB; the Terminal ceiling now records that measurement so the guard still catches whole-desktop links |
 
 This advances Firefox requirement **GRF-004** from *bitmap text only* to
@@ -264,15 +264,13 @@ Noto Naskh for Arabic clusters and JetBrains Mono for Latin ones.
 
 The feature is deliberately not in the product image. The shaped debug ELF is
 1,466,328 bytes and its fixture initramfs is 3,757 KiB; the 128 MiB product
-boot has a 2,800 KiB module budget and keeps `stoat-notes` bitmap-only. The
+boot has a 2,856 KiB module budget and keeps `stoat-notes` bitmap-only. The
 installable route is the `.sapp`, which carries the executable and fonts under
-`share/`, and it is now **GUEST-VERIFIED** as an installed application:
-`cargo xtask notes-package --tcg --mem 1024` installs the real package through
-the package manager, launches it by name, opens the package's own
-`share/typography.txt` (145 bytes, 7 rows) with the shaped engine, edits, saves
-413 bytes back into the package directory, closes, restarts, reopens the saved
-document byte-for-byte, and uninstalls — 29 checks, 0 failures, with four
-framebuffer screenshots under `build/notes-package/screenshots/`. The packaged
+`share/`. `cargo xtask notes-package --tcg --mem 1024` installs it through the
+package manager, launches it by name, opens the package's own
+`share/typography.txt` with the shaped engine, edits, saves, closes, restarts
+and reopens the document byte-for-byte. The gate needs the external Firefox
+text tree; without it the package builds but the guest run cannot start. The packaged
 document path is a fallback in `stoat_notes_text.rs`: when
 `/usr/share/stoat/typography.txt` is absent, the application reads
 `PACKAGE/share/typography.txt` from its own install directory. Other Rust apps
@@ -331,7 +329,7 @@ records the exact matrix status.
   than a per-user font service.
 * The shaped Notes fixture includes the fonts and native archives in a separate
   1024 MiB image; neither is part of the 128 MiB product initramfs. The `.sapp`
-  package was built and validated but not installed and launched in a guest.
+  install gate needs the external Firefox text tree, which this checkout lacks.
 * Two applications use the shared archive (the C demo and shaped Notes); the
   second desktop-app integration was not implemented.
 * The demo uses a fixed 960x600 client area so the desktop work area cannot

@@ -135,8 +135,8 @@ to run the code; it supplies the network fixtures the guest talks to.
 * at least one request reaching the host HTTP server;
 * no kernel exception or panic.
 
-Evidence is written to `build/nspr/serial.log` and `build/nspr/result.txt`.
-See `docs/VALIDATION.md` for the recorded counts of the current run.
+Evidence is written to `build/nspr/serial.log` and `build/nspr/result.txt`. The
+pass counts are in that log.
 
 ### 4.1 What the unit test exercises
 

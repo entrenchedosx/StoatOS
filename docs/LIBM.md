@@ -1,4 +1,4 @@
-# libm (StoatOS 3.0 phase 2)
+# libm
 
 The double and float math functions are **musl 1.2.5** (`src/math`, MIT licence, `userland/libm/COPYRIGHT.musl`),
 vendored unmodified except where listed below. Release tarball SHA-256 (checked when vendoring):

@@ -1,5 +1,8 @@
 # StoatOS identity migration
 
+> Records the 3.1.0 identity migration. Gate counts and sizes below describe that tree at
+> migration time; current results are in [VALIDATION.md](VALIDATION.md).
+
 The starting revision is `c975c83eb4cecf58997fae7568a2adb69c46c83b`. The workspace version is 3.1.0. The local branch already contained three unpublished commits. The migration keeps those commits and the existing syscall ABI.
 
 | Surface | StoatOS conventions and compatibility work |
@@ -50,4 +53,4 @@ The intended public software repositories were unavailable at migration time. Lo
 
 Use the workspace version for the release and its notes. `cargo xtask image --release` produces `build/stoatos-release.img` and a matching `build/stoatos-release-initramfs.tar`. Audit the image and the archive together to check compressed executable contents, then smoke-test the image in QEMU. The [screenshots](../README.md#what-works) record the guest desktop and installer.
 
-The intended project description is “Independent x86-64 operating system with a Rust kernel and the StoatGlass desktop”. The repository already carries the README, contribution guide, security policy and issue templates. The GitHub rename and package publication are pending authorization. Publish packages through the existing maintainer signing pipeline and verify the new repository URL and trusted catalogue before updating the local remote.
+The intended project description is “Independent x86-64 operating system with a Rust kernel and the StoatGlass desktop”. The repository carries the README, contribution guide, security policy and issue templates. The GitHub rename to `entrenchedosx/StoatOS` is done. Package publication through the maintainer signing pipeline is still open.

@@ -61,7 +61,7 @@ application through the installed-application registry instead (`AppKind::packag
 declares the same Ring 3 window kind, so the window, its title and its identity are unchanged. Nothing gains a
 privilege; the installed copy runs exactly like any other third-party application.
 
-Code has shipped this way since Phase 38 (its 298 KiB was the first thing moved out of the 128 MiB boot module).
+Code has shipped this way since Phase 38, the first application moved out of the 128 MiB boot module.
 Help, Calculator and About now ship the same way; the table lives in `AppKind::package_id`, and an application not
 listed there is part of the boot image's contract.
 
@@ -79,13 +79,12 @@ provisioning pass installs them through the same StoatPKG path before the deskto
 ran (`/home/.stoatos/desktop-provisioned`), so a reboot never reinstalls, and an application the user uninstalled
 stays uninstalled. A fresh volume provisions again.
 
-Measured on the current tree (`cargo xtask image`, debug): the initramfs falls from **2837 KiB to 2544 KiB**
-(293 KiB less) and the boot payload from **5921 KiB to 5730 KiB**, while the three debug packages occupy
-**638 KiB** of persistent storage (Help 204, Calculator 204, About 228). `MODULE_BUDGET_KIB` was not raised.
+On the Phase 60 tree (`cargo xtask image`, debug) removing Help, Calculator and About took the initramfs from
+**2837 KiB to 2544 KiB** and the boot payload from **5921 KiB to 5730 KiB**; their three debug packages occupied
+**638 KiB** of persistent storage. `MODULE_BUDGET_KIB` was not raised.
 
-The Phase 62 tree measures **2565 KiB** for the product initramfs and **5764 KiB** of boot payload; the extra
-21 KiB over Phase 60 is the added association/launcher code, not application content. The unchanged
-`MODULE_BUDGET_KIB` is **2856 KiB**.
+The current image (`cargo xtask image`, debug) has a **1548 KiB** initramfs and a **4611 KiB** boot payload against
+the unchanged **2856 KiB** budget (`build/final-image.log`).
 
 ### Code: runtime install, update and reboot proof
 
@@ -100,8 +99,8 @@ setting intact, removes it (launcher, Apps and association all fall back with no
 reinstalls it, feeds it a truncated archive (refused as *the package is incomplete (truncated)* with Code still
 installed), and reboots the same data image. On boot 2 Code is still 1.0.1, the launcher starts it, the Apps row
 and `.c` association still work, and the same project setting is read. The kernel and initramfs SHA-256 values are
-identical before and after the two boots. **84 checks, 0 failed**; evidence in
-`docs/evidence/pkgflow/`.
+identical before and after the two boots. The last recorded run reported **84 checks, 0 failed**
+(`docs/evidence/pkgflow/`); it was not re-run on this tree.
 
 `cargo xtask app-store --tcg` is the acceptance gate (32 checks, three boots of one unchanged image and disk). It
 checks that the shipped initramfs contains none of the three ELFs, that a fresh volume provisions all three, that
@@ -163,7 +162,7 @@ These are capabilities and installed applications cannot be granted any; a manif
 
 | Capability | Status |
 | --- | --- |
-| `.sapp` format, validation, install, upgrade, uninstall, recovery (`stoat-pkg`) | WORKING AND GUEST-VERIFIED (7 host tests incl. failure injection; `cargo xtask apps`) |
+| `.sapp` format, validation, install, upgrade, uninstall, recovery (`stoat-pkg`) | WORKING AND GUEST-VERIFIED (20 host tests incl. failure injection; `cargo xtask apps`) |
 | Install from Files, Terminal commands, Apps window | WORKING AND GUEST-VERIFIED |
 | Installed apps in the launcher, launch from persistent storage, survive reboot | WORKING AND GUEST-VERIFIED |
 | `new-app`, `app-build`, `app-package`, `app-run` | WORKING AND GUEST-VERIFIED |

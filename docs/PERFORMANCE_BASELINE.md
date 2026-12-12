@@ -1,10 +1,11 @@
-# StoatOS performance baseline — Phases 12–14
+# StoatOS performance baseline — Phases 12–20
 
-This is a measurement record, not a claim that StoatOS is optimized.
+This is a measurement record, not a claim that StoatOS is optimized. It describes the
+trees measured in Phases 12–20; the path, budgets and counts below are historical.
 
 ## Environment
 
-- Host: Windows desktop, repository at `C:\Users\aawad\Desktop\StoatOS`.
+- Host: Windows desktop, repository at the path used at the time (`C:\Users\aawad\Desktop\StoatOS`).
 - Emulator: QEMU, **TCG software emulation** (not accelerated, not physical hardware).
 - Guest: debug/optimized kernel (opt-level 2), 1024 MiB RAM, 1280x800, 128 MiB data disk.
 - Comparison points:

@@ -1,5 +1,7 @@
 # StoatMC native renderer performance
 
+> Measurements from the recorded runs; no current-tree log is kept in the repository.
+
 This page records measured work on the native StoatMC viewer. It is separate from
 the port's compatibility claims: the viewer is a partial Horizon-scene inspector,
 not a playable Minecraft client.

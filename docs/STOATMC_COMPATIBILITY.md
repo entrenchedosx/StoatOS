@@ -1,5 +1,8 @@
 # StoatMC source and native compatibility audit
 
+> The pass counts below are from the recorded run on that tree. No current-tree log is kept
+> in the repository; [VALIDATION.md](VALIDATION.md) records what was re-run.
+
 > **Where each question is answered.** This page owns compatibility and the
 > status matrix. Source preservation and portability: [STOATMC_SOURCE.md](STOATMC_SOURCE.md).
 > Measured renderer timing: [STOATMC_PERFORMANCE.md](STOATMC_PERFORMANCE.md). Build

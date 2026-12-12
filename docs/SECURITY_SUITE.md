@@ -193,7 +193,7 @@ storage, and the loader requires every LOAD segment to be page aligned.
 ## Verifying a package by hand
 
 ```text
-install help                     # the thirteen names, marked ready
+install help                     # the fifteen names, marked ready
 install ssdeep
 run /home/stoat/Applications/ssdeep/bin/ssdeep /usr/share/security/sample.bin
 ssdeep -V                        # 2.13

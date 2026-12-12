@@ -1,5 +1,8 @@
 # StoatOS Project Fortress I — Phase 33 Security Report
 
+> Historical phase record. It describes the tree at the phase date; current capability is in
+> [STATUS.md](STATUS.md) and [SECURITY.md](../SECURITY.md).
+
 | Field | Value |
 | --- | --- |
 | Phase | 33 — Project Fortress I |

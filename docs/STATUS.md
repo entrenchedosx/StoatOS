@@ -54,7 +54,7 @@ emulated input, with the serial log and screenshots retained.
 | ACPI discovery, PCI/PCIe, IOAPIC INTx, MSI-X (virtio-blk), USB xHCI HID | WORKING | `cargo xtask hardware`; no ACPI `_PRT`, AML, IOMMU or hot-plug |
 | Power: ACPI S5 shut down, 8042 restart | WORKING | smoke and reboot runs |
 | AHCI and NVMe | PARTIAL | read-only, polled, one port/namespace; no writes, flush or interrupt completion |
-| Audio | PARTIAL | AC'97 output, mixer and mute proven with a generated tone; no WAV/MP3/Ogg decoding, capture or HDA/USB audio |
+| Audio | PARTIAL | AC'97 output, mixer and mute proven with a generated tone; the browser decodes WAVE PCM; no system player, compressed codecs, capture or HDA/USB audio |
 
 ## Desktop shell
 
@@ -66,7 +66,7 @@ emulated input, with the serial log and screenshots retained.
 | Window glass, quality tiers, reduced motion, light/dark appearance, accent | WORKING | Screenshots and host token tests; the shell's top bar, dock and launcher are opaque, so only window bodies pay for a backdrop blur |
 | Settings persistence (wallpaper, accent, clock, pointer speed, glass, icons) | WORKING | survives reboot through `stoat-desktop.conf` |
 | Tooltips and cursor shapes | PARTIAL | implemented and partly pointer-tested; no QEMU assertion of every cursor sprite |
-| One shared text-input control, terminal output selection, log out/session management | NOT IMPLEMENTED | each app edits its own text; the launcher offers Shut down and Restart only |
+| One shared text-input control and log out/session management | NOT IMPLEMENTED | each app edits its own text; the launcher offers Shut down and Restart only |
 
 ## Applications
 
@@ -75,9 +75,9 @@ build is a compatibility mode and is labelled as not isolated.
 
 | App | State | Limits / evidence |
 | --- | --- | --- |
-| Terminal | WORKING | Programs, pipes, redirection, variables, `$?`, history, completion, `;`/`&&`/`||` lists; no job control, globbing, tty line discipline or output selection |
+| Terminal | WORKING | Programs, pipes, redirection, variables, `$?`, history, completion, `;`/`&&`/`||` lists, output selection with Ctrl+Shift+C; no job control, globbing or tty line discipline |
 | Files | WORKING | Tabs, multi-select, rename, copy/cut/paste, Trash/restore, ZIP list/extract/create, properties, associations, decoded picture thumbnails; no modification-time sort, tab persistence or removable media |
-| Notes | WORKING | Selection, undo/redo by word, save/reopen, unsaved-edit guards; no word wrap |
+| Notes | WORKING | Selection, undo/redo by word, word wrap (Alt+Z), save/reopen, unsaved-edit guards |
 | Settings | WORKING | Appearance, wallpaper picker with paging, clock format, pointer speed, glass tier, reduced motion, desktop icons; only controls with a real effect are shown |
 | System Information / Processes | WORKING | Live values parsed from `/sys`; end-process and child input; no invented CPU percentage |
 | StoatSheet | WORKING | 200 x 26 grid, formulas (`SUM/AVERAGE/MIN/MAX`, references, arithmetic), CSV open/save, visible error cells; no charts, styling, multi-sheet, undo or XLSX |

@@ -4,6 +4,10 @@
 preceded it, and what the StoatOS Security collection is (and is not) today.
 **Assumes:** [PACKAGE_TRUST.md](PACKAGE_TRUST.md) for how packages are signed and
 [APPS.md](APPS.md) for the installed-application lifecycle.
+> Historical phase record (21 November 2026). Phase 36 superseded the status rows below: YARA now
+> runs, the Security Tools window exists and a Security image provisions its packages on first
+> boot. Current capability is in [STATUS.md](STATUS.md).
+
 **Superseded in part by Phase 36:** the YARA audit below was implemented as a real
 upstream port and the Security collection became an installable edition; see
 [SECURITY_PHASE36.md](SECURITY_PHASE36.md).
@@ -64,8 +68,7 @@ run /home/stoat/Applications/ent/bin/ent /usr/share/security/sample.bin
 
 The collection is a **package profile**, not a second operating system. The same kernel and
 the same core image serve Desktop and Security; an edition is the set of packages installed
-on top. Today that set contains exactly one genuinely working tool (ENT). There is no
-preinstalled-tool mechanism yet: a tool is installed from a signed package into
+on top. At this phase the set contained one genuinely working tool (ENT), installed from a signed package into
 `/home/stoat/Applications/<id>/` and therefore persists across reboots like any application.
 
 The collection is described by [`packages/security-collection.toml`](../packages/security-collection.toml),
@@ -73,19 +76,20 @@ a versioned profile that names, per package, the id, version, category, upstream
 how it is built and whether a Security image should preinstall it. `cargo xtask ent` reads that
 file and refuses to package a tool whose entry does not match the id and version being built, so
 the profile cannot claim a build that does not exist. Entries are added only for tools that
-really run; `preinstalled` is `false` because provisioned images do not exist yet.
+really run; `preinstalled` is `false` at this phase. Phase 36 adds a Security image that provisions
+its signed packages on first boot.
 
 ## 4. Honest status
 
 | Item | Status |
 | --- | --- |
-| Package signing, trusted publishers, dependency metadata | WORKING (host tests + `cargo xtask apps` 57/57 in-guest) |
+| Package signing, trusted publishers, dependency metadata | WORKING (host tests + `cargo xtask apps`) |
 | ENT builds from unmodified upstream source | WORKING (`cargo xtask ent --build-only`) |
 | ENT install → run → reboot → run → uninstall | **WORKING**: `cargo xtask ent --tcg --mem 512` passes 13/13 (`build/tr35-ent3.log`) |
 | ENT is genuine upstream code | Yes: unmodified Fourmilab sources, hashes above; the guest output is the tool's own |
-| YARA port | NOT DONE (audit above) |
-| Security Tools window in StoatGlass | NOT DONE |
-| Preinstalled Security edition image | NOT DONE |
+| YARA port | NOT DONE IN PHASE 35; implemented in Phase 36 (`cargo xtask yara`) |
+| Security Tools window in StoatGlass | NOT DONE IN PHASE 35; exists in Phase 36 (`security-edition`) |
+| Preinstalled Security edition image | NOT DONE IN PHASE 35; Phase 36 provisions it on first boot |
 | Privilege model for raw sockets / capture / disk | NOT DONE (TIG-SEC-002 remains open) |
 | StoatOS Security = separate kernel or OS | NO: never planned, never implemented |
 

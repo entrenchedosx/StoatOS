@@ -1,5 +1,8 @@
 # Boot memory at 128 MiB
 
+> Chronological record. Each section's sizes and budgets describe the tree at its date; current
+> build results are in [VALIDATION.md](VALIDATION.md).
+
 StoatOS must boot with 128 MiB of RAM. Until 2.3.1 the debug test image stopped there **inside the bootloader**:
 the serial log showed only `BdsDxe: starting Boot0001` and the kernel never printed a line.
 

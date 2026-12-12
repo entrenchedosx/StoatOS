@@ -36,22 +36,22 @@ All hashes are SHA-256 of the bytes used by the gate. Fixture sources and
 
 | Binary | SHA-256 | Result |
 | --- | --- | --- |
-| `hello.exe` | `74a57acf936883fd194d273ee6cf41bf7237ee222be71a85fc8ea1d07f293ae5` | `Hello from Windows EXE on StoatOS`, exit 0 |
-| `args.exe` | `2b87e406dd4513dbd67816c8d6a0397f41b7fb5652d5852d6674c4bf39495cc4` | argc/argv/UTF-16 environment, exit 7 |
-| `file.exe` | `a40d2d13c4a9985ea4657650af2e46dc091dd6db6799d66f3f5920001897d899` | file I/O, heap and VirtualAlloc, exit 0 |
+| `hello.exe` | `d5c80b52314cb74c0aee1de31a1fdf0aff3d286604a66eb0319954fc9c404d6a` | `Hello from Windows EXE on StoatOS`, exit 0 |
+| `args.exe` | `ff996e365b5415bab2f3cfa59c057ffb21148b4fac493b38f905293890226887` | argc/argv/UTF-16 environment, exit 7 |
+| `file.exe` | `50df83f5da669c03f224ae0eed668b929459197d94c251ae0597fb5da09f1115` | file I/O, heap and VirtualAlloc, exit 0 |
 | `reloc.exe` | `ff5dbe99590e954a5f2bc1fecc651a07edf761dfd32a86e7f11838095d8ac0a1` | base relocation, exit 0 |
 | `tls.exe` | `dc7c283e2847a80b98fbfc11ee9bd70b72ebc3c2b50c5da1dc85f188662e2d42` | PE TLS directory/template/index and attach callback; GS-relative TLS reads/writes, exit 0 |
 | `threadtls.exe` | `a24a504c80ca97d2b719a11c0bd864ba0028a8ad8e847bc7e5ba727254c947c7` | two real Windows threads, distinct TEB/TLS-array/TLS values, per-thread attach/detach callbacks, main value unchanged, exit 0 |
 | `crash.exe` | `b6f67177ba4057eb40cc4ec8786b946085aa8bfe4252d8ded894b284e7608015` | contained page fault, exit 142 |
-| `helper.dll` | `274c44a47b23e928cc363da39c158a0b82e2ba62ebc05c963e04230b84ab2d1a` | PE DLL export/DllMain |
+| `helper.dll` | `d1e415e13040b1e6c9c32dfcbb4e2af750204541500b072dd924c44bdaccddb1` | PE DLL export/DllMain |
 | `dlltest.exe` | `34fb4214a589540c73e20fded1131c8d74c9533ad0b81421ecbb322a1a665788` | DLL import plus LoadLibrary/FreeLibrary |
 | `missing.exe` | `7e2f2d7eb9e11118de27fc35b536f1798cb54596835398a3a569960fe659dfc3` | missing DLL diagnostic, exit 127 |
 | `bad*.exe` | hashes in `SHA256SUMS` | malformed/W^X/overlap/import/relocation rejection |
 | `invalid.exe` | `1f570f3f5ba7277bc46df7d95d8bf2c6b911092b669c75b2260585b58a013cbc` | bogus HANDLE/HMODULE rejection |
 | `forward.dll` | `fda55b1703b79f9bde1545cc61e1f4b80bf1f92dca6e776c05aa2d6942541d84` | export forwarder to `helper.helper_add` |
 | `forwardtest.exe` | `ded01475184d827f15a8dfa87913a140b79dc4abd8639e8f2594b590b260bed6` | forwarded export resolves to 42 |
-| `registry.exe` | `bf6bbf61e6115872cda1768a37b768d5f196f3b7ce08c685bb619462163e7cd9` | HKCU create, then `RegOpenKeyExW` read across a second process |
-| `gui.exe` | `30363237488ce06d9ddebad06526fb1fedb69d5305ad4dd59d33df381601f5a3` | genuine GUI PE, StoatGlass window, GDI, click, space, WM_CLOSE |
+| `registry.exe` | `11a335be6b1d37d285c5d950b9796f40fb170a797115fb88eb4d6f2a74fa4a3c` | HKCU create, then `RegOpenKeyExW` read across a second process |
+| `gui.exe` | `ee58473685f88e1f51f30f35ac25aead37787d77d1785428a4a5dd4dcfa8acbd` | genuine GUI PE, StoatGlass window, GDI, click, space, WM_CLOSE |
 | third-party `notepad-x64.exe` | `7f2ebe9a4daa3817690a0f83a3980a4fd5d831674d7246630b68f9c93c9cda5d` | parsed; blocked at unresolved `KERNEL32.dll!MulDiv`; no execution claimed |
 
 `gui.exe` is built from `userland/tests/stoatwin/gui.c` with MinGW-w64 GCC

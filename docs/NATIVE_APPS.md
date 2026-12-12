@@ -169,11 +169,11 @@ cargo xtask stoatmc --run --existing-image build/stoatos-stoatmc.img --tcg --mem
 ```
 
 Build availability alone does not establish gameplay correctness, Minecraft parity,
-performance or successful QEMU execution. The current tree was executed with
-`cargo xtask stoatmc --run --tcg --mem 1024`: **13/13 checks over two boots**, including
-QMP keyboard/pointer input, a 121,478-pixel frame change before reboot, a
-170,258-pixel change after reboot, exit status 0, address-space reaping, a launcher
-relaunch with saved camera state, and `stoatmc RELOAD` after a complete VM restart.
-See [VALIDATION.md](VALIDATION.md) and the real
+performance or successful QEMU execution. `cargo xtask stoatmc --run --tcg --mem 1024`
+is the gate: it sends QMP keyboard/pointer input, checks a frame change before and
+after a reboot, process reaping, a launcher relaunch with saved camera state, and
+`stoatmc RELOAD` after a complete VM restart, and writes its result under
+`build/validation/`. No log for the current tree is kept in the repository, so this
+page makes no current pass count. See [VALIDATION.md](VALIDATION.md) and the
 archived scene and relaunch captures from the original port. This is a partial native CPU viewer
 over actual Horizon terrain data and textures, not the original gameplay client.

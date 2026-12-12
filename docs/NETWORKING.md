@@ -1,10 +1,10 @@
-# StoatOS 0.8 networking
+# Networking
 
 StoatOS speaks IPv4 on its own kernel. There is no host proxy and no Linux
 network stack underneath the guest: the NIC is driven by a native virtio-mmio
 compatible PCI driver, and Ethernet, ARP, IPv4, ICMP, UDP, TCP and DHCP are
 processed by smoltcp 0.12 inside the StoatOS kernel. Applications use BSD-style
-sockets exposed through ABI 1.2.
+sockets exposed through the socket calls in [ABI.md](ABI.md).
 
 ## Architecture
 
@@ -29,7 +29,7 @@ sockets exposed through ABI 1.2.
   `dup2` replacement or process exit queues the socket for teardown. Nothing
   from a network packet is trusted for lengths, offsets or flags.
 
-## ABI 1.2 sockets
+## Socket ABI
 
 Numbers 73–88 are documented in `crates/stoat-protocol/src/abi.rs` and
 `userland/libc/include/stoat/syscall.h`:
@@ -146,7 +146,7 @@ replies of flows the guest opened, so the fixture cannot inject one); that check
   TLS. A generic TLS service, a certificate trust store for arbitrary
   applications and a Wi-Fi manager are not implemented; the network indicator
   never claims Wi-Fi.
-- `poll` covers sockets; it does not wait on pipes or console descriptors.
+- `poll` and `epoll` cover consoles, files, directories, pipes, sockets and event counters.
 - A listener owns four sockets on its local port and an accept queue of four
   completed connections. A socket is readable only when that queue is
   non-empty; an idle listener no longer reports `POLLIN`. The backlog argument

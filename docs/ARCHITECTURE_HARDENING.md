@@ -8,6 +8,11 @@ explicitly.
 Baseline commit: `f6a0399` (`stoatwin: give every Windows thread its own TEB and
 TLS blocks`). Unrelated browser work in the tree is not part of this ledger.
 
+**Current status (12 December 2026):** the ledger is historical. The product
+desktop applications now run in Ring 3 (`userspace/`); the installer and
+Security Tools remain kernel-hosted trusted services. [STATUS.md](STATUS.md)
+owns current capability.
+
 ## Priority key
 
 - **P0** correctness or memory safety; blocks general SMP.
@@ -749,10 +754,9 @@ Verified: the product StoatBrowser is a Ring 3 `/bin/stoat-browser.elf`
 It is not the legacy in-kernel browser, which is compiled only under
 `legacy-desktop`.
 
-Open: the in-kernel app surface and trusted desktop services still need a
-complete execution-location inventory. No app has been moved in this pass, and
-no capability or sandbox rule has been weakened or silently broadened.
-Hardware-only actions (installer block writes, device programming) remain
+Since this ledger started, the product desktop applications have moved to
+Ring 3 (`userspace/`); no capability or sandbox rule was weakened or silently
+broadened. The installer block-write path and device programming remain
 privileged by design.
 
 ## P1 — code organization
@@ -844,12 +848,10 @@ Logs:
    The current panic audit has no confirmed reachable panic-macro site; the
    NVMe/xHCI MMIO window findings are fixed but still lack a hostile-device
    fixture.
-4. Inventory every app/service execution location and move unprivileged desktop
-   applications out of Ring 0 where the ABI permits.
-5. Extract `process.rs` in mechanical, gated steps; then `files.rs` and the
+4. Extract `process.rs` in mechanical, gated steps; then `files.rs` and the
    browser modules.
-6. Expand WHPX from the focused 2- and 8-vCPU runs to the full matrix; prepare
+5. Expand WHPX from the focused 2- and 8-vCPU runs to the full matrix; prepare
    UEFI media and a physical checklist; never describe emulator results as
    hardware compatibility.
-7. Add ASLR/KASLR, stack canaries, RELRO and guard-page runtime verification
+6. Add ASLR/KASLR, stack canaries, RELRO and guard-page runtime verification
    without weakening the existing NX/W^X/SMEP/SMAP boundaries.

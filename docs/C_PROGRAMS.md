@@ -30,7 +30,7 @@ cargo xtask run       # the desktop image carries the C demo programs
 
 `cargo xtask ctest` accepts the usual `--mem MiB`, `--tcg` and `--release`.
 
-## C++ (0.9)
+## C++
 
 `*.cpp` files in `userland/programs` are built as C++20 with `-ffreestanding -fno-exceptions -fno-rtti` and linked
 against `libcxx.a`, which `cbuild` compiles from the upstream LLVM libc++ sources (19 files, LLVM 22.1.8, the same
@@ -128,7 +128,7 @@ What a program has to know:
 
 | Topic | Behaviour |
 | --- | --- |
-| Number of threads | at most 16 per process, the main thread included; a 17th `pthread_create` fails with `EAGAIN`. Over a boot, any number of threads can be created: the slot of a thread is reused after it is joined (or, for a detached thread, at the next `pthread_create`) |
+| Number of threads | at most 64 per process, the main thread included; a 65th `pthread_create` fails with `EAGAIN`. Over a boot, any number of threads can be created: the slot of a thread is reused after it is joined (or, for a detached thread, at the next `pthread_create`) |
 | Stack | 64 KiB from the kernel, no guard page (an overflow runs into an unmapped gap and ends the process with a page fault). `pthread_attr_setstacksize` up to 4 MiB is honoured by allocating the stack from the heap; it is committed immediately. `pthread_attr_setstack` and guard sizes do not exist |
 | CPU | one: threads interleave on a timer tick and never run in parallel (`sysconf(_SC_NPROCESSORS_ONLN)` is 1). A lock holder can be preempted anywhere, so waiters sleep on futexes instead of spinning |
 | Thread-local data | `errno`, `__thread` variables (static TLS, 16 KiB per thread minus the library's 2 KiB for keys) and `pthread_key_*` (128 keys, 4 destructor rounds) |

@@ -110,7 +110,8 @@ and `-device AC97`. The guest program generates one second of 440 Hz at 70 %
 volume and writes it through the ABI; QEMU records the codec's output; the
 harness then parses the WAV and checks amplitude and frequency from the samples.
 
-Fifteen checks, all passing (`build/validation/phase20-audio-3.log`):
+The gate checks the codec, mixer, engine, output format, frame count,
+continuity, recorded amplitude and the requested 440 Hz tone:
 
 ```
 [PASS] guest found an AC'97 codec            codec 0x83847600

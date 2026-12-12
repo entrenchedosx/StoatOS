@@ -2,8 +2,12 @@
 
 Stoat Browser is a native web browser for StoatOS. It is **StoatOS's own browser engine, not Firefox, Gecko,
 Chromium or WebKit**: the HTML parser, CSS engine, layout engine, HTTP client and user interface are new code in
-this repository. It runs as an isolated Ring 3 program (`/bin/stoat-browser.elf`), is installed in the OS image,
-has a desktop icon and a dock entry like the other applications, and starts with a double click.
+this repository. It runs as an isolated Ring 3 program (`/bin/stoat-browser.elf`). It ships as a signed StoatPKG
+package: Apps installs it into `/home/stoat/Applications/`, after which it has a launcher entry and a desktop
+icon like the other applications.
+
+**Last gate (10 December 2026, not re-run since):** run 121 reported 385 checks, 0 failed, 0 blocked over two boots. The SpiderMonkey
+helper was present at `build/ext/gecko-build/dist/bin/js` (18,079,616 bytes, SHA-256 `28999c…`).
 
 It is a real browser for small and medium, increasingly scripted websites, over HTTP and verified HTTPS. It
 now executes page JavaScript in a genuine, separately spawned SpiderMonkey shell with a persistent event loop: DOM
@@ -81,12 +85,12 @@ IDCT, 16-bit fixed-point YCbCr conversion, a transform/opacity compositor path
 that patches only the animated layer's damage instead of relaying out 7,073
 nodes or blitting the whole window, a 1 ms animation tick that does not yield
 when the next tick is due, gzip HTML decoding, and sixteen concurrent image
-fetches for the fixture's close-per-request server. The gate reports **166
+fetches for the fixture's close-per-request server. That run reported **166
 checks, 2 failed, 1 blocked**. Both failures are wall-clock: the 74 ms maximum
 interval and 66 ms maximum frame cost, while the frame consumed 3 ms average /
 5 ms maximum CPU. A 61 ms poll call and a 32 ms present (0.73 ms CPU) filled the
-wall time in the instrumented run; the blocked section is the JavaScript/canvas
-fixtures because the pinned SpiderMonkey helper is absent. Details and limits
+wall time in the instrumented run; the blocked section was the JavaScript/canvas
+fixtures because the pinned SpiderMonkey helper was absent at that point. Details and limits
 are in [BROWSER_PERFORMANCE.md](BROWSER_PERFORMANCE.md).
 
 Phase 62 (9 December 2026) fixed the defects that the saved Google home
@@ -107,8 +111,8 @@ viewport. On a diagnostic run the live `https://www.google.com/` document loaded
 in **2,862 ms** (35,857 wire bytes, 94,220 decoded, **107 nodes, 27 items**); on
 the final run it loaded in **10,639 ms** through a slower outside network and
 painted the real logo, header, clean apps icon, complete Sign in pill, search
-field, buttons and footer. The final gate reports **171 checks, 0 failed,
-1 blocked** (the absent JavaScript helper).
+field, buttons and footer. That phase's final run reported **171 checks, 0 failed,
+1 blocked** (the JavaScript helper was absent then).
 
 After the document settles, the browser reports three consecutive 10-frame
 windows. Each of run 113's windows is under the target: **10/13, 10/16 and
@@ -348,9 +352,8 @@ claimed to render like Firefox. Site-by-site results are kept in
   `querySelectorAll`, `getElementById`, `getElementsByClassName`/`TagName`, `matches` and `closest`, a descendant and
   an element-scoped query, live `classList`/style/attribute/text mutation sampled green, and a click on a queried
   node whose listener repaints it orange. A separate degraded fixture removes the helper in the guest Terminal and
-  checks the diagnostic and that the page script did not run. The last recorded full run with the helper present,
-  before the contain and tiling fixtures were added, was 245 checks, 0 failed. On 8 December 2026 the helper was absent
-  here, so run 13 reported **144 checks, 0 failed,
+  checks the diagnostic and that the page script did not run. Run 121 (10 December 2026) is the last full run: 385 checks, 0 failed, 0 blocked, with the helper present. An
+  earlier 8 December run, before the helper was restored, reported **144 checks, 0 failed,
   1 blocked** and exited with the missing artifact instead of aborting during setup: the blocked entry names
   `build/ext/gecko-build/dist/bin/js`, while every static, CSS, image, form, tab, TLS and persistence check still ran.
   That run added the overflow and generated-content fixtures: a 200x200 child inside a 40x20 `overflow:hidden` box

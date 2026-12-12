@@ -1,5 +1,7 @@
 # StoatMC source preservation and core portability
 
+> Results from the recorded runs on that tree; no current-tree log is kept in the repository.
+
 > **Where each question is answered.** Source preservation and the core port:
 > this page. Compatibility/status matrix: [STOATMC_COMPATIBILITY.md](STOATMC_COMPATIBILITY.md).
 > Measured renderer timing: [STOATMC_PERFORMANCE.md](STOATMC_PERFORMANCE.md). Build,
@@ -111,4 +113,4 @@ passed **123 tests, 3 ignored**, and native-target Clippy passed.
 
 This core portability and component evidence does not establish a playable game.
 The complete client, integrated server, full `horizon-world`, mesher, wgpu renderer,
-networking and audio are not implemented on StoatOS.
+client networking and game audio are not implemented.

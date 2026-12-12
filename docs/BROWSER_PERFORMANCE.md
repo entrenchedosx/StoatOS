@@ -344,10 +344,10 @@ Evidence for this pass:
   signature dispatch, a 64x48 palette GIF decode, absolute display-list image
   keys, a cover paint sampled from a framebuffer, and background fit/URL
   resolution;
-* guest `cargo xtask browser --tcg --mem 1024`: **131 checks, 0 failed, 1 blocked**.
-  The pinned external SpiderMonkey shell
-  `build/ext/gecko-build/dist/bin/js` is absent on this machine, so the gate now
-  reports the JavaScript fixtures as blocked and names that artifact instead of
+* guest `cargo xtask browser --tcg --mem 1024`: **131 checks, 0 failed, 1 blocked**
+  on that tree. The pinned external SpiderMonkey shell
+  `build/ext/gecko-build/dist/bin/js` was absent then, so the gate
+  reported the JavaScript fixtures as blocked and named that artifact instead of
   aborting during setup; every static, CSS, image, form, tab, TLS and
   persistence check still ran. The guest serial log records `quadrants.png 64x48
   png decoded layout=full`, `photo.jpg 32x24 jpeg decoded layout=preserved`,
@@ -389,7 +389,7 @@ Evidence for this pass:
 * host `cargo test -p stoat-client-apps --lib`: **220/220**, including JPEG
   signature dispatch for the progressive fixture;
 * guest `cargo xtask browser --tcg --mem 1024`: **153 checks, 0 failed, 1
-  blocked** (the pinned JavaScript helper is still absent). `/media.html`
+  blocked** on that tree (the helper was absent then). `/media.html`
   fetched the 614-byte progressive file, logged `image ... 64x48 jpeg decoded
   layout=preserved`, and painted red, green, blue and white quadrants inside the
   probe box `(140,87,128,96)`.
@@ -500,8 +500,8 @@ timeout.
 * host `cargo test -p stoat-client-apps --lib --offline`: **220/220**;
 * host `cargo test -p xtask --bin xtask --offline`: **47/47**;
 * guest `cargo xtask browser --tcg --mem 1024` (run 54): **166 checks, 0 failed,
-  1 blocked**. The one blocked entry is the JavaScript/canvas section and names
-  the absent pinned helper. The heavy section logged `nodes=7073 images=32
+  1 blocked**. The one blocked entry was the JavaScript/canvas section and named
+  the then-absent pinned helper. The heavy section logged `nodes=7073 images=32
   painted_images=24 painted_backgrounds=8 missing=0 nav_ms=5572`, `timing
   heavy.html total_ms=244 wire_bytes=7268 bytes=175809`, `settle css_ms=0
   style_ms=1104 layout_ms=688`, and `frames n=10 avg_ms=24 max_ms=75
@@ -515,16 +515,13 @@ timeout.
 
 ### Remaining limits
 
-* The pinned JavaScript helper is still absent on this machine. The exact
-  artifact is `build/ext/gecko-build/dist/bin/js`: a stripped static x86-64
-  ELF64, 18,312,192 bytes, SHA-256
-  `750249a6a08d71c5326e47b96996c33c95ff5dce5944708b67873c4477df75cf`.
-  The gate reports the JavaScript, canvas, module and Web API fixtures as
-  blocked and names that file; it does not stub them. Restoring that exact
-  binary (or rebuilding it with the documented patched StoatOS clang/LLVM, VS
-  2022 x64 tools and Ninja) is required before those checks can run. YouTube
-  additionally needs video codecs, MSE and Web Audio. WebSocket, WAVE audio media and a software WebGL 1
-  subset now exist, but no guest frame measurement was possible without the helper.
+* The pinned JavaScript helper is present at
+  `build/ext/gecko-build/dist/bin/js`: a stripped static x86-64 ELF64,
+  18,079,616 bytes, SHA-256 `28999c...`. Run 121 (10 December 2026) passed the
+  JavaScript, canvas, module and Web API fixtures with 385 checks, 0 failed,
+  0 blocked. YouTube still needs video codecs, MSE and Web Audio. WebSocket,
+  WAVE audio media and a software WebGL 1 subset run in the gate; no guest
+  frame measurement for them is recorded here.
 * Image decode is still synchronous in the browser process. The heavy page's
   remaining 5.57 s is roughly 0.25 s HTML, 1.8 s cascade/layout, and the rest
   image transfer and 32 serial decodes. Each JPEG is tens of milliseconds, but
@@ -578,7 +575,7 @@ Run 91 has **2 failed checks**: `max_interval_ms=74` against 50 and
 interval failure (`avg_ms=3 max_ms=5`, `avg_cpu=3 max_cpu=4`). The 24 JPEG and
 8 CSS background bitmaps, 0 missing, the navigation time and the 5,613-pixel
 animation change all pass in run 91: 166 checks, 2 failed, 1 blocked (the
-absent JavaScript helper). Run 88 is the cleanest sample: its only failure was
+helper was absent then). Run 88 is the cleanest sample: its only failure was
 the 72 ms host stall, with 4,982 pixels of animation change.
 
 ### What changed
@@ -642,17 +639,16 @@ the fixture are unchanged, and this section does not claim they pass.
 
 ### Remaining limits
 
-* The pinned SpiderMonkey helper is still absent at
-  `build/ext/gecko-build/dist/bin/js` (18,312,192-byte static x86-64 ELF64,
-  SHA-256 `750249a6...75cf`). JavaScript, canvas, module and Web API fixtures
-  stay blocked.
+* The pinned SpiderMonkey helper is present at
+  `build/ext/gecko-build/dist/bin/js` (18,079,616-byte static x86-64 ELF64,
+  SHA-256 `28999c...`). JavaScript, canvas, module and Web API fixtures run in
+  the gate; run 121 reported 385 checks, 0 failed, 0 blocked.
 * Image decode is synchronous in the browser process, and the full cascade and
   layout are still paid on load: 1,104 ms style and 688 ms layout in run 54.
   There is no incremental style invalidation, selector index, worker decode or
   GPU upload.
-* YouTube still needs video codecs, MSE/EME and Web Audio in addition to the
-  JavaScript helper. WebSocket, WAVE audio media and software WebGL 1 now
-  exist, but they were not exercised in the guest because the helper is absent.
+* YouTube still needs video codecs, MSE/EME and Web Audio. WebSocket, WAVE
+  audio media and software WebGL 1 exist and were exercised in run 121.
   No frame-time claim is made for WebGL: it rasterises in JavaScript and
   uploads changed rows through the canvas protocol, so it is not yet a fast
   path.
@@ -674,8 +670,9 @@ check.
 | 108 (cached layer, one window) | 169 | 0 | 1 | 12 / 18 ms | 0 / 1 ms | 0.5 / 1.0 ms |
 | 113 (three windows, nested element) | 171 | 0 | 1 | **10 / 16 ms** | **1 / 3 ms** | **0.8 / 1.1 ms** |
 
-The blocked entry is the absent JavaScript helper. Run 113 is the final tree:
-it samples three back-to-back windows after the load settles, each window is
+These runs predate the restored helper (run 121 has 385 checks, 0 blocked). Run
+113 is the final run of that series: it samples three back-to-back windows after
+the load settles, each window is
 held to the limit instead of one average, and the heavy page includes a nested
 animated element. The 7,073-node page still decodes its 24 JPEGs and 8
 background bitmaps with none missing, and every wall-clock check passes.

@@ -1,6 +1,6 @@
-# StoatUI and graphical ABI v1
+# StoatUI and the graphical ABI
 
-StoatOS 0.2 uses a native userspace drawing library and a process-owned window
+StoatOS uses a native userspace drawing library and a process-owned window
 protocol. `stoat-protocol` defines the allocation-free wire types; `stoat-rt`
 owns syscall wrappers and the userspace allocator; `stoat-ui` owns client pixel
 surfaces, event decoding, drawing primitives and reusable controls. Applications
@@ -207,7 +207,8 @@ and layout, and painting reuses the same widget code as the desktop shell.
 Stoat Processes is built from `ListView`, `Button` and `TextField`. Notes, Files,
 Terminal, Settings and About share their painting code with the kernel-hosted
 compatibility versions, so there is one implementation of each application.
-`ContextMenu` has host tests but no application uses it yet.
+`ContextMenu` is used by Files, Notes and Terminal for their window and editor
+menus, and has host tests.
 
 ## Validation boundaries
 

@@ -1,7 +1,8 @@
-# Native browser port (1.1)
+# Chromium/native browser port (1.1)
 
-**Outcome of this work: the browser is BLOCKED. No Chromium, Firefox or other browser engine runs on StoatOS, no
-browser is installed, and no web page has been rendered.** Nothing here should be read as a browser. What was built are
+**Outcome of this work: the Chromium/native port is BLOCKED. Stoat Browser is the separate shipping browser
+([BROWSER.md](BROWSER.md)), not this work. No Chromium, Firefox or other third-party engine runs on StoatOS, and none
+has rendered a page.** Nothing here should be read as a browser. What was built are
 the runtime foundations a browser port needs first, each with a guest test, and an exact account of what stands between
 StoatOS and Chromium. Status words: **WORKING AND GUEST-VERIFIED**, **COMPILES BUT NOT RUNNING**, **PARTIAL**,
 **NOT IMPLEMENTED**, **BLOCKED**.

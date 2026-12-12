@@ -16,9 +16,9 @@ The Terminal has a package catalogue built from three sources: the signed
 repository index on the writable volume, the `.sapp` files staged in the boot
 image (the `--package` flow and the Security edition's first-boot packages),
 and archives already placed in the package cache. The product image itself
-does not contain the optional Code executable; the first boot seeds the
-repository and the desktop installs Code through the same transaction a user
-uses.
+does not contain the optional Code executable. The data disk is seeded with the
+repository, and Code installs from Apps or `install` through the same
+transaction a user uses.
 
 For a trusted publisher's direct HTTPS package link, open it in Browser and
 press Ctrl+S to save it to Downloads. Open it in Files for review or pass its
@@ -71,7 +71,7 @@ upstream releases, the build-time adaptations and the limits.
 Staging a package with the host toolchain:
 
 ```text
-cargo xtask get --list                  # what the repository offers
+cargo xtask get                         # what the repository offers
 cargo xtask run --package yara          # download, verify, start StoatOS with it ready (repeat --package for more)
 ```
 
@@ -88,7 +88,7 @@ also takes a path to a `.sapp` you downloaded by hand.
 | `cargo xtask run --package <name or file>...` | Builds the normal image with the packages in `/usr/share/packages` (512 MiB machine; they are too large for the 128 MiB boot image) and starts QEMU. |
 | `cargo xtask app-sign --path in.sapp --key publisher.key [--out out.sapp]` | Signs, or re-signs, a package. Used by the maintainer. |
 | `cargo xtask pkg-index --path <dir> [--key publisher.key] [--out <file>]` | Builds and signs the repository index from the `.sapp` files in a directory. Files the installer would refuse are reported and left out. |
-| `cargo xtask pkgflow --tcg` | Acceptance test: boots the product image twice on one persistent data volume, installs Code 1.0.0 from the signed on-disk repository, launches it from the launcher, checks Apps and its declared `.c` association, updates to 1.0.1 with settings kept, removes it, reinstalls it, refuses a truncated archive, and verifies the installed copy, integration and settings after reboot. 84 checks, 0 failed. |
+| `cargo xtask pkgflow --tcg` | Acceptance test: boots the product image twice on one persistent data volume, installs Code 1.0.0 from the signed on-disk repository, launches it from the launcher, checks Apps and its declared `.c` association, updates to 1.0.1 with settings kept, removes it, reinstalls it, refuses a truncated archive, and verifies the installed copy, integration and settings after reboot. Last recorded run: 84 checks, 0 failed; not re-run on this tree. |
 
 `STOAT_PACKAGES_URL` replaces the repository address (a fork, a mirror, or `file:///...` for a local checkout).
 

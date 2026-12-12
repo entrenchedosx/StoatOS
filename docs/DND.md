@@ -78,8 +78,8 @@ after the drag, which is exactly the stale one.
 
 `cargo xtask dnd` is the permanent regression test: two non-overlapping Files windows,
 `STOATOS_DND_ROUNDS` rounds (default 12) alternating a paced drag and a flick (press, move,
-release with no pause), every wait on guest state. Results are in `docs/VALIDATION.md`. Passing
-rounds are a sample, not a guarantee.
+release with no pause), every wait on guest state. It writes its result and captures under
+`build/validation/`. Passing rounds are a sample, not a guarantee.
 
 ## Correction to the 2.3.1 notes
 

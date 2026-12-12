@@ -1,10 +1,13 @@
 # StoatRender: straight-edge glass fast path
 
+> Record of this renderer change on the tree at the time. Budget and gate numbers in it are
+> historical; current results are in [VALIDATION.md](VALIDATION.md).
+
 **Status:** IMPLEMENTED, GUEST-MEASURED, BIT-IDENTICAL. This is the first
 StoatRender change to the real StoatGlass compositor. It does not claim the full
 StoatRender programme, GPU acceleration or a new scene graph.
 
-Starting `HEAD` for this work was `7cafc73` (`main`). The product remains a
+Starting `HEAD` for this work was `7cafc73` (`main`), a historical revision. The product remains a
 CPU-only renderer: QEMU supplies a linear framebuffer, StoatOS has no shader
 loader, command submission, GPU fence or display engine behind a 3D API, and no
 shader is executed. No GPU path was added.

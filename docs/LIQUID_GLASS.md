@@ -208,7 +208,7 @@ tests cover each).
 
 ## Measurements
 
-### StoatGlass Next (current tree, 22 November 2026)
+### 22 November 2026 profile (historical)
 
 These are the guest's own TSC timings from a **single TCG run** at 1024 MiB, 1280x800, Full Glass, with 488 MiB
 committed to the guest. The host was busy (the same session had already failed image builds for memory pressure), and
@@ -232,8 +232,9 @@ reported **424 KiB** of glass scratch, 29–45 surfaces per interval, 10.5–14.
 314 ms to 354 ms while panning a real window with the drifting tile running. That is the price of several large
 Full-glass panels on a CPU renderer under TCG; it is not a hardware frame rate.
 
-Allocations: there is no per-frame allocation counter in this build. The measurable facts are the bounded scratch and
-cache figures above, `WM_GLASS_CACHE_BYTES` staying under its cap, and no heap allocation failures during the profile.
+Allocations: this profile predates the shell paint-budget line, which now logs `allocations=` per settled repaint
+(`kernel/src/desktop/mod.rs`). The measurable facts in the table are the bounded scratch and cache figures,
+`WM_GLASS_CACHE_BYTES` staying under its cap, and no heap allocation failures during the run.
 The ordinary `cargo xtask liquid` tour was idle for 7 s and produced 20 frames, 49.8 ms of composition in that second.
 
 ### Earlier optimisation history

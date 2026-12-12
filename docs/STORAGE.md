@@ -33,7 +33,8 @@ and gives each request a 10 s hang deadline and each reset wait 1 s. Without a
 usable TSC it falls back to a large iteration count. A timeout poisons the
 device, which retains its DMA arena until an acknowledged reset; an
 unacknowledged reset deliberately leaks the arena rather than freeing memory
-still accessible by the device. Interrupt notifications are suppressed.
+still accessible by the device. Completion is interrupt-driven, with a bounded
+poll when the caller cannot sleep.
 
 The first version used a 2 000 000-iteration limit. That expired within tens of
 milliseconds under software emulation, so the first slow host flush poisoned the
@@ -43,10 +44,10 @@ count. `/sys/storage` now also reports `io_requests`, `io_total_us`,
 `io_mean_us` and `io_slowest_us` measured with that clock (all zero when the TSC
 is uncalibrated).
 
-The initial implementation polls synchronously while the VFS lock disables
-interrupts. It does not park a task or acquire scheduler locks during I/O.
-Long writes can therefore delay input and preemption. An interrupt-driven
-request queue and sleeping filesystem mutex are future work; this transport
+Filesystem calls run on the kernel's filesystem worker and take a sleeping
+mutex (`KMutex`), so a blocked write parks its caller. The virtio request sleeps
+until the completion interrupt, with a poll fallback where sleeping is not
+allowed. A long write can still delay other filesystem callers; this transport
 is for single-CPU QEMU use, not a general hardware storage stack.
 
 The request layout follows the [OASIS virtio block specification](https://docs.oasis-open.org/virtio/virtio/v1.0/cs04/virtio-v1.0-cs04.html).
@@ -209,9 +210,9 @@ an explicit `persistent` boolean. RAM space accounting reports volatile capacity
 `/sys/mounts` lists `<kind> on <path>` lines. `/sys/storage` is labelled as a
 capacity snapshot taken at mount, not live free-space accounting.
 
-The filesystem still executes synchronously under the IRQ-disabling VFS lock.
-Large transactions can delay input/preemption; partial I/O reduces transfer and
-allocation size but does not make this an asynchronous storage subsystem.
+The filesystem serialises mutations under a sleeping mutex. A large transaction
+can delay other filesystem callers; partial I/O reduces transfer and allocation
+size but does not make this an asynchronous storage subsystem.
 
 ## Reproducible checks
 
@@ -239,7 +240,7 @@ a two-block update and at both flush boundaries, corrupt metadata/data, reject
 malformed references and unknown nonblank media, and mount a v1 document without
 conversion. See the integration report for actual QEMU large-file/reboot results.
 
-## Block I/O path (StoatOS 0.3)
+## Block I/O path
 
 File system system calls are queued to a kernel worker thread (`kfs`) and the
 caller sleeps; the worker runs the VFS with interrupts enabled behind a *sleeping*
@@ -344,7 +345,7 @@ write/flush command. The AHCI recovery path still stops the port and attempts a
 COMRESET/restart on timeout; the NVMe path still checks completion phase and
 command IDs and bounds its wait from CAP.TO. A failed or malformed request
 returns an error rather than the fixture's marker bytes. Timeout injection is
-available only for virtio-blk (`cargo xtask disk-fault`, 151/151); QEMU has no
+available only for virtio-blk (`cargo xtask disk-fault`); QEMU has no
 AHCI/NVMe fault-injection fixture in this tree, so controller reset recovery
 for those two drivers remains **PARTIAL**, not guest-verified as a fault path.
 No DMA arena is freed until the device has been stopped, and an unquiesced
