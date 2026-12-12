@@ -13,7 +13,6 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use stoat_gfx::canvas::Canvas;
-use stoat_gfx::color::Color;
 use stoat_gfx::font::Align;
 use stoat_gfx::geom::{Point, Rect};
 use stoat_input::{Button, Key, PointerEvent, PointerKind};
@@ -23,10 +22,10 @@ use stoat_util::kv::labelled;
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
 use crate::sysinfo;
 use crate::ui::icons;
-use crate::ui::theme::{Fonts, palette};
+use crate::ui::theme::{Fonts, metrics, palette};
 use crate::ui::widgets::{self, ButtonKind, Interaction};
 
-const HEADER_H: i32 = 128;
+const HEADER_H: i32 = 96;
 const FOOTER_H: i32 = 52;
 const ROW_H: i32 = 25;
 
@@ -208,18 +207,18 @@ impl App for About {
         let area = Rect::new(0, 0, size.w, size.h);
         canvas.clear(palette::surface());
 
-        // Header band.
+        // Compact identity band. The mark names the system; it is not a splash
+        // screen inside an ordinary utility window.
         let header = Rect::new(0, 0, area.w, HEADER_H);
-        canvas.fill_rect_paint(header, stoat_gfx::canvas::Paint::Vertical(palette::surface_raised(), palette::surface()));
-        let logo = Rect::new(28, 24, 80, 80);
-        canvas.fill_rounded_rect(logo.translate(0, 4).outset(2), logo.h / 2, Color::BLACK.with_alpha(70));
-        icons::draw_logo(canvas, logo, ctx.theme);
-        canvas.draw_text(Fonts::DISPLAY, Point::new(128, 20), "StoatOS", palette::text());
-        canvas.draw_text(Fonts::LARGE, Point::new(130, 72), &format!("Version {}", sysinfo::Build::VERSION), palette::text_dim());
+        canvas.fill_rect(header, palette::surface_raised());
+        canvas.fill_rect(Rect::new(0, 0, 3, HEADER_H), ctx.theme.accent);
+        icons::draw_logo(canvas, Rect::new(24, 24, 44, 44), ctx.theme);
+        canvas.draw_text(Fonts::TITLE, Point::new(80, 24), "StoatOS", palette::text());
+        canvas.draw_text(Fonts::SMALL, Point::new(82, 52), &format!("Version {}", sysinfo::Build::VERSION), palette::text_dim());
         canvas.hline(0, header.bottom(), area.w, palette::border());
 
         // Information table.
-        let mut y = header.bottom() + 14;
+        let mut y = header.bottom() + metrics::SPACE_4;
         let label_w = 116;
         let rows = if self.details { Self::detail_rows() } else { Self::summary_rows() };
         for (label, value) in rows {

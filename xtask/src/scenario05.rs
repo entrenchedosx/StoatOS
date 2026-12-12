@@ -141,6 +141,84 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
             settle();
         }
     }
+
+    // Free the windows opened for the early tour. The guest caps concurrent
+    // windows and client surfaces, and a full desktop makes the next app fail
+    // window creation instead of appearing.
+    for window in ["Apps", "Files", "Notes", "Processes", "System Information"] {
+        if let Some(target) = latest_window(&d.guest.log(), window) {
+            focus(&mut d, target)?;
+            d.qmp.send_key(&["alt", "f4"], 50)?;
+            settle();
+        }
+    }
+    focus(&mut d, terminal)?;
+    let mark = d.mark();
+    d.type_line("install stoatcode")?;
+    d.expect("Code package installed", mark, "installed stoatcode");
+    settle();
+
+    // Documents and tools that need a real file argument. Each is captured in
+    // dark mode, then closed before the next app so the window limit and the
+    // cascade never hide the app under test.
+    let dark_apps = [
+        ("open calculator", "Calculator", "s16-calculator"),
+        ("open help", "Help", "s17-help"),
+        ("open code", "Code", "s18-code"),
+        ("image /home/stoat/Documents/pictures/alpha.png", "alpha.png", "s19-image"),
+        ("open pdf /home/stoat/Documents/pdfs/stoat.pdf", "stoat.pdf", "s20-pdf"),
+        ("open stoatsheet /home/stoat/sheet-keep.csv", "StoatSheet", "s21-sheet"),
+        ("archive /home/stoat/Documents/arc-fixtures/ux-archive.zip", "Archive", "s22-archive"),
+    ];
+    for (command, window, name) in dark_apps {
+        focus(&mut d, terminal)?;
+        settle();
+        let mark = d.mark();
+        d.type_line(command)?;
+        d.expect(&format!("{window} opens"), mark, "gui: attached");
+        settle();
+        d.shot(name)?;
+        d.qmp.send_key(&["alt", "f4"], 50)?;
+        settle();
+    }
+
+    // One light pass over every first-party application. The Settings window
+    // keeps keyboard focus on the appearance toggle after the earlier switch,
+    // so Space alone applies light mode again.
+    let settings = latest_window(&d.guest.log(), "Settings").ok_or("Settings window missing")?;
+    focus(&mut d, settings)?;
+    let mark = d.mark();
+    d.qmp.send_key(&["spc"], 50)?;
+    d.expect("Light appearance applied", mark, "mode light");
+    settle();
+    d.shot("s23-settings-light")?;
+
+    let light_apps = [
+        ("open files", "Files", "s24-files-light"),
+        ("open notes /home/stoat/scratch.txt", "Notes", "s25-notes-light"),
+        ("open processes", "Processes", "s26-processes-light"),
+        ("open about", "System Information", "s27-about-light"),
+        ("open calculator", "Calculator", "s28-calculator-light"),
+        ("open help", "Help", "s29-help-light"),
+        ("open code", "Code", "s30-code-light"),
+        ("image /home/stoat/Documents/pictures/alpha.png", "alpha.png", "s31-image-light"),
+        ("open pdf /home/stoat/Documents/pdfs/stoat.pdf", "stoat.pdf", "s32-pdf-light"),
+        ("open stoatsheet /home/stoat/sheet-keep.csv", "StoatSheet", "s33-sheet-light"),
+        ("archive /home/stoat/Documents/arc-fixtures/ux-archive.zip", "Archive", "s34-archive-light"),
+        ("open browser", "Browser", "s35-browser-light"),
+        ("open apps", "Apps", "s36-apps-light"),
+    ];
+    for (command, window, name) in light_apps {
+        focus(&mut d, terminal)?;
+        settle();
+        let mark = d.mark();
+        d.type_line(command)?;
+        d.expect(&format!("{window} opens"), mark, "gui: attached");
+        settle();
+        d.shot(name)?;
+        d.qmp.send_key(&["alt", "f4"], 50)?;
+        settle();
+    }
     d.qmp.quit();
     Ok(())
 }

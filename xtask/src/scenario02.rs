@@ -36,20 +36,77 @@ pub(crate) fn latest_window(log: &str, needle: &str) -> Option<u32> {
     })
 }
 
-pub(crate) fn task_point(d: &Driver<'_>, window: u32) -> Result<(i32, i32)> {
-    let log = d.guest.log();
-    // Authoritative desktop geometry handles shrinking task buttons at low
-    // resolutions and removal of a terminated application's buttons.
-    if let Some(point) = log.lines().rev().find_map(|line| {
-        if !line.contains("desktop: task ") || value(line, "window")?.parse::<u32>().ok()? != window {
-            return None;
-        }
-        let nums: Vec<i32> = value(line, "rect")?.split(',').map(str::parse).collect::<std::result::Result<_, _>>().ok()?;
-        (nums.len() == 4).then(|| (nums[0] + nums[2] / 2, nums[1] + nums[3] / 2))
-    }) {
-        return Ok(point);
+pub(crate) struct DockEntry {
+    pub(crate) key: String,
+    pub(crate) pinned: bool,
+    pub(crate) focused: bool,
+    pub(crate) running: bool,
+    pub(crate) windows: Vec<u32>,
+    pub(crate) rect: (i32, i32, i32, i32),
+}
+
+fn entry_windows(line: &str) -> Option<Vec<u32>> {
+    let value = value(line, "windows")?;
+    if value == "-" {
+        return Some(Vec::new());
     }
-    Err(format!("desktop never logged taskbar geometry for window {window}").into())
+    value.split(',').map(str::parse).collect::<std::result::Result<_, _>>().ok()
+}
+
+/// The merged dock entry that owns `window`, from the desktop's authoritative
+/// geometry. A pinned application and an unpinned running application both use
+/// this one contract.
+pub(crate) fn dock_entry(d: &Driver<'_>, window: u32) -> Result<DockEntry> {
+    let log = d.guest.log();
+    log.lines()
+        .rev()
+        .find_map(|line| {
+            if !line.contains("desktop: dock entry=") {
+                return None;
+            }
+            let windows = entry_windows(line)?;
+            if !windows.contains(&window) {
+                return None;
+            }
+            let rect: Vec<i32> = value(line, "rect")?.split(',').map(str::parse).collect::<std::result::Result<_, _>>().ok()?;
+            (rect.len() == 4).then(|| DockEntry {
+                key: value(line, "entry").unwrap_or_default().to_string(),
+                pinned: value(line, "pinned") == Some("1"),
+                focused: value(line, "focused") == Some("1"),
+                running: value(line, "running") == Some("1"),
+                windows,
+                rect: (rect[0], rect[1], rect[2], rect[3]),
+            })
+        })
+        .ok_or_else(|| format!("desktop never logged a dock entry for window {window}").into())
+}
+
+pub(crate) fn dock_point(d: &Driver<'_>, window: u32) -> Result<(i32, i32)> {
+    let entry = dock_entry(d, window)?;
+    let (x, y, w, h) = entry.rect;
+    Ok((x + w / 2, y + h / 2))
+}
+
+/// Centre of a pin row, including a pin with no open window. Used to prove
+/// that activating a pinned application launches only when it has none.
+pub(crate) fn dock_pin_point(d: &Driver<'_>, app: &str) -> Result<(i32, i32)> {
+    let log = d.guest.log();
+    log.lines()
+        .rev()
+        .find_map(|line| {
+            if !line.contains("desktop: dock entry=") || value(line, "pinned") != Some("1") || value(line, "app") != Some(app) {
+                return None;
+            }
+            let rect: Vec<i32> = value(line, "rect")?.split(',').map(str::parse).collect::<std::result::Result<_, _>>().ok()?;
+            (rect.len() == 4).then(|| (rect[0] + rect[2] / 2, rect[1] + rect[3] / 2))
+        })
+        .ok_or_else(|| format!("desktop never logged a pinned dock entry for {app}").into())
+}
+
+/// Whether any dock entry still lists `window`. Used to prove that closing an
+/// unpinned application's last window removes its row.
+pub(crate) fn dock_window_present(log: &str, window: u32) -> bool {
+    log.lines().filter(|line| line.contains("desktop: dock entry=")).filter_map(entry_windows).any(|windows| windows.contains(&window))
 }
 
 pub(crate) fn focus(d: &mut Driver<'_>, window: u32) -> Result<()> {
@@ -74,7 +131,7 @@ pub(crate) fn focus(d: &mut Driver<'_>, window: u32) -> Result<()> {
     if focused == Some(window) && !minimized {
         return Ok(());
     }
-    d.click_at(task_point(d, window)?)?;
+    d.click_at(dock_point(d, window)?)?;
     // Window events are queued asynchronously for their owning process.
     std::thread::sleep(Duration::from_millis(150));
     Ok(())
@@ -302,8 +359,8 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let mark = d.mark();
     d.click_at(d.title_button(notes, 2)?)?;
     d.expect("user-owned Notes window minimises", mark, &format!("minimize window {notes}"));
-    d.click_at(task_point(&d, notes)?)?;
-    d.expect("taskbar restores the user-owned Notes window", mark, &format!("restore window {notes}"));
+    d.click_at(dock_point(&d, notes)?)?;
+    d.expect("dock restores the user-owned Notes window", mark, &format!("restore window {notes}"));
     d.qmp.send_key(&["ctrl", "home"], 40)?;
     std::thread::sleep(Duration::from_millis(150));
     for _ in 0..PREFIX.len() {
@@ -384,8 +441,8 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.qmp.send_key(&["ret"], 40)?;
     d.expect("Files routes the PNG through the image association", mark, "files: open image /home/stoat/assoc.png");
     d.expect("the viewer reports an unreadable image", mark, "viewer: error path=/home/stoat/assoc.png");
-    d.expect("the viewer opens its diagnostic window", mark, "\"assoc.png - can't display\"");
-    let viewer = latest_window(&d.guest.log(), "assoc.png - can't display").ok_or("image diagnostic window missing")?;
+    d.expect("the viewer opens its diagnostic window", mark, "\"assoc.png — can't display\"");
+    let viewer = latest_window(&d.guest.log(), "assoc.png — can't display").ok_or("image diagnostic window missing")?;
     app_identity(&mut d, viewer, "Image Viewer")?;
     focus(&mut d, viewer)?;
     d.qmp.send_key(&["alt", "f4"], 40)?;

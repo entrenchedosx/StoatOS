@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use crate::qemu::Qmp;
 use crate::scenario::{Driver, find_window, parse_layout, verify_userspace};
-use crate::scenario02::{focus, task_point};
+use crate::scenario02::{dock_entry, dock_point, focus};
 use crate::scenario03::{files_row, latest_listing, open_window, terminal_command, wait_listing};
 use crate::smoke::{Guest, Report};
 use crate::util::{self, Result};
@@ -125,6 +125,31 @@ fn session(guest: &mut Guest, evidence: &std::path::Path, report: &mut Report, r
     d.drag_window_to(a, 2, 30)?;
     let b = open_window(&mut d, terminal, "open files", "Files")?;
     navigate(&mut d, b, DST)?;
+    let a_entry = dock_entry(&d, a)?;
+    let b_entry = dock_entry(&d, b)?;
+    d.report.check(
+        "D1 both Files windows share one pinned dock entry",
+        a_entry.key == b_entry.key && a_entry.pinned && a_entry.windows.contains(&a) && a_entry.windows.contains(&b),
+        format!("a={} {:?}, b={} {:?}", a_entry.key, a_entry.windows, b_entry.key, b_entry.windows),
+    );
+    d.report.check(
+        "D1 the shared dock entry reflects the focused Files window",
+        a_entry.focused && b_entry.focused && a_entry.running,
+        format!("focused={} running={}", a_entry.focused, a_entry.running),
+    );
+    // The pin is a switch, not a launcher. Focus another application, then
+    // click the Files pin: it must raise the most recently focused Files
+    // window (B), not start another Files process.
+    focus(&mut d, terminal)?;
+    let mark = d.mark();
+    d.click_at(dock_point(&d, b)?)?;
+    wait_until(&d, mark, |t| t.contains(&format!("wm: focus window {b}")));
+    let log = d.guest.log();
+    d.report.check(
+        "D2 the pinned entry focuses the most recently used window without launching",
+        log.get(mark..).is_some_and(|tail| tail.contains(&format!("wm: focus window {b}")) && !tail.contains("gui: launch Files")),
+        "",
+    );
     // 780-wide windows cannot both fit in 1280 px; B starts where A ends and runs off the right edge,
     // which keeps every point the test touches on screen and the two windows disjoint.
     let (ax0, _, aw0, _) = d.frame(a)?;
@@ -136,14 +161,16 @@ fn session(guest: &mut Guest, evidence: &std::path::Path, report: &mut Report, r
     // raise A by its title bar; both waits are on the window manager's own log lines.
     // The Terminal's own buttons are under window B, so use its taskbar entry: the first click
     // focuses it, the second (now focused) minimizes it.
-    let task = task_point(&d, terminal)?;
+    let task = dock_point(&d, terminal)?;
     let mark = d.mark();
     d.click_at(task)?;
     if !wait_until(&d, mark, |t| t.contains(&format!("wm: focus window {terminal}"))) {
-        return util::err("the Terminal taskbar button did not focus the Terminal");
+        return util::err("the Terminal dock entry did not focus the Terminal");
     }
+    // The pin focuses rather than toggling the window, so minimise through the
+    // now-visible title button after the raise.
     let mark = d.mark();
-    d.click_at(task)?;
+    d.click_at(d.title_button(terminal, 0)?)?;
     if !wait_until(&d, mark, |t| t.contains(&format!("wm: minimize window {terminal}"))) {
         return util::err("the Terminal did not minimize");
     }

@@ -21,21 +21,8 @@ mod glass_lab {
     #[derive(Clone, Copy, Debug, Default)]
     pub struct GlassLab;
 
-    #[allow(dead_code)]
     impl GlassLab {
         pub fn is_visible(self) -> bool {
-            false
-        }
-
-        pub fn is_light(self) -> bool {
-            false
-        }
-
-        pub fn toggle(&mut self) -> bool {
-            false
-        }
-
-        pub fn toggle_light(&mut self) -> bool {
             false
         }
 
@@ -97,6 +84,12 @@ const SETTINGS_PERSIST_DELAY_MS: u64 = 500;
 const PAINT_AUDIT_WARMUP: u32 = 3;
 /// Paint pass at which the shell reports its post-warm-up allocations.
 const PAINT_AUDIT_FRAMES: u32 = 24;
+/// Scene reconstruction distance beyond the glass reach, so the last lens or
+/// blur sample of every presented pixel has a rebuilt neighbour. A client
+/// damage starts below the title bar, so the guard must also cover that offset:
+/// the glass of a window whose frame lies above the damage still samples the
+/// strip between the frame and the client.
+const SCENE_GUARD: i32 = 40;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum MenuOwner {
@@ -476,6 +469,44 @@ impl Desktop {
         );
     }
 
+    /// Logs one line per dock entry for the external harness: the window ids it
+    /// owns, whether it is pinned, focused, running, and its real rectangle.
+    fn log_dock_entries(&self, rects: &taskbar::TaskRects) {
+        let windows = self.wm.windows();
+        let focused = self.wm.focused();
+        for (index, pin) in self.taskbar.pins().iter().enumerate() {
+            let ids: Vec<WindowId> =
+                pin.kind.map_or_else(Vec::new, |kind| windows.iter().filter(|w| w.kind == kind).map(|w| w.id).collect());
+            let rect = self.taskbar.rect_of(TaskbarHit::Pin(index), windows);
+            self.log_dock_entry(&alloc::format!("pin{index}"), &pin.name, true, &ids, rect, focused);
+        }
+        for (id, rect) in rects.iter() {
+            let kind = windows.iter().find(|w| w.id == id).map(|w| w.kind);
+            let ids: Vec<WindowId> = kind.map_or_else(Vec::new, |kind| {
+                if kind == AppKind::External { Vec::from([id]) } else { windows.iter().filter(|w| w.kind == kind).map(|w| w.id).collect() }
+            });
+            let app = kind.map_or("Application", |kind| kind.name());
+            self.log_dock_entry(&alloc::format!("app{id}"), app, false, &ids, rect, focused);
+        }
+    }
+
+    fn log_dock_entry(&self, key: &str, app: &str, pinned: bool, ids: &[WindowId], rect: Rect, focused: Option<WindowId>) {
+        let is_focused = focused.is_some_and(|id| ids.contains(&id));
+        let list = ids.iter().map(|id| alloc::format!("{id}")).collect::<Vec<_>>().join(",");
+        crate::log::info!(
+            "desktop",
+            "dock entry={key} app={app} pinned={} focused={} running={} windows={} rect={},{},{},{}",
+            u8::from(pinned),
+            u8::from(is_focused),
+            u8::from(!ids.is_empty()),
+            if list.is_empty() { "-" } else { list.as_str() },
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h
+        );
+    }
+
     /// Opens an application window.
     pub fn open_app(&mut self, kind: AppKind, arg: Option<&str>, now_ms: u64) {
         self.wm.open(kind, arg, &mut env!(self, now_ms));
@@ -521,7 +552,11 @@ impl Desktop {
             let anchor = self.taskbar.rect_of(hit, self.wm.windows());
             let label = match hit {
                 TaskbarHit::Launcher => String::from("Apps · Super"),
-                TaskbarHit::Pin(i) => format!("Open {}", self.taskbar.pins().get(i)?.name),
+                TaskbarHit::Pin(i) => {
+                    let pin = self.taskbar.pins().get(i)?;
+                    let running = pin.kind.is_some_and(|kind| self.wm.windows().iter().any(|w| w.kind == kind));
+                    if running { alloc::format!("Switch to {}", pin.name) } else { alloc::format!("Open {}", pin.name) }
+                }
                 TaskbarHit::Window(id) => {
                     let window = self.wm.windows().iter().find(|w| w.id == id)?;
                     if self.wm.focused() == Some(id) && !window.is_minimized() {
@@ -785,7 +820,7 @@ impl Desktop {
                 self.damage(r);
             }
             if !self.launcher.is_open() {
-                // Escape (or a launch) closed it: the taskbar button must stop
+                // Escape (or a launch) closed it: the dock launcher must stop
                 // looking pressed, and the log records what happened.
                 crate::log::info!("desktop", "launcher closed");
                 let button = self.taskbar.launcher_button();
@@ -837,7 +872,6 @@ impl Desktop {
         let visible = self.glass_lab.toggle();
         self.clear_tooltip();
         self.wm.invalidate_glass();
-        self.taskbar.invalidate_panel();
         self.damage(self.screen);
         if visible {
             crate::log::info!(
@@ -854,7 +888,6 @@ impl Desktop {
     fn toggle_glass_lab_light(&mut self) {
         let light = self.glass_lab.toggle_light();
         self.wm.invalidate_glass();
-        self.taskbar.invalidate_panel();
         self.damage(self.screen);
         crate::log::info!("desktop", "glass lab appearance: {}", if light { "light" } else { "dark" });
     }
@@ -940,11 +973,18 @@ impl Desktop {
             self.damage(extent);
         }
         if p != self.pointer {
-            let old = self.cursor_rect();
-            self.damage(old);
+            // The cache-check image never paints the cursor, so it must not
+            // report the cursor rectangles as damage either: they would put a
+            // hover transition under the pointer into the glass comparison.
+            if !cfg!(feature = "glass-cache-check") {
+                let old = self.cursor_rect();
+                self.damage(old);
+            }
             self.pointer = p;
-            let new = self.cursor_rect();
-            self.damage(new);
+            if !cfg!(feature = "glass-cache-check") {
+                let new = self.cursor_rect();
+                self.damage(new);
+            }
         }
 
         // A kernel-owned drag is not a window grab. The window manager still
@@ -1125,8 +1165,6 @@ impl Desktop {
             }
         }
         self.shortcuts.refresh();
-        // Desktop icons are part of the backdrop the panel's glass samples.
-        self.taskbar.invalidate_panel();
         self.damage(Rect::new(0, 0, self.screen.w, self.taskbar.rect().y));
         self.wm.complete_desktop_drop(&mut env!(self, now_ms));
         crate::log::info!(
@@ -1146,10 +1184,18 @@ impl Desktop {
         match hit {
             Some(TaskbarHit::Launcher) => self.toggle_launcher(),
             Some(TaskbarHit::Pin(i)) => {
-                self.taskbar.launch_feedback(i);
                 if let Some(pin) = self.taskbar.pins().get(i).cloned() {
                     match (pin.kind, &pin.record) {
-                        (Some(kind), _) => self.open_app(kind, None, now_ms),
+                        (Some(kind), _) => {
+                            // The pin represents the application, not one window.
+                            // Raise its most recently focused window; start it only
+                            // when it has no window at all.
+                            let recent = self.wm.windows().iter().rev().find(|w| w.kind == kind).map(|w| w.id);
+                            match recent {
+                                Some(id) => self.wm.focus_window(id, &mut env!(self, now_ms)),
+                                None => self.open_app(kind, None, now_ms),
+                            }
+                        }
                         (None, PinRecord::Installed(id)) => self.run_outcome(Outcome::LaunchInstalled(id.clone()), now_ms),
                         (None, PinRecord::App(_)) => {}
                     }
@@ -1373,7 +1419,6 @@ impl Desktop {
         // Everything behind the windows was redrawn: every cached glass body
         // now refracts pixels that no longer exist.
         self.wm.invalidate_glass();
-        self.taskbar.invalidate_panel();
         self.damage(self.screen);
         crate::log::info!("desktop", "desktop refreshed");
     }
@@ -1402,11 +1447,15 @@ impl Desktop {
             CursorKind::Arrow
         };
         if want != self.cursor_kind {
-            let old = self.cursor_rect();
-            self.damage(old);
+            if !cfg!(feature = "glass-cache-check") {
+                let old = self.cursor_rect();
+                self.damage(old);
+            }
             self.cursor_kind = want;
-            let new = self.cursor_rect();
-            self.damage(new);
+            if !cfg!(feature = "glass-cache-check") {
+                let new = self.cursor_rect();
+                self.damage(new);
+            }
         }
     }
 
@@ -1499,9 +1548,7 @@ impl Desktop {
         let wm_update_started = crate::time::tsc_now();
         self.wm.update(&mut env!(self, now_ms), &mut self.actions);
         #[cfg(feature = "bench")]
-        crate::bench::note_wm_update(
-            crate::time::tsc_now().saturating_sub(wm_update_started) / crate::time::tsc_per_us().max(1),
-        );
+        crate::bench::note_wm_update(crate::time::tsc_now().saturating_sub(wm_update_started) / crate::time::tsc_per_us().max(1));
         if self.taskbar.step(now_ms, self.wm.windows()) {
             let extent = self.taskbar.extent(self.wm.windows());
             self.damage(extent);
@@ -1553,20 +1600,19 @@ impl Desktop {
         self.refresh_switcher();
         self.check_pins(now_ms);
         if self.wm.take_tasks_changed() {
-            // Focus only changes the active dot inside the task buttons and the
-            // context title. Count or id changes move every button, so those
-            // frames still need the dock's full animated extent.
+            // One row per unpinned application; focus only changes the active
+            // dot inside the rows and the context title. Count or id changes move
+            // every row, so those frames still need the dock's full extent.
+            let rects = self.taskbar.task_rects(self.wm.windows());
             let layout = {
-                let windows = self.wm.windows();
-                // Stacking order changes on focus; the button layout depends on
-                // the creation-order set, so fold it commutatively.
-                let mut layout = windows.len() as u64;
-                for w in windows {
-                    layout ^= u64::from(w.id).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                // Rows are ordered by first-created window, so a focus change
+                // does not move them. Fold the set commutatively.
+                let mut layout = rects.iter().count() as u64;
+                for (id, _) in rects.iter() {
+                    layout ^= u64::from(id).wrapping_mul(0x9e37_79b9_7f4a_7c15);
                 }
                 layout
             };
-            let rects = self.taskbar.task_rects(self.wm.windows());
             let pill = self.taskbar.pill_rect(self.wm.windows());
             if layout != self.tasks_layout {
                 self.tasks_layout = layout;
@@ -1575,14 +1621,20 @@ impl Desktop {
                 for (_, rect) in rects.iter() {
                     self.damage(rect);
                 }
+                // A pinned row is not part of `rects`; its running dot and
+                // active fill still change with focus and window lifecycle.
+                for index in 0..self.taskbar.pins().len() {
+                    let rect = self.taskbar.rect_of(TaskbarHit::Pin(index), self.wm.windows());
+                    self.damage(rect);
+                }
             }
-            let targets: Vec<(WindowId, Rect)> = rects.iter().collect();
+            let windows = self.wm.windows();
+            let targets: Vec<(WindowId, Rect)> =
+                windows.iter().filter_map(|window| self.taskbar.entry_rect(window, windows).map(|rect| (window.id, rect))).collect();
             self.wm.set_dock_targets(&targets);
             // The panel names the application in front.
             self.damage(Rect::new(142, 0, 240, taskbar::PANEL_HEIGHT));
-            for (id, rect) in rects.iter() {
-                crate::log::info!("desktop", "task window={id} rect={},{},{},{}", rect.x, rect.y, rect.w, rect.h);
-            }
+            self.log_dock_entries(&rects);
         }
         // Keep the labelled uptime and clock in the tray current.
         let minute = wall_clock.map(|t| t.minute);
@@ -1607,7 +1659,6 @@ impl Desktop {
             self.wallpaper = wallpaper_surface(screen, &new, &self.theme);
             self.wm.invalidate_all();
             self.wm.invalidate_glass();
-            self.taskbar.invalidate_panel();
             self.damage(self.screen);
             crate::log::info!(
                 "desktop",
@@ -1641,7 +1692,6 @@ impl Desktop {
             let tier = new.glass.tier(crate::memory::stats().usable_bytes);
             glass::set_tier(tier);
             self.wm.invalidate_all();
-            self.taskbar.invalidate_panel();
             self.damage(self.screen);
             crate::log::info!("desktop", "glass quality {} -> {}", new.glass.name(), tier.name());
         }
@@ -1653,7 +1703,6 @@ impl Desktop {
         if new.show_desktop_icons != old.show_desktop_icons {
             // The icon layer is part of the backdrop a window's glass samples.
             self.wm.invalidate_glass();
-            self.taskbar.invalidate_panel();
             self.damage(Rect::new(0, 0, self.screen.w, self.taskbar.rect().y));
         }
         if new.clock_24h != old.clock_24h {
@@ -1683,8 +1732,23 @@ impl Desktop {
     /// The same-frame cache check compares only settled frames, where the
     /// retained-body path and the direct reference paint the same rasteriser.
     #[cfg(feature = "glass-cache-check")]
+    /// Client surface presentations since boot. The same-frame cache check
+    /// uses it to reject a frame during which an application published pixels
+    /// between its production and reference paints.
+    #[cfg(feature = "glass-cache-check")]
+    pub fn presentations(&self) -> u64 {
+        self.wm.presentations()
+    }
+
+    #[cfg(feature = "glass-cache-check")]
     pub fn is_animating(&self) -> bool {
         self.wm.is_animating()
+            || !self.menu_anim.at_rest()
+            || !self.tooltip_anim.at_rest()
+            || !self.launcher_anim.at_rest()
+            || self.glass_lab.is_visible()
+            || self.taskbar.is_animating()
+            || self.toasts.is_animating()
     }
 
     /// Copies the pending damage out and clears it. The region is inline
@@ -1703,12 +1767,24 @@ impl Desktop {
 
     /* ---------------------------------------------------------------- paint */
 
-    /// Paints the same desktop without retained glass bodies. The caller uses
-    /// this for the same-frame cache check; it never allocates or mutates a
-    /// retained body.
+    /// Paints one raw damage rectangle as a complete scene without retained
+    /// glass bodies. The caller uses this for the same-frame cache check. The
+    /// rectangle is expanded by the scene guard so that every presented pixel
+    /// has its whole glass support rebuilt: the production frame may legally
+    /// answer the same damage with a content-only or panel fast path, whose
+    /// clip is smaller than the glass reach and therefore is not a valid
+    /// reference backdrop.
     #[cfg(feature = "glass-cache-check")]
     pub fn paint_reference(&mut self, canvas: &mut Canvas, damaged: Rect) {
-        self.paint_inner(canvas, damaged, true);
+        let damaged = damaged.intersection(&self.screen);
+        if damaged.is_empty() {
+            return;
+        }
+        let mut rect = damaged.outset(glass::MARGIN + SCENE_GUARD).intersection(&self.screen);
+        if rect.intersects(&self.taskbar.panel()) {
+            rect = rect.union(&self.taskbar.panel().outset(glass::MARGIN + SCENE_GUARD)).intersection(&self.screen);
+        }
+        self.paint_recomposed(canvas, rect, true);
     }
 
     /// Turns raw damage into whole, non-overlapping recomposition regions.
@@ -1730,7 +1806,6 @@ impl Desktop {
         // path, which rebuilds it for the next tick.
         let panel = self.taskbar.panel();
         if !damage.is_empty()
-            && self.taskbar.body_current(self.backdrop_signature())
             && damage.iter().all(|rect| !rect.is_empty() && panel.contains_rect(rect))
             && damage.iter().all(|rect| self.panel_tick_clear(*rect))
         {
@@ -1749,37 +1824,41 @@ impl Desktop {
         // the frame, and a desktop-icon shadow is wider still. The guard is
         // therefore twice the glass margin, so every presented pixel has its
         // full blur, lens and shadow support inside the region.
-        const GUARD: i32 = 32;
         // A dense scatter of damage rectangles (a focus change plus the strips
         // exposed around a new window) otherwise becomes one guarded scene
-        // pass per strip. Painting their compact bounding box once, while still
-        // presenting only the reported damage, removes that repeated setup
-        // without changing the damage accounting or the full-screen predicate.
+        // pass per strip. Painting their bounding box once, while still
+        // presenting only the reported damage, removes that repeated setup and
+        // keeps the max-rectangle decomposition from leaving an internal seam
+        // inside a window's glass reach. A sparse scatter stays split: its
+        // expanded regions do not overlap, so no seam can cut a glass support.
         let bounds = damage.iter().fold(Rect::default(), |acc, r| acc.union(r));
         let damaged_px: i64 = damage.iter().map(|r| r.area()).sum();
-        let paint_one = damage.len() > 1
-            && bounds.area() <= (self.screen.area() as i64 * 3) / 4
-            && damaged_px * 10 >= bounds.area() * 3;
+        let paint_one = damage.len() > 1 && damaged_px * 10 >= bounds.area() * 3;
         let merged = [bounds];
         let damage: &[Rect] = if paint_one { &merged } else { damage };
         let mut regions = Region::new();
         let panel = self.taskbar.panel();
-        for damaged in damage {
-            // A repaint entirely inside one window's client area needs none of
-            // the surrounding reconstruction: its retained glass body is still
-            // valid and covers every pixel of the region. Adding the usual
-            // blur margin here would repaint wallpaper and shadow that the body
-            // immediately covers, which was most of a scroll frame's work.
-            if !damaged.is_empty() && self.content_only(*damaged) {
+        // The content-only shortcut returns the raw client rectangle. It is
+        // valid only when it is the sole kind of work in the frame: mixing it
+        // with a scene-expanded region would paint the client twice, and the
+        // second pass would sample glass with a clip that has no margin.
+        let content_only = !damage.is_empty() && damage.iter().all(|rect| !rect.is_empty() && self.content_only(*rect));
+        if content_only {
+            for damaged in damage {
                 out.push(damaged.intersection(&self.screen));
+            }
+            return;
+        }
+        for damaged in damage {
+            if damaged.is_empty() {
                 continue;
             }
-            let mut rect = damaged.outset(glass::MARGIN + GUARD).intersection(&self.screen);
+            let mut rect = damaged.outset(glass::MARGIN + SCENE_GUARD).intersection(&self.screen);
             // The taskbar paints its glass panel as one piece regardless of
             // the damaged intersection, so its whole readable backdrop is part
             // of the reconstruction.
             if rect.intersects(&panel) {
-                rect = rect.union(&panel.outset(glass::MARGIN + GUARD)).intersection(&self.screen);
+                rect = rect.union(&panel.outset(glass::MARGIN + SCENE_GUARD)).intersection(&self.screen);
             }
             regions.add(rect);
         }
@@ -1848,35 +1927,11 @@ impl Desktop {
         }
     }
 
-    #[cfg(feature = "glass-cache-check")]
-    fn paint_inner(&mut self, canvas: &mut Canvas, damaged: Rect, reference: bool) {
-        let damaged = damaged.intersection(&self.screen);
-        if damaged.is_empty() {
-            return;
-        }
-        let mut rect = damaged.outset(glass::MARGIN).intersection(&self.screen);
-        if rect.intersects(&self.taskbar.panel()) {
-            rect = rect.union(&self.taskbar.panel().outset(glass::MARGIN)).intersection(&self.screen);
-        }
-        self.paint_recomposed(canvas, rect, reference);
-    }
-
     /// Whether `rect` can be repainted from a window's retained body and its
     /// client surface alone. Only true while no overlay or moving UI can be
     /// intersecting the region, so the shortcut never has to draw chrome.
     fn content_only(&self, rect: Rect) -> bool {
-        self.wm.cached_content(rect)
-            && !self.taskbar.panel().intersects(&rect)
-            && self.panel_tick_clear(rect)
-    }
-
-    /// Signature of everything baked into the panel body: window geometry,
-    /// z-order, focus and client pixels. Clock ticks do not change it, and a
-    /// client that presents unchanged pixels does not either. A client present
-    /// that changes pixels is turned into window damage by `WindowManager::update`
-    /// before the next paint, which bumps the epoch.
-    fn backdrop_signature(&self) -> u64 {
-        self.panel_epoch
+        self.wm.cached_content(rect) && !self.taskbar.panel().intersects(&rect) && self.panel_tick_clear(rect)
     }
 
     /// No overlay that could cover the panel is active, so a repaint inside
@@ -1910,8 +1965,6 @@ impl Desktop {
             audio: crate::audio::present(),
             volume: crate::audio::volume(),
             muted: crate::audio::muted(),
-            backdrop_epoch: self.backdrop_signature(),
-            retained: true,
         };
         self.taskbar.paint(&mut c, rect, &state, &self.theme);
         if !cfg!(feature = "glass-cache-check") {
@@ -1933,11 +1986,7 @@ impl Desktop {
         // body still matches the scene behind it. Copying that body and drawing
         // the live text avoids the wallpaper blit and the window pass that a
         // clock tick used to pay for.
-        if !reference
-            && self.taskbar.panel().contains_rect(&rect)
-            && self.taskbar.body_current(self.backdrop_signature())
-            && self.panel_tick_clear(rect)
-        {
+        if !reference && self.taskbar.panel().contains_rect(&rect) && self.panel_tick_clear(rect) {
             self.paint_panel_tick(canvas, rect);
             return;
         }
@@ -1992,8 +2041,6 @@ impl Desktop {
         // that body is still current; a clock tick leaves it unchanged. The
         // glass lab animates the whole backdrop, so the body is not used while
         // it is visible or while the reference paint is comparing against it.
-        let backdrop_epoch = self.backdrop_signature();
-        let retained = !reference && !self.glass_lab.is_visible();
         let state = TaskbarState {
             windows: self.wm.windows(),
             focused: self.wm.focused(),
@@ -2005,8 +2052,6 @@ impl Desktop {
             audio: crate::audio::present(),
             volume: crate::audio::volume(),
             muted: crate::audio::muted(),
-            backdrop_epoch,
-            retained,
         };
         self.taskbar.paint(&mut c, rect, &state, &self.theme);
         let taskbar_done = crate::memory::heap::desktop_allocations();
@@ -2060,7 +2105,8 @@ impl Desktop {
             }
         }
         let chrome_ended = crate::time::tsc_now();
-        self.last_chrome_alloc = crate::memory::heap::desktop_allocations().saturating_sub(alloc_windows_desktop).saturating_sub(self.last_window_alloc);
+        self.last_chrome_alloc =
+            crate::memory::heap::desktop_allocations().saturating_sub(alloc_windows_desktop).saturating_sub(self.last_window_alloc);
         crate::latency::note_paint(crate::latency::PAINT_CHROME_CURSOR, chrome_ended.saturating_sub(cursor_started) / per_us);
         crate::latency::note_paint(crate::latency::PAINT_CHROME, chrome_ended.saturating_sub(chrome_started) / per_us);
     }

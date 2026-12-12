@@ -50,18 +50,6 @@ impl Matrix {
         (self.a * x + self.c * y + self.e, self.b * x + self.d * y + self.f)
     }
 
-    /// `self * other`: the point is transformed by `other`, then by `self`.
-    pub fn mul(self, other: Matrix) -> Matrix {
-        Matrix {
-            a: self.a * other.a + self.c * other.b,
-            b: self.b * other.a + self.d * other.b,
-            c: self.a * other.c + self.c * other.d,
-            d: self.b * other.c + self.d * other.d,
-            e: self.a * other.e + self.c * other.f + self.e,
-            f: self.b * other.e + self.d * other.f + self.f,
-        }
-    }
-
     pub fn invert(self) -> Option<Matrix> {
         let det = self.a * self.d - self.b * self.c;
         if det.abs() < 1.0e-6 {
@@ -258,6 +246,7 @@ impl CanvasState {
 
     /// Marks the canvas origin-tainted. Called when an unreadable source is
     /// drawn, and when a tainted canvas is drawn onward.
+    #[cfg(test)]
     pub fn taint(&mut self) {
         self.tainted = true;
     }

@@ -28,15 +28,7 @@ fn super_d(d: &mut Driver<'_>) -> Result<()> {
 
 pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     let _lock = util::ValidationLock::acquire()?;
-    let image = crate::build_image_with_resources(
-        release,
-        &["glass-lab"],
-        None,
-        &[],
-        &[],
-        Some("stoatos-glasslab.img"),
-        &[],
-    )?;
+    let image = crate::build_image_with_resources(release, &["glass-lab"], None, &[], &[], Some("stoatos-glasslab.img"), &[])?;
     let evidence = util::build_dir().join("validation").join("glasslab");
     let _ = std::fs::remove_dir_all(&evidence);
     std::fs::create_dir_all(evidence.join("screenshots"))?;
@@ -134,9 +126,5 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     );
     std::fs::write(evidence.join("results.txt"), &summary)?;
     println!("\n{summary}evidence: {}", evidence.display());
-    if d.report.rows.iter().all(|row| row.1) {
-        Ok(())
-    } else {
-        util::err("the glass lab comparison scene failed")
-    }
+    if d.report.rows.iter().all(|row| row.1) { Ok(()) } else { util::err("the glass lab comparison scene failed") }
 }

@@ -3000,13 +3000,10 @@ impl App for Files {
         if let Mode::Location { editor, selected } = &self.mode {
             let text = editor.text();
             let caret = text.char_indices().nth(editor.cursor()).map_or(text.len(), |(index, _)| index);
-            widgets::text_input(canvas, layout.path, &text, "Folder path", Some(caret), ctx.focused && self.blink, theme);
-            if *selected {
-                let inner = layout.path.inset_xy(metrics::SPACE_2, metrics::SPACE_1);
-                canvas.fill_rounded_rect(inner, metrics::RADIUS_XS, theme.accent.with_alpha(65));
-            }
+            let selection = selected.then_some((0, text.len()));
+            widgets::text_input(canvas, layout.path, &text, "Folder path", Some(caret), selection, ctx.focused && self.blink, theme);
         } else {
-            widgets::sunken(canvas, layout.path, 6);
+            widgets::sunken(canvas, layout.path, metrics::CONTROL_RADIUS);
             let crumbs = self.crumb_rects(&layout);
             if self.crumb_logged != self.cwd {
                 // Automated desktop tests click the breadcrumbs by these positions.
@@ -3024,13 +3021,9 @@ impl App for Files {
                 let color = if i == last { palette::text() } else { palette::text_dim() };
                 canvas.draw_text_in(Fonts::BODY, *rect, Align::Center, label, color);
                 if i != last {
-                    canvas.draw_text_in(
-                        Fonts::BODY,
-                        Rect::new(rect.right(), rect.y, 14, rect.h),
-                        Align::Center,
-                        ">",
-                        palette::text_faint(),
-                    );
+                    let (x, y) = (rect.right() + 7, rect.y + rect.h / 2);
+                    canvas.line(Point::new(x - 2, y - 4), Point::new(x + 2, y), palette::text_faint());
+                    canvas.line(Point::new(x + 2, y), Point::new(x - 2, y + 4), palette::text_faint());
                 }
             }
             if !self.filter.is_empty() {
@@ -3043,7 +3036,7 @@ impl App for Files {
         }
 
         // Sidebar.
-        canvas.fill_rect(layout.sidebar, palette::surface().darken(18));
+        canvas.fill_rect(layout.sidebar, palette::surface_raised());
         canvas.vline(layout.sidebar.right() - 1, layout.sidebar.y, layout.sidebar.h, palette::border());
         canvas.draw_text(Fonts::CAPTION, Point::new(layout.sidebar.x + 14, layout.sidebar.y + 14), "Places", palette::text_faint());
         for (i, (name, target)) in PLACES.iter().enumerate() {
@@ -3214,32 +3207,38 @@ impl Files {
     fn paint_properties(&self, canvas: &mut Canvas, entry: &DirEntry, theme: &Theme) {
         canvas.fill_rect(canvas.bounds(), Color::BLACK.with_alpha(130));
         let (dialog, close) = self.property_rects();
-        canvas.fill_rect(dialog.translate(0, 3), Color::BLACK.with_alpha(100));
-        canvas.fill_rect(dialog, palette::surface_raised());
-        canvas.stroke_rect(dialog, 1, palette::border_strong());
-        canvas.fill_rect(Rect::new(dialog.x, dialog.y, dialog.w, 38), palette::surface());
+        canvas.fill_rounded_rect(dialog, metrics::RADIUS_MD, palette::surface_raised());
+        canvas.stroke_rounded_rect(dialog, metrics::RADIUS_MD, 1, palette::border_strong());
         canvas.draw_text_in(
             Fonts::BODY_MEDIUM,
-            Rect::new(dialog.x + 16, dialog.y, dialog.w - 32, 38),
+            Rect::new(dialog.x + 16, dialog.y + 12, dialog.w - 32, 28),
             Align::Left,
             "Properties",
             palette::text(),
         );
+        canvas.hline(dialog.x + 16, dialog.y + 46, dialog.w - 32, palette::border());
         let full = path::join(&self.cwd, &entry.name);
         let writable = !(self.cwd == "/sys" || self.cwd.starts_with("/sys/"));
-        let mut y = dialog.y + 54;
+        let mut y = dialog.y + 58;
         let mut row = |label: &str, value: &str, canvas: &mut Canvas| {
             canvas.draw_text_in(Fonts::CAPTION, Rect::new(dialog.x + 18, y, 74, 16), Align::Left, label, palette::text_faint());
-            canvas.draw_text_in(Fonts::SMALL, Rect::new(dialog.x + 98, y - 1, dialog.w - 116, 18), Align::Left, value, palette::text());
+            let width = dialog.w - 116;
+            canvas.draw_text_in(
+                Fonts::SMALL,
+                Rect::new(dialog.x + 98, y - 1, width, 18),
+                Align::Left,
+                &Fonts::SMALL.ellipsize(value, width),
+                palette::text(),
+            );
             y += 26;
         };
         row("Name", &entry.name, canvas);
         row("Type", file_type(entry), canvas);
         row("Size", &if entry.kind == NodeKind::Directory { String::from("Folder") } else { human::bytes(entry.size) }, canvas);
-        row("LOCATION", &self.cwd, canvas);
-        row("ACCESS", if writable { "read / write" } else { "read-only" }, canvas);
-        row("PATH", &full, canvas);
-        widgets::button(canvas, close, "Close", ButtonKind::Primary, Interaction::new(false, false), theme);
+        row("Location", &self.cwd, canvas);
+        row("Access", if writable { "read / write" } else { "read-only" }, canvas);
+        row("Path", &full, canvas);
+        widgets::button(canvas, close, "Close", ButtonKind::Normal, Interaction::new(false, false), theme);
     }
 
     fn paint_list(&self, canvas: &mut Canvas, layout: &Layout, theme: &Theme, focused: bool) {
@@ -3257,18 +3256,18 @@ impl Files {
             }
         }
         let name = match self.sort {
-            SortBy::Name if self.sort_desc => "Name v",
-            SortBy::Name => "Name ^",
+            SortBy::Name if self.sort_desc => "Name ↓",
+            SortBy::Name => "Name ↑",
             _ => "Name",
         };
         let size = match self.sort {
-            SortBy::Size if self.sort_desc => "Size v",
-            SortBy::Size => "Size ^",
+            SortBy::Size if self.sort_desc => "Size ↓",
+            SortBy::Size => "Size ↑",
             _ => "Size",
         };
         let kind = match self.sort {
-            SortBy::Type if self.sort_desc => "Type v",
-            SortBy::Type => "Type ^",
+            SortBy::Type if self.sort_desc => "Type ↓",
+            SortBy::Type => "Type ↑",
             _ => "Type",
         };
         let (name_rect, size_rect, type_rect) = (layout.sort_rects()[0].0, layout.sort_rects()[1].0, layout.sort_rects()[2].0);
@@ -3322,12 +3321,10 @@ impl Files {
                     "New file name"
                 },
                 Some(caret),
+                selected.then_some((0, text.len())),
                 self.blink,
                 theme,
             );
-            if *selected {
-                view.fill_rounded_rect(input.inset_xy(metrics::SPACE_2, metrics::SPACE_1), metrics::RADIUS_XS, theme.accent.with_alpha(65));
-            }
             y += ROW_H;
             skipped_naming = true;
         }
@@ -3345,9 +3342,9 @@ impl Files {
                 );
                 view.fill_rounded_rect(Rect::new(row.x + 5, row.y + 7, 2, row.h - 14), 1, palette::selection_hi());
             } else if hovered {
-                view.fill_rounded_rect(row.inset_xy(metrics::SPACE_1, 2), metrics::RADIUS_SM, Color::WHITE.with_alpha(10));
+                view.fill_rounded_rect(row.inset_xy(metrics::SPACE_1, 2), metrics::RADIUS_SM, palette::surface_hover());
             } else if n % 2 == 1 {
-                view.fill_rect(row, Color::WHITE.with_alpha(4));
+                view.fill_rect(row, palette::surface_sunken());
             }
             if self.drag.as_ref().and_then(|drag| drag.target) == Some(n) || self.external_target == Some(n) {
                 view.stroke_rounded_rect(row.inset(1), metrics::RADIUS_XS, 2, theme.accent);
@@ -3422,7 +3419,12 @@ impl Files {
         }
         canvas.fill_rounded_rect(rect.translate(0, 2), metrics::RADIUS_MD, Color::BLACK.with_alpha(100));
         canvas.fill_rounded_rect(rect, metrics::RADIUS_MD, palette::surface_raised());
-        canvas.stroke_rounded_rect(rect, metrics::RADIUS_MD, 1, if drag.target.is_some() { theme.accent } else { palette::danger() });
+        canvas.stroke_rounded_rect(
+            rect,
+            metrics::RADIUS_MD,
+            1,
+            if drag.target.is_some() { theme.accent } else { palette::border_strong() },
+        );
         canvas.draw_text_in(Fonts::SMALL, rect.inset_xy(10, 0), Align::Left, &label, palette::text());
         let hint = if drag.copy { "copy" } else { "move" };
         canvas.draw_text_in(Fonts::SMALL, rect.inset_xy(10, 0), Align::Right, hint, palette::text_dim());
@@ -3455,12 +3457,12 @@ impl Files {
             view.draw_text_in(Fonts::SMALL, Rect::new(x + 56, y - 1, rect.w - 56 - 22, 18), Align::Left, value, palette::text());
             y += 20;
         };
-        row("PATH", &path::join(&self.cwd, &entry.name), &mut view);
+        row("Path", &path::join(&self.cwd, &entry.name), &mut view);
         if entry.kind == NodeKind::File {
             row("Size", &format!("{} bytes", entry.size), &mut view);
         }
         let writable = !(self.cwd == "/sys" || self.cwd.starts_with("/sys/"));
-        row("ACCESS", if writable { "read / write" } else { "read-only" }, &mut view);
+        row("Access", if writable { "read / write" } else { "read-only" }, &mut view);
 
         y += 8;
         view.hline(x, y, rect.w - 36, palette::border());
@@ -3480,7 +3482,7 @@ impl Files {
                 view.draw_text_in(Fonts::SMALL, Rect::new(x, y, rect.w - 36, 18), Align::Left, e, palette::danger());
             }
             Preview::Text(lines, truncated) => {
-                view.draw_text_in(Fonts::CAPTION, Rect::new(x, y, 120, 14), Align::Left, "PREVIEW", palette::text_faint());
+                view.draw_text_in(Fonts::CAPTION, Rect::new(x, y, 120, 14), Align::Left, "Preview", palette::text_faint());
                 y += 20;
                 let face = Fonts::MONO_SMALL;
                 let cols = ((rect.w - 36) / face.cell_width()) as usize;
@@ -3493,7 +3495,7 @@ impl Files {
                     }
                 }
                 if *truncated {
-                    view.draw_text_grid(face, x, y + face.ascent, "…", palette::text_faint());
+                    view.draw_text_grid(face, x, y + face.ascent, "...", palette::text_faint());
                 }
             }
             Preview::Binary(rows) => {

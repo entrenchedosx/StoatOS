@@ -122,11 +122,6 @@ fn one_origin_value(headers: &[(String, String)]) -> Result<&str, &'static str> 
     Ok(value.trim())
 }
 
-/// Applies the CORS check for one response head.
-pub fn allow_origin(head: &ResponseHead, origin: &Origin, credentials_required: bool) -> Result<(), &'static str> {
-    allow_origin_headers(&head.headers, origin, credentials_required)
-}
-
 /// Applies the CORS origin check to a raw header list.
 pub fn allow_origin_headers(headers: &[(String, String)], origin: &Origin, credentials_required: bool) -> Result<(), &'static str> {
     let value = one_origin_value(headers)?;
@@ -143,11 +138,6 @@ pub fn allow_origin_headers(headers: &[(String, String)], origin: &Origin, crede
         return Err("Access-Control-Allow-Origin does not name this document origin");
     }
     Ok(())
-}
-
-/// Applies the credential grant required by `credentials: "include"`.
-pub fn allow_credentials(head: &ResponseHead) -> Result<(), &'static str> {
-    credential_grant(&head.headers)
 }
 
 fn credential_grant(headers: &[(String, String)]) -> Result<(), &'static str> {

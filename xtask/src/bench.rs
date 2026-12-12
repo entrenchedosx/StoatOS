@@ -173,8 +173,7 @@ impl Phase {
             phase.present_us_weighted += sample.present_mean_us.saturating_mul(sample.sampled);
             phase.damage_px_weighted += sample.damage_px.saturating_mul(sample.frames);
             phase.full_screen_frames += sample.full_screen_frames;
-            phase.sampled_damage_px_weighted +=
-                sample.sampled_damage_mean_px.saturating_mul(sample.sampled);
+            phase.sampled_damage_px_weighted += sample.sampled_damage_mean_px.saturating_mul(sample.sampled);
             phase.sampled_damage_max_px = phase.sampled_damage_max_px.max(sample.sampled_damage_max_px);
             phase.sampled_full_screen_frames += sample.sampled_full_screen_frames;
         }

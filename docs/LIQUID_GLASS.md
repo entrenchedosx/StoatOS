@@ -3,22 +3,20 @@
 > **Current material and motion document.** It supersedes the retired frosted-glass
 > design record, which remains in git history (see [HISTORY.md](HISTORY.md)).
 
-This page describes the desktop's material and motion system: what it does, how it is computed, what it costs
-(measured), and what is **not** done. Status words: **IMPLEMENTED AND VISUALLY VERIFIED** (I looked at real guest
+This page describes the window material and the motion system: what they do, how they are computed, what they cost
+(measured), and what is not done. Status words: **IMPLEMENTED AND VISUALLY VERIFIED** (confirmed in real guest
 captures), **IMPLEMENTED, NOT VISUALLY VERIFIED**, **PARTIAL**, **NOT IMPLEMENTED**.
 
-It is an original CPU renderer. It reproduces the observable behaviour of a lensing glass material (the backdrop is
-really sampled, the rim bends it, light runs along the edges, surfaces float on springs). It is not Apple's Liquid Glass,
-does not use any Apple asset or code, and does not claim to match it pixel for pixel. There is **no GPU path**: StoatOS
-has a linear framebuffer from the bootloader and nothing else, and everything here is integer arithmetic on the CPU
-(the kernel target has no floating point).
+The material is original CPU code. It samples the real backdrop, bends it through the rim and lights the edge; it
+uses no third-party assets. There is **no GPU path**: StoatOS has a linear framebuffer from the bootloader and
+nothing else, and everything here is integer arithmetic on the CPU (the kernel target has no floating point).
+Glass is a window-body material only; the top bar, dock and launcher are opaque.
 
-![desktop](images/liquid-desktop.png)
+![desktop](images/stoatos/desktop.png)
 
-**Project StoatGlass Next** adds adaptive contrast, a thickness contour inside the refracting rim and a Fresnel edge
-term, consolidates the reusable materials into `glass.clear`, `glass.regular`, `glass.smoked` and `glass.frosted`, and
-adds a compositor-level App Library comparison scene with a slowly drifting background tile. The scene is real glass
-over real pixels, not a screenshot:
+The renderer adds adaptive contrast, a thickness contour inside the refracting rim and a Fresnel edge term. Its
+reusable materials are `glass.clear`, `glass.regular`, `glass.smoked` and `glass.frosted`. A compositor-level App
+Library comparison scene exercises all of them over a slowly drifting background tile:
 
 | Dark | Light |
 | --- | --- |
@@ -105,12 +103,12 @@ under the damaged rectangle in full; with five stacked windows that was the whol
 
 | Material | Used by | Tint (base α → cap) | Blur cells | Rim width / reach | Fresnel | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| `glass.clear` (Clear) | dock and its pills | 28 → 112 | 1 | 18 px, 9 | 50 | brightest, most backdrop colour, 44 dispersion; strongest thickness contour |
-| `glass.regular` (Regular) | window chrome, sidebars, notification cards, controls | 112 → 204 | 2 | 16 px, 8 | 36 | balanced clarity and text readability; 32 dispersion |
-| `glass.smoked` (Smoked) | menus, popovers, search capsules | 184 → 232 | 2 | 16 px, 8 | 56 | dark glossy, highest contrast, strongest inner contour; 26 dispersion |
-| `glass.frosted` (Frosted) | launcher, dialogs, large panels, app groups | 126 → 208 | 3 | 20 px, 10 | 42 | widest scattering and bezel; 38 dispersion |
+| `glass.clear` (Clear) | the dock's shadow profile; no product surface samples with it | 28 → 112 | 1 | 18 px, 9 | 50 | brightest, most backdrop colour, 44 dispersion; strongest thickness contour |
+| `glass.regular` (Regular) | window bodies, notification cards, control shadows | 112 → 204 | 2 | 16 px, 8 | 36 | balanced clarity and text readability; 32 dispersion |
+| `glass.smoked` (Smoked) | menus and popovers | 184 → 232 | 2 | 16 px, 8 | 56 | dark glossy, highest contrast, strongest inner contour; 26 dispersion |
+| `glass.frosted` (Frosted) | reserved for large panels and the App Library groups | 126 → 208 | 3 | 20 px, 10 | 42 | widest scattering and bezel; 38 dispersion |
 | Inactive | windows that are not in front | 174 → 220 | 2 | 12 px, 6 | 18 | weaker rim; blends to the active material as focus changes |
-| Dense | top bar, Terminal, Notes, Browser windows | 208 → 240 | 2 | 12 px, 6 | 24 | most opaque, for text |
+| Dense | Terminal, Notes and Browser window bodies | 208 → 240 | 2 | 12 px, 6 | 24 | most opaque, for text |
 
 The three app-oriented profiles are the reusable public materials. `Inactive` and `Dense` are supporting roles for
 focus and text-heavy surfaces, not extra decoration. The previous `Standard`, `Elevated`, `Menu` and `Thick` names were
@@ -173,7 +171,6 @@ tests cover each).
 | Minimise into the dock and restore from it | 420 ms, 0.92 | 330 ms |
 | Maximise, snap and restore | 340 ms, 0.92 | 270 ms |
 | Dock icon magnification, per icon | 150 ms, 0.84 | 120 ms |
-| Dock launch bounce | 380 ms, 0.35 | two bounces |
 | Menus, tooltips, launcher | 240 ms, 0.84 | 190 ms |
 | Notifications sliding in and out | 260 ms ease-out | 260 ms |
 
@@ -191,25 +188,23 @@ tests cover each).
 * **Menus** grow out of the point they were opened at, their glass fading in, with the entries revealed as the shape
   widens. They do not slide: an entry never moves, so a click lands where it was aimed even during the open.
 
-## The redesign
+## The shell around the glass
 
-* **Top bar and dock.** The bar is dense glass that extends past the screen on three sides so only its lower edge has a
-  lens and catches light. The dock is a floating Clear-glass pill, a gloss, a separator between pinned applications and
-  running windows, a running dot under each icon (the application in front gets an accent dot), a hover highlight, and
-  magnification: each icon has a spring chasing a scale computed from its distance to the pointer, neighbours are pushed
-  aside by exactly the width an icon gained and the pill grows to hold them. Hit testing uses the icons' resting slots, so
-  a target never moves under the pointer aiming at it.
-* **Window chrome.** A translucent title sheen over the window's glass (not an opaque bar), a centred title, round
-  controls (coloured while the window is active, glyphs on hover), a 12 px corner radius, and a 12 px glass border through
-  which the lensed backdrop shows. The window surface is a plain rectangle; its rounded silhouette and its fade toward the
-  border are applied by the compositor (`Canvas::blit_shaped`) from the same distance field.
-* **Menus, tooltips, notifications, launcher.** Smoked, Regular and Frosted glass with shadow and light, the motion
-  above, a hover pill with an accent tint, and the light catching the rim beside a highlighted menu entry.
+* **Top bar and dock.** Both are opaque matte surfaces in the current palette, with one-pixel borders and four-pixel
+  corners. The dock is a single inline tray: pinned slots, a separator, and a running dot under each open application
+  (the focused one gets an accent dot). Magnification stays: each icon has a spring chasing a scale computed from its
+  distance to the pointer, neighbours are pushed aside by exactly the width an icon gained, and the tray grows to hold
+  them. Hit testing uses the icons' resting slots, so a target never moves under the pointer aiming at it.
+* **Window chrome.** The title bar is an opaque strip that follows light or dark appearance; the title reads from the
+  left, and minimise, maximise and close are square glyph buttons. A one-pixel border and a small radius frame the
+  body, the focused window carries a short accent rule at its left edge, and the body itself is the glass surface. The
+  compositor applies the rounded silhouette and edge fade from the same distance field as the body.
+* **Menus and notifications.** Menus use Smoked glass and notification cards use Regular glass, both with shadow and
+  light and the motion above. The launcher is an opaque panel with a real search field, not a glass sheet.
 * **Applications.** The shared controls: buttons (a raised key with a lit top edge, a pressed state that sinks, an
   accent-filled primary), icon buttons, text fields (inset, accent ring and halo when focused), slim scrollbars, toggles
   with a lit knob, list rows (rounded accent selection), separators. Files, Settings, Notes, Calculator, Processes, Help,
-  About and Apps draw with them and changed; the Terminal and Browser draw their own content and changed only through
-  their window. No application's *layout* was redesigned, and Settings gained one control (the Opaque quality).
+  About and Apps draw with them; the Terminal and Browser draw their own content and changed only through their window.
 
 ## Measurements
 
@@ -291,18 +286,16 @@ Reading it honestly:
   The dock does no work and allocates nothing while the pointer is away and its springs are at rest.
 * Not measured: input latency, resize smoothness, frame-time variance beyond mean and worst, total desktop memory.
 
-**A bug found while re-examining my own evidence.** The first evidence set included a maximised-window frame in which the
-title bar was a solid white strip with an unreadable title. A maximised window is copied to the screen verbatim and my
-new title bar is a translucent sheen, so there was nothing behind it. I had not noticed. A maximised window's bar now has
-an opaque body of its own (`draw_chrome`), which also makes maximised windows exact occluders; the frame in
-[liquid-maximised.png](images/liquid-maximised.png) was recaptured after the fix.
+**Maximised windows.** A maximised window is copied to the screen verbatim, so its title bar cannot depend on a
+backdrop. The bar therefore has an opaque body of its own (`draw_chrome`), which also makes a maximised window an exact
+occluder. The dark Settings capture shows the same opaque bar in the ordinary case.
 
 ## Evidence
 
-All of it is from the real guest, boot to desktop, driven with real input by `cargo xtask liquid --abs-pointer`
-(33 checks). Frames of the animations are back-to-back framebuffer dumps; their host timestamps are in
-[liquid-bursts.txt](evidence/liquid-bursts.txt) and the window manager's own frame counts in
-[liquid-motion.txt](evidence/liquid-motion.txt).
+The current captures are from the real guest, boot to desktop, driven with real input by `cargo xtask shots`
+(44 checks). The older motion bursts and their host timestamps remain in
+[liquid-bursts.txt](evidence/liquid-bursts.txt) and [liquid-motion.txt](evidence/liquid-motion.txt) as records of an
+earlier shell.
 
 The StoatGlass Next scene is captured by `cargo xtask glasslab --tcg` (five runtime checks: scene visible, dark →
 light → dark via real `Ctrl+Alt+L`, scene driven from the keyboard, no panic). It boots the real guest, presses the
@@ -311,59 +304,33 @@ real hotkeys, opens real applications over the scene, and dumps the framebuffer.
 
 | What | Image |
 | --- | --- |
-| Desktop, top bar and dock | [liquid-desktop.png](images/liquid-desktop.png) |
-| Current desktop after the material pass | [liquid-next-desktop.png](images/liquid-next-desktop.png) |
-| Current glass context menu | [liquid-next-menu.png](images/liquid-next-menu.png) |
+| Desktop, top bar and dock | [desktop.png](images/stoatos/desktop.png) |
+| Launcher | [launcher.png](images/stoatos/launcher.png) |
+| Window bodies over the backdrop | [overlapping-windows.png](images/stoatos/overlapping-windows.png) |
+| Context menu (Smoked glass) | [context-menu.png](images/stoatos/context-menu.png) |
 | App Library scene, dark and light | [glasslab-dark.png](images/glasslab-dark.png), [glasslab-light.png](images/glasslab-light.png) |
 | Real Files over both glass groups | [glasslab-overlap.png](images/glasslab-overlap.png) |
 | A window dragged across the refracting groups | [glasslab-drag.png](images/glasslab-drag.png) |
-| Dock magnification, tooltip, running dots | [liquid-dock-hover.png](images/liquid-dock-hover.png) |
-| Overlapping windows, one active | [liquid-overlapping.png](images/liquid-overlapping.png) |
-| Focus switch | [liquid-focus.png](images/liquid-focus.png) |
-| Glass menu over rocks, row hovered | [liquid-menu.png](images/liquid-menu.png) |
-| A window dragged and landed | [liquid-drag-landed.png](images/liquid-drag-landed.png) |
-| Files, Settings | [liquid-files.png](images/liquid-files.png), [liquid-settings.png](images/liquid-settings.png) |
-| Maximised | [liquid-maximised.png](images/liquid-maximised.png) |
-| Notification | [liquid-notification.png](images/liquid-notification.png) |
-| Reduced transparency (high contrast) | [desktop](images/liquid-opaque-desktop.png), [Settings](images/liquid-opaque-settings.png) |
-| Opening (12 frames) | [liquid-seq-open.png](images/liquid-seq-open.png) |
-| Closing (10 frames, the window recedes as a ghost) | [liquid-seq-close.png](images/liquid-seq-close.png) |
-| Dragging (10 frames) | [liquid-seq-drag.png](images/liquid-seq-drag.png) |
-| Minimise (12 frames) and restore (12 frames) | [minimise](images/liquid-seq-minimise.png), [restore](images/liquid-seq-restore.png) |
-| Maximise (10 frames) | [liquid-seq-maximise.png](images/liquid-seq-maximise.png) |
 
-The frames of a burst are 8 to 35 ms apart on the host, so a 250 ms motion is a handful of frames, and the minimise
-burst starts a few frames into the motion (the first frame already shows the window small and near the dock). There is
-no video; the sheets are the closest honest substitute I could capture.
-
-**Status of each motion.** Captured in motion in the real guest: window opening, closing, dragging, minimise, restore,
-maximise (the sheets above) and the dock magnifying (the hover frames). **Implemented, but seen only as settled states
-(the burst began after the motion had finished, so it is not evidence of the motion itself):** the menu emerging from its
-anchor, the tooltip rising in, notifications sliding in and out, the launcher growing out of the top bar, and the dock
-launch bounce. They are driven by the same springs and use the same reveal code, and the settled frames show the
-result, but I have not seen those animations play.
+The captures are settled frames from `cargo xtask shots` and `cargo xtask glasslab`. Motion is covered by the host
+spring tests, the window-motion tests and the reduced-motion check in `cargo xtask ux`; this page does not claim that
+every transition was watched frame by frame.
 
 ## Not implemented, or known limits
 
 * **GPU acceleration**: none exists in this OS.
-* **Light appearance**: NOT IMPLEMENTED. The palette is dark only; there is a reduced-transparency tier, not a light
-  theme. The comparison scene's light mode changes its wallpaper-like backdrop, not the UI palette.
-* **Typography**: the glyph rasteriser is unchanged (Inter, pre-rasterised at build time, greyscale anti-aliasing).
-  Layout and weights changed (centred titles, medium-weight controls); text is crisp because it is drawn after, not
-  through, the glass, but the renderer itself was not improved.
+* **Typography**: Inter is pre-rasterised at build time with greyscale anti-aliasing. Text is drawn after, not
+  through, the glass, so it stays crisp.
 * **Exit animations** for menus, tooltips and the launcher: they appear with motion and disappear at once. Windows and
   notifications animate out.
 * **Live resize morph**: resizing a window repaints it live and is not animated.
 * **Dock auto-hide**: not implemented.
-* **Application layouts** were not redesigned, only the shared controls, so some interiors are still plain.
 * Refraction samples only what has already been composited; a glass surface over another glass surface refracts the
   one beneath it, as intended, but not something that is drawn *later* in the frame.
 * Backdrop complexity (busy detail) is handled by blur, luminance and a global per-material contrast curve; there is no
   per-pixel local-contrast or saliency adaptation.
 * No HDR, bloom, environment map, true anisotropic reflection or motion blur. The highlights are analytic functions of
   the distance field and one light direction, not a rendered environment.
-* **Reference image unavailable**: the supplied App Library screenshot is not in the repository, so the visual
-  comparison in this document is against the listed optical qualities, not a side-by-side pixel measurement.
 * **Limited scene motion**: only one background tile drifts; the colour wells and the rest of the icon field are static.
   The animation runs at a fixed 80 ms phase step, not at a measured display refresh, and there is no motion blur.
 
@@ -383,18 +350,19 @@ The current tree's checks are:
 | `cargo test -p stoat-gfx` | 105 passed; includes thickness contour, second-surface refraction, moving backdrop, contrast, offscreen identity, seam and partial-repaint tests |
 | `cargo test -p stoat-ui` | 61 passed; includes the six-row material table and the four public profiles |
 | `cargo check -p stoat-kernel`, `cargo check -p xtask` | passed |
-| `cargo xtask glasscheck --tcg` | 304 and 296 cached-versus-reference complete-framebuffer comparisons in two runs, **0 mismatches in both**; eight-window cache lifecycle, shortcut moving under glass, crash/close reclaim |
-| `cargo xtask glasslab --tcg` | 5/5 scene checks: visible, dark → light → dark from real keys, keyboard-driven, no panic |
-| `cargo xtask liquid --tcg` | 33/33 input/motion checks; Opaque round trip; 76 compose reports |
-| `cargo xtask glassmulti --tcg` | no panic; one-/two-/four-/eight-window frame and retention profile |
+| `cargo xtask glasscheck --tcg --mem 1024` | **240 cached-versus-reference complete-framebuffer comparisons, 0 mismatches**; eight-window cache lifecycle, shortcut moving under glass, crash/close reclaim |
+| `cargo xtask glasscheck --fault glass-cache --tcg --mem 1024` | **24 comparisons, 9 mismatches**, so the comparator detects the deliberate stale-body defect (control) |
+| `cargo xtask glasslab --tcg` | 5/5 scene checks: visible, dark → light → dark from real keys, keyboard-driven, no panic (last recorded) |
+| `cargo xtask liquid --tcg` | 33/33 input/motion checks; Opaque round trip; 76 compose reports (last recorded) |
+| `cargo xtask glassmulti --tcg` | no panic; one-/two-/four-/eight-window frame and retention profile (last recorded) |
 
 The cached-versus-reference check is the important correctness one: every settled frame is painted twice, once through
 the retained/cached path and once by a direct reference paint, and the complete framebuffers must be bit-identical. It
 was run after the material changes, including a desktop icon moving under a real Terminal window.
 
-That gate found a real one-level defect in the retained-body path on the final pass: the body's backdrop stopped exactly
-at the lens reach, while the direct path could read one bilinear neighbour farther, so a rim pixel changed by one level
-after a focus-driven rebuild. The cached body now carries a two-pixel guard margin (`CACHE_MARGIN = MARGIN + 2`); two
-subsequent runs completed **304/304** and **296/296** with no mismatches. No threshold or comparison was relaxed.
+That gate found a real one-level defect in the retained-body path: the body's backdrop stopped exactly at the lens
+reach, while the direct path could read one bilinear neighbour farther, so a rim pixel changed by one level after a
+focus-driven rebuild. The cached body now carries a two-pixel guard margin (`CACHE_MARGIN = MARGIN + 2`); the current
+run completed **240/240** with no mismatches. No threshold or comparison was relaxed.
 
-![menu](images/liquid-menu.png)
+![context menu](images/stoatos/context-menu.png)

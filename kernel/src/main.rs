@@ -35,11 +35,9 @@ fn clip_get(buffer: &mut [u8]) -> usize {
     n
 }
 #[path = "../../crates/stoat-ui/src/controls.rs"]
-#[allow(dead_code)]
 mod controls;
 mod desktop;
 #[path = "../../crates/stoat-ui/src/dialog.rs"]
-#[allow(dead_code)]
 mod dialog;
 mod display;
 mod drag;
@@ -60,7 +58,6 @@ mod panic;
 mod panic_screen;
 mod pci;
 #[path = "../../crates/stoat-ui/src/picker.rs"]
-#[allow(dead_code)]
 mod picker;
 mod power;
 mod process;
@@ -365,6 +362,8 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
         let allocations_before = memory::heap::allocations();
         let (damage, damage_len) = desktop.take_damage();
         let damage = &damage[..damage_len];
+        #[cfg(feature = "glass-cache-check")]
+        let presentations = desktop.presentations();
         if !damage.is_empty() {
             let frame_start = time::uptime_ms();
             // Microsecond resolution for the frame-time distribution: whole
@@ -372,14 +371,11 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
             let frame_started = time::tsc_now();
             let switches_before = process::context_switches();
             let damage_px = damage.iter().map(|r| r.area() as u64).sum::<u64>();
-            latency::note_damage(
-                damage.len() as u64,
-                damage_px,
-                damage.iter().fold(Rect::default(), |acc, r| acc.union(r)).area() as u64,
-            );
+            latency::note_damage(damage.len() as u64, damage_px, damage.iter().fold(Rect::default(), |acc, r| acc.union(r)).area() as u64);
             {
                 desktop.paint_regions(damage, &mut regions_scratch);
                 let mut canvas = display.canvas();
+                #[cfg(feature = "bench")]
                 let painted_regions = regions_scratch.len() as u64;
                 for region in regions_scratch.iter().copied() {
                     desktop.paint_region(&mut canvas, region);
@@ -397,9 +393,21 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
                 let mut source = display.canvas();
                 let copied = source.copy_out_rect(screen, reference, stoat_gfx::geom::Point::new(0, 0));
                 drop(source);
-                if copied && !desktop.is_animating() {
-                    desktop.paint_reference(&mut reference.canvas(), screen);
-                    glass_check::compare(display.pixels(), reference.pixels(), size.w, size.h, &damage);
+                if copied && !desktop.is_animating() && desktop.presentations() == presentations {
+                    // One reference pass over the union of the presented
+                    // rectangles: painting each separately could overlap, and
+                    // the last paint of an overlap would see a different clip
+                    // from the single merged region production uses.
+                    let presented = damage.iter().fold(Rect::new(0, 0, 0, 0), |acc, rect| acc.union(rect));
+                    if presented.right() >= size.w - 2 {
+                        crate::log::info!("glass-check", "edge frame damage={:?} regions={:?}", damage, &regions_scratch[..]);
+                    }
+                    desktop.paint_reference(&mut reference.canvas(), presented);
+                    if desktop.presentations() == presentations {
+                        glass_check::compare(display.pixels(), reference.pixels(), size.w, size.h, &damage);
+                    } else {
+                        crate::log::info!("glass-check", "skipped comparison: a client presented during reference paint");
+                    }
                 }
             }
             let painted = time::tsc_now();

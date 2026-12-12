@@ -73,7 +73,11 @@ pub fn compare(cached: &[u32], reference: &[u32], width: i32, height: i32, prese
                     let (rr, rg, rb, ra) = rgba(reference_pixel);
                     crate::log::error!(
                         "glass-check",
-                        "MISMATCH frame={frame} x={x} y={y} cached=#{cr:02x}{cg:02x}{cb:02x}{ca:02x} reference=#{rr:02x}{rg:02x}{rb:02x}{ra:02x} pixel_mismatches={frame_mismatches}",
+                        "MISMATCH frame={frame} rect={},{},{},{} x={x} y={y} cached=#{cr:02x}{cg:02x}{cb:02x}{ca:02x} reference=#{rr:02x}{rg:02x}{rb:02x}{ra:02x} pixel_mismatches={frame_mismatches}",
+                        rect.x,
+                        rect.y,
+                        rect.w,
+                        rect.h
                     );
                 }
             }

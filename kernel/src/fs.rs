@@ -93,18 +93,22 @@ pub fn init(initramfs: Option<&[u8]>, browser_package: Option<&[u8]>) -> usize {
         let mut seed = RamFs::new();
         match copy_seed(&vfs, "/home", "/", &mut seed).and_then(|()| cowfs::mount(device, seed)) {
             Ok(mut diskfs) => {
+                // Rename the legacy account before the seed merge. The seed
+                // already uses the current names, so merging first would create
+                // the new home beside the old one and block the directory
+                // rename.
+                if let Err(error) = stoat_vfs::identity::migrate_default_home(&mut *diskfs) {
+                    crate::log::warn!("storage", "home migration paused ({error}); original files are retained under /home");
+                }
                 // A volume prepared on the host (a fresh install, a validation
                 // image) is already formatted, so `cowfs::mount` ignores the
                 // seed above. Copy the image's `/home` files the volume does not
                 // have yet, before provisioning marks the volume as set up.
-                // Existing files are never replaced.
+                // Existing files are never replaced, so migrated settings win.
                 if diskfs.metadata("/.stoatos/desktop-provisioned").is_err()
                     && let Err(error) = merge_seed(&vfs, "/home", "", &mut *diskfs)
                 {
                     crate::log::warn!("storage", "/home seed merge incomplete: {error}");
-                }
-                if let Err(error) = stoat_vfs::identity::migrate_default_home(&mut *diskfs) {
-                    crate::log::warn!("storage", "home migration paused ({error}); original files are retained under /home");
                 }
                 let kind = String::from(diskfs.name());
                 let capacity = diskfs.space().expect("mounted disk capacity").total_bytes;

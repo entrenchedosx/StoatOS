@@ -4,7 +4,6 @@
 //! corners use a signed-distance estimate in 1/16 pixel units; polygons use
 //! 8 vertical sub-scanlines with exact horizontal coverage.
 
-use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::canvas::{Canvas, Paint};

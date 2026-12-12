@@ -67,7 +67,7 @@ struct Layout {
 
 impl Layout {
     fn new(size: Size) -> Self {
-        let button = |x: i32, w: i32| Rect::new(x, 9, w, 30);
+        let button = |x: i32, w: i32| Rect::new(x, 9, w, crate::ui::theme::metrics::CONTROL_H);
         let view_h = (size.h - TOOLBAR_H - STATUS_H).max(0);
         Self {
             previous: button(PAD, 62),
@@ -650,16 +650,16 @@ impl App for ImageViewer {
         if self.kind == AppKind::PdfViewer {
             let name = name.unwrap_or("PDF Reader");
             return match &self.pdf {
-                Some(pdf) => format!("{name} - {}/{} - PDF Reader", self.pdf_page + 1, pdf.page_count()),
-                None if self.error.is_some() => format!("{name} - can't display"),
-                None if self.path.is_some() => format!("{name} - PDF Reader"),
+                Some(pdf) => format!("{name} — {}/{} — PDF Reader", self.pdf_page + 1, pdf.page_count()),
+                None if self.error.is_some() => format!("{name} — can't display"),
+                None if self.path.is_some() => format!("{name} — PDF Reader"),
                 None => String::from("PDF Reader"),
             };
         }
         let name = name.unwrap_or("Image Viewer");
         match self.image_size {
-            Some((width, height)) => format!("{name} - {width}x{height}"),
-            None if self.error.is_some() => format!("{name} - can't display"),
+            Some((width, height)) => format!("{name} — {width}×{height}"),
+            None if self.error.is_some() => format!("{name} — can't display"),
             None => String::from(name),
         }
     }
@@ -696,7 +696,7 @@ impl App for ImageViewer {
         widgets::button(canvas, layout.next, "Next", ButtonKind::Normal, state(Target::Next), ctx.theme);
         widgets::button(canvas, layout.fit, "Fit", ButtonKind::Normal, state(Target::Fit), ctx.theme);
         widgets::button(canvas, layout.actual, "100%", ButtonKind::Normal, state(Target::Actual), ctx.theme);
-        widgets::button(canvas, layout.zoom_out, "−", ButtonKind::Normal, state(Target::ZoomOut), ctx.theme);
+        widgets::button(canvas, layout.zoom_out, "-", ButtonKind::Normal, state(Target::ZoomOut), ctx.theme);
         widgets::button(canvas, layout.zoom_in, "+", ButtonKind::Normal, state(Target::ZoomIn), ctx.theme);
         if self.kind != AppKind::PdfViewer {
             widgets::button(canvas, layout.wallpaper, "Set wallpaper", ButtonKind::Normal, state(Target::Wallpaper), ctx.theme);
@@ -737,11 +737,6 @@ impl App for ImageViewer {
                 view.fill_rect(dest, Color::WHITE);
                 view.blit_opaque(page, page.bounds(), dest.origin());
                 view.stroke_rect(dest.outset(1), 1, palette::border_strong());
-                if let Some(warning) = self.pdf_warnings.first() {
-                    let strip = Rect::new(layout.view.x + PAD, layout.view.bottom() - 26, layout.view.w - 2 * PAD, 20);
-                    view.fill_rect(strip, palette::surface_raised().with_alpha(230));
-                    view.draw_text_in(Fonts::CAPTION, strip.inset(4), Align::Left, warning, palette::danger());
-                }
             } else {
                 widgets::empty_state(
                     canvas,
@@ -768,7 +763,7 @@ impl App for ImageViewer {
                     self.effective_zoom(),
                     self.pdf_render.as_ref().map_or(0, |surface| surface.width()),
                     self.pdf_render.as_ref().map_or(0, |surface| surface.height()),
-                    if self.pdf_warnings.is_empty() { "" } else { " · unsupported content reported" }
+                    self.pdf_warnings.first().map_or(String::new(), |warning| format!(" · {warning}"))
                 ),
                 None => String::from("No PDF open"),
             }
@@ -789,11 +784,12 @@ impl App for ImageViewer {
             status.push_str(" · ");
             status.push_str(note);
         }
+        let fitted = Fonts::SMALL.ellipsize(&status, self.size.w - 2 * PAD);
         canvas.draw_text_in(
             Fonts::SMALL,
             Rect::new(PAD, layout.status.y + 5, self.size.w - 2 * PAD, 18),
             Align::Left,
-            &status,
+            &fitted,
             if self.error.is_some() { palette::danger() } else { palette::text_dim() },
         );
     }

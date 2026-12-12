@@ -53,6 +53,9 @@ fn resize(d: &mut Driver<'_>, id: u32, corner: bool, edge: char, delta: (i32, i3
 }
 
 pub fn run(release: bool, tcg: bool, memory_mib: u32, fault: bool, direct: bool) -> Result<()> {
+    // This scene drives the product desktop. Packing the full probe set into
+    // its initramfs pushes the image past the Limine boot-module budget.
+    crate::set_image_profile(crate::ImageProfile::Product);
     let mut features = vec!["glass-cache-check"];
     if fault {
         features.push("glass-cache-check-fault");
@@ -155,14 +158,14 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32, fault: bool, direct: bool)
         std::thread::sleep(Duration::from_millis(400));
         d.click_at(d.title_button(files, 2)?)?;
         std::thread::sleep(Duration::from_millis(500));
-        d.click_at(crate::scenario02::task_point(&d, files)?)?;
+        d.click_at(crate::scenario02::dock_point(&d, files)?)?;
         std::thread::sleep(Duration::from_millis(500));
 
         let notes = crate::scenario08::open_app(&mut d, terminal, "open notes", "Notes")?;
         let settings = crate::scenario08::open_app(&mut d, terminal, "open settings", "Settings")?;
         d.click_at(d.title_button(settings, 2)?)?;
         std::thread::sleep(Duration::from_millis(500));
-        d.click_at(crate::scenario02::task_point(&d, settings)?)?;
+        d.click_at(crate::scenario02::dock_point(&d, settings)?)?;
         std::thread::sleep(Duration::from_millis(500));
         let _ = d.shot("glasscheck-05-four-windows")?;
 

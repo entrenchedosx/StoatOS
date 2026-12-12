@@ -37,7 +37,6 @@ mod nss;
 mod nssstack;
 mod pkgflow;
 mod pkgrepo;
-mod upgrade;
 mod prune;
 mod qemu;
 mod rtsuite;
@@ -59,23 +58,24 @@ mod scenario14;
 mod scenario15;
 mod scenario16;
 mod sdk;
-mod security;
 mod secsuite;
+mod security;
 mod smoke;
+mod stoatdev;
+mod stoatforge;
+mod stoatwin;
 mod stress;
 mod tcc;
 mod textnotes;
 mod textsuite;
-mod stoatdev;
-mod stoatforge;
-mod stoatwin;
 mod toolchain_build;
 mod trust;
 mod typography;
+mod upgrade;
+mod util;
 mod xpcom_build;
 mod xpcomcore;
 mod xpcomstring;
-mod util;
 mod yara;
 
 use std::path::{Path, PathBuf};
@@ -409,11 +409,9 @@ fn real_main() -> Result<()> {
             memory_mib: opts.memory_mib.unwrap_or(512),
             data_mib: opts.data_mib.unwrap_or(128),
         }),
-        "debugflow" => debugflow::run(&debugflow::Options {
-            release: opts.release,
-            tcg: opts.tcg,
-            memory_mib: opts.memory_mib.unwrap_or(512),
-        }),
+        "debugflow" => {
+            debugflow::run(&debugflow::Options { release: opts.release, tcg: opts.tcg, memory_mib: opts.memory_mib.unwrap_or(512) })
+        }
         "firefox-foundation" => ffoundation::run(&ffoundation::Options {
             release: opts.release,
             tcg: opts.tcg,
@@ -501,11 +499,7 @@ fn real_main() -> Result<()> {
         "apps" => scenario07::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "sdk" => scenario09::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "perf" => scenario11::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
-        "bench" => bench::run(&bench::Options {
-            release: opts.release,
-            tcg: opts.tcg,
-            memory_mib: opts.memory_mib.unwrap_or(512),
-        }),
+        "bench" => bench::run(&bench::Options { release: opts.release, tcg: opts.tcg, memory_mib: opts.memory_mib.unwrap_or(512) }),
         "glassmulti" => glassmulti::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(1024)),
         "glasslab" => glasslab::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(1024)),
         "glasscheck" => {
@@ -546,11 +540,9 @@ fn real_main() -> Result<()> {
         "app-run" => sdk::app_run(&opts),
         "stoatdev" => stoatdev::package(opts.release),
         "stoatforge" => stoatforge::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
-        "stoatwin" => stoatwin::run(&stoatwin::Options {
-            release: opts.release,
-            tcg: opts.tcg,
-            memory_mib: opts.memory_mib.unwrap_or(512),
-        }),
+        "stoatwin" => {
+            stoatwin::run(&stoatwin::Options { release: opts.release, tcg: opts.tcg, memory_mib: opts.memory_mib.unwrap_or(512) })
+        }
         "stoatmc" => native::stoatmc(&opts),
         "data-image" => {
             let path = opts.data_image.unwrap_or_else(|| util::build_dir().join("data.img"));
@@ -1306,12 +1298,15 @@ pub enum ImageProfile {
 static IMAGE_PROFILE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 pub fn set_image_profile(profile: ImageProfile) {
-    IMAGE_PROFILE.store(match profile {
-        ImageProfile::All => 0,
-        ImageProfile::Product => 1,
-        ImageProfile::Ux => 2,
-        ImageProfile::Smp => 3,
-    }, std::sync::atomic::Ordering::Relaxed);
+    IMAGE_PROFILE.store(
+        match profile {
+            ImageProfile::All => 0,
+            ImageProfile::Product => 1,
+            ImageProfile::Ux => 2,
+            ImageProfile::Smp => 3,
+        },
+        std::sync::atomic::Ordering::Relaxed,
+    );
 }
 
 fn image_profile() -> ImageProfile {
@@ -1330,7 +1325,14 @@ fn image_profile() -> ImageProfile {
 /// absent: they ship as signed packages on the data volume (`desktoppkgs`) and
 /// are installed on first boot, so they no longer consume boot-module budget.
 const PRODUCT_APPS: &[&str] = &[
-    "stoat-status", "stoat-terminal", "stoat-files", "stoat-notes", "stoat-code", "stoat-image", "stoat-installer", "stoat-settings",
+    "stoat-status",
+    "stoat-terminal",
+    "stoat-files",
+    "stoat-notes",
+    "stoat-code",
+    "stoat-image",
+    "stoat-installer",
+    "stoat-settings",
     "stoat-processes",
 ];
 const BOOT_SELFTEST_APPS: &[&str] = &[
@@ -1721,12 +1723,13 @@ fn test() -> Result<()> {
             .env("CARGO_TARGET_DIR", &xtask_tests)
             .args(["test", "-p", "xtask", "--bin", "xtask"]),
     )?;
-    util::run(
-        Command::new(util::cargo())
-            .current_dir(&root)
-            .env("CARGO_TARGET_DIR", &xtask_tests)
-            .args(["test", "-p", "xtask", "--test", "dispatch_guard"]),
-    )
+    util::run(Command::new(util::cargo()).current_dir(&root).env("CARGO_TARGET_DIR", &xtask_tests).args([
+        "test",
+        "-p",
+        "xtask",
+        "--test",
+        "dispatch_guard",
+    ]))
 }
 
 fn clean() -> Result<()> {

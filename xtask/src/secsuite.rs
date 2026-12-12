@@ -364,17 +364,11 @@ fn build_xorsearch(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
 fn build_xxhsum(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
     let source = fetch(&XXHASH)?;
     let out = util::build_dir().join("secsuite/xxhsum");
-    let files: Vec<PathBuf> = [
-        "xxhash.c",
-        "cli/xxhsum.c",
-        "cli/xsum_os_specific.c",
-        "cli/xsum_output.c",
-        "cli/xsum_sanity_check.c",
-        "cli/xsum_bench.c",
-    ]
-    .iter()
-    .map(|file| source.join(file))
-    .collect();
+    let files: Vec<PathBuf> =
+        ["xxhash.c", "cli/xxhsum.c", "cli/xsum_os_specific.c", "cli/xsum_output.c", "cli/xsum_sanity_check.c", "cli/xsum_bench.c"]
+            .iter()
+            .map(|file| source.join(file))
+            .collect();
     for file in &files {
         if !file.is_file() {
             return util::err(format!("the xxHash archive is missing {}", file.display()));
@@ -390,10 +384,8 @@ fn build_xxhsum(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
 fn build_jhead(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
     let source = fetch(&JHEAD)?;
     let out = util::build_dir().join("secsuite/jhead");
-    let files: Vec<PathBuf> = sources(&source, &["c"])?
-        .into_iter()
-        .filter(|path| path.file_name().is_some_and(|name| name != "myglob.c"))
-        .collect();
+    let files: Vec<PathBuf> =
+        sources(&source, &["c"])?.into_iter().filter(|path| path.file_name().is_some_and(|name| name != "myglob.c")).collect();
     if files.is_empty() {
         return util::err("the jhead archive holds no sources");
     }
@@ -409,9 +401,7 @@ fn build_rhash(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
     let out = util::build_dir().join("secsuite/rhash");
     let mut files: Vec<PathBuf> = sources(&source.join("librhash"), &["c"])?
         .into_iter()
-        .filter(|path| {
-            path.file_name().is_some_and(|name| name != "test_lib.c" && name != "test_utils.c")
-        })
+        .filter(|path| path.file_name().is_some_and(|name| name != "test_lib.c" && name != "test_utils.c"))
         .collect();
     for file in [
         "calc_sums.c",
@@ -447,10 +437,8 @@ fn build_pe_parse(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
     let source = fetch(&PE_PARSE)?;
     let out = util::build_dir().join("secsuite/pe-parse");
     let library = source.join("pe-parser-library/src");
-    let files: Vec<PathBuf> = sources(&library, &["cpp"])?
-        .into_iter()
-        .filter(|path| path.file_name().is_some_and(|name| name != "unicode_winapi.cpp"))
-        .collect();
+    let files: Vec<PathBuf> =
+        sources(&library, &["cpp"])?.into_iter().filter(|path| path.file_name().is_some_and(|name| name != "unicode_winapi.cpp")).collect();
     let entry = source.join("dump-pe/main.cpp");
     if files.is_empty() || !entry.is_file() {
         return util::err("the pe-parse archive holds no parser sources");
@@ -473,9 +461,7 @@ fn build_cstool(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
     let mut files = sources(&source, &["c"])?;
     files.extend(sources(&source.join("arch/X86"), &["c"])?);
     files.extend(
-        sources(&source.join("cstool"), &["c"])?
-            .into_iter()
-            .filter(|path| path.file_name().is_some_and(|name| name != "getopt.c")),
+        sources(&source.join("cstool"), &["c"])?.into_iter().filter(|path| path.file_name().is_some_and(|name| name != "getopt.c")),
     );
     if files.is_empty() {
         return util::err("the Capstone archive holds no sources");
@@ -563,7 +549,8 @@ fn build_stoat_fuzz(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
 
 /// Every `.c` file under `dir`, sorted, with its path relative to `root`.
 fn tree_sources(dir: &Path, root: &Path, found: &mut Vec<PathBuf>) -> Result<()> {
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?.into_iter().map(|entry| entry.path()).collect();
+    let mut entries: Vec<PathBuf> =
+        std::fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?.into_iter().map(|entry| entry.path()).collect();
     entries.sort();
     for path in entries {
         if path.is_dir() {
@@ -618,10 +605,9 @@ fn build_brssl(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
     // network commands from the dispatcher and its help text. No other line of
     // BearSSL is edited.
     let mut dispatcher = std::fs::read_to_string(source.join("tools/brssl.c"))?;
-    for line in [
-        "\tfprintf(stderr, \"   client       run SSL client\\n\");\n",
-        "\tfprintf(stderr, \"   server       run SSL server\\n\");\n",
-    ] {
+    for line in
+        ["\tfprintf(stderr, \"   client       run SSL client\\n\");\n", "\tfprintf(stderr, \"   server       run SSL server\\n\");\n"]
+    {
         dispatcher = dispatcher.replace(line, "");
     }
     let start = dispatcher.find("\tif (eqstr(cmd, \"client\")) {").ok_or("brssl client dispatch changed upstream")?;
@@ -629,7 +615,11 @@ fn build_brssl(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
     if verify < start {
         return util::err("unexpected brssl command order");
     }
-    dispatcher = format!("{}\tif (eqstr(cmd, \"verify\")) {{\n{}", &dispatcher[..start], &dispatcher[verify + "\t} else if (eqstr(cmd, \"verify\")) {\n".len()..]);
+    dispatcher = format!(
+        "{}\tif (eqstr(cmd, \"verify\")) {{\n{}",
+        &dispatcher[..start],
+        &dispatcher[verify + "\t} else if (eqstr(cmd, \"verify\")) {\n".len()..]
+    );
     std::fs::create_dir_all(&out)?;
     let patched = out.join("brssl.c");
     std::fs::write(&patched, dispatcher)?;
@@ -1017,7 +1007,8 @@ fn obfuscated_bytes() -> Vec<u8> {
 const HASHME: &[u8] = b"The quick brown fox jumps over the lazy dog\n";
 const HASHME_XXH64: &str = "c955cf3287bca7e4";
 const HASHME_SHA256: &str = "c03905fcdab297513a620ec81ed46ca44ddb62d41cbbd83eb4a5a3592be26a69";
-const HASHME_SHA512: &str = "a12ac6bdd854ac30c5cc5b576e1ee2c060c0d8c2bec8797423d7119aa2b962f7f30ce2e39879cbff0109c8f0a3fd9389a369daae45df7d7b286d7d98272dc5b1";
+const HASHME_SHA512: &str =
+    "a12ac6bdd854ac30c5cc5b576e1ee2c060c0d8c2bec8797423d7119aa2b962f7f30ce2e39879cbff0109c8f0a3fd9389a369daae45df7d7b286d7d98272dc5b1";
 
 /// A 2x2 JPEG whose APP1 segment carries an EXIF IFD0 with Make, Model and
 /// DateTime. Generated once with Pillow from a controlled image; no camera or
@@ -1189,11 +1180,31 @@ fn run(packages: Vec<PathBuf>, release: bool, tcg: bool, memory_mib: u32) -> Res
         (format!("{FIXTURES}/hashme.sha256"), format!("{HASHME_SHA256}  {FIXTURES}/hashme.txt\n").into_bytes()),
         (format!("{FIXTURES}/exif.jpg"), EXIF_JPEG.to_vec()),
         (format!("{FIXTURES}/sample.exe"), pe_bytes()),
-        (format!("{FIXTURES}/audit.pcap"), pcap_capture(&[
-            (ipv4_frame([10, 0, 0, 5], [93, 184, 216, 34], 6, &tcp_segment(40000, 80, b"GET /audit HTTP/1.1\r\nHost: probe.stoatos.test\r\n\r\n")), 0),
-            (ipv4_frame([10, 0, 0, 5], [10, 0, 0, 1], 17, &udp_segment(53000, 53, &dns_question("example.org"))), 0),
-            (ipv4_frame([10, 0, 0, 5], [93, 184, 216, 34], 6, &tcp_segment(40001, 443, &tls_client_hello("probe.stoatos.test"))), 0),
-        ].map(|(frame, _)| { let length = frame.len() as u32; (frame, length) }))),
+        (
+            format!("{FIXTURES}/audit.pcap"),
+            pcap_capture(
+                &[
+                    (
+                        ipv4_frame(
+                            [10, 0, 0, 5],
+                            [93, 184, 216, 34],
+                            6,
+                            &tcp_segment(40000, 80, b"GET /audit HTTP/1.1\r\nHost: probe.stoatos.test\r\n\r\n"),
+                        ),
+                        0,
+                    ),
+                    (ipv4_frame([10, 0, 0, 5], [10, 0, 0, 1], 17, &udp_segment(53000, 53, &dns_question("example.org"))), 0),
+                    (
+                        ipv4_frame([10, 0, 0, 5], [93, 184, 216, 34], 6, &tcp_segment(40001, 443, &tls_client_hello("probe.stoatos.test"))),
+                        0,
+                    ),
+                ]
+                .map(|(frame, _)| {
+                    let length = frame.len() as u32;
+                    (frame, length)
+                }),
+            ),
+        ),
         (format!("{FIXTURES}/bad-checksum.pcap"), {
             let mut frame = ipv4_frame([10, 0, 0, 5], [93, 184, 216, 34], 6, &tcp_segment(40000, 80, b"GET /tampered HTTP/1.1\r\n\r\n"));
             frame[24] ^= 0xff; // IPv4 header checksum, after the 14-byte Ethernet header
@@ -1256,11 +1267,7 @@ fn run(packages: Vec<PathBuf>, release: bool, tcg: bool, memory_mib: u32) -> Res
     }
     println!("\n{} checks, {} failed", report.rows.len(), report.failures());
     println!("evidence: {}", evidence.display());
-    if report.failures() > 0 {
-        util::err("the security suite scenario failed")
-    } else {
-        Ok(())
-    }
+    if report.failures() > 0 { util::err("the security suite scenario failed") } else { Ok(()) }
 }
 
 fn first_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate::smoke::Report) -> Result<()> {
@@ -1274,8 +1281,30 @@ fn first_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate:
     let mut d = crate::scenario::Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
     std::thread::sleep(Duration::from_millis(1500));
 
-    type_command(&mut d, terminal, "install help", "the signed catalogue lists all fifteen tools", "install help: 15 package(s), 0 installed")?;
-    for id in ["ssdeep", "foremost", "pngcheck", "argon2", "xorsearch", "xxhsum", "jhead", "rhash", "dump-pe", "cstool", "passwdqc", "stoat-pcap", "brssl", "stoat-hash", "stoat-fuzz"] {
+    type_command(
+        &mut d,
+        terminal,
+        "install help",
+        "the signed catalogue lists all fifteen tools",
+        "install help: 15 package(s), 0 installed",
+    )?;
+    for id in [
+        "ssdeep",
+        "foremost",
+        "pngcheck",
+        "argon2",
+        "xorsearch",
+        "xxhsum",
+        "jhead",
+        "rhash",
+        "dump-pe",
+        "cstool",
+        "passwdqc",
+        "stoat-pcap",
+        "brssl",
+        "stoat-hash",
+        "stoat-fuzz",
+    ] {
         let mark = d.mark();
         d.type_line(&format!("install {id}"))?;
         let installed = d.expect("install", mark, "signed by StoatOS Test Publisher");
@@ -1329,13 +1358,7 @@ fn first_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate:
     d.type_line(&format!("xorsearch {FIXTURES}/obfuscated.bin StoatOS-XOR-MARKER"))?;
     let found = d.expect("xorsearch", mark, "Found XOR");
     d.report.check("XORSearch finds the XOR-obfuscated string", found, "");
-    type_command(
-        &mut d,
-        terminal,
-        &format!("xxhsum {FIXTURES}/hashme.txt"),
-        "xxhsum computes the pinned XXH64 digest",
-        HASHME_XXH64,
-    )?;
+    type_command(&mut d, terminal, &format!("xxhsum {FIXTURES}/hashme.txt"), "xxhsum computes the pinned XXH64 digest", HASHME_XXH64)?;
     type_command(
         &mut d,
         terminal,
@@ -1374,7 +1397,9 @@ fn first_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate:
     type_command(
         &mut d,
         terminal,
-        &format!("cp {FIXTURES}/hashme.txt /home/stoat/integrity.txt; {APPS}/stoat-hash/bin/stoat-hash /home/stoat/integrity.txt > /home/stoat/integrity.sha256"),
+        &format!(
+            "cp {FIXTURES}/hashme.txt /home/stoat/integrity.txt; {APPS}/stoat-hash/bin/stoat-hash /home/stoat/integrity.txt > /home/stoat/integrity.sha256"
+        ),
         "stoat-hash generates a manifest for the copied file",
         "ran 1 program(s): exit status 0",
     )?;
@@ -1407,14 +1432,18 @@ fn first_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate:
     type_command(
         &mut d,
         terminal,
-        &format!("{APPS}/stoat-fuzz/bin/stoat-fuzz --seed {FIXTURES}/good.png --seed-number 42 --strategy crc --out /home/stoat/mutant1.png"),
+        &format!(
+            "{APPS}/stoat-fuzz/bin/stoat-fuzz --seed {FIXTURES}/good.png --seed-number 42 --strategy crc --out /home/stoat/mutant1.png"
+        ),
         "stoat-fuzz mutates the PNG seed",
         "stoat-fuzz: strategy=crc seed=42",
     )?;
     type_command(
         &mut d,
         terminal,
-        &format!("{APPS}/stoat-fuzz/bin/stoat-fuzz --seed {FIXTURES}/good.png --seed-number 42 --strategy crc --out /home/stoat/mutant2.png"),
+        &format!(
+            "{APPS}/stoat-fuzz/bin/stoat-fuzz --seed {FIXTURES}/good.png --seed-number 42 --strategy crc --out /home/stoat/mutant2.png"
+        ),
         "the same seed produces a second mutant",
         "stoat-fuzz: strategy=crc seed=42",
     )?;
@@ -1432,13 +1461,7 @@ fn first_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate:
         "the mutant differs from the valid seed",
         "MISMATCH",
     )?;
-    type_command(
-        &mut d,
-        terminal,
-        "pngcheck /home/stoat/mutant1.png",
-        "pngcheck rejects the mutated IDAT CRC",
-        "CRC error in chunk IDAT",
-    )?;
+    type_command(&mut d, terminal, "pngcheck /home/stoat/mutant1.png", "pngcheck rejects the mutated IDAT CRC", "CRC error in chunk IDAT")?;
     type_command(
         &mut d,
         terminal,
@@ -1446,20 +1469,8 @@ fn first_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate:
         "dump-pe writes the parsed PE report",
         "ran 1 program(s): exit status 0",
     )?;
-    type_command(
-        &mut d,
-        terminal,
-        "run /bin/c-cat.elf /home/stoat/pe.txt",
-        "dump-pe lists the .text section",
-        "Sec Name: .text",
-    )?;
-    type_command(
-        &mut d,
-        terminal,
-        "cstool x64 4831c0c3",
-        "cstool disassembles the entry-point shellcode",
-        "rax, rax",
-    )?;
+    type_command(&mut d, terminal, "run /bin/c-cat.elf /home/stoat/pe.txt", "dump-pe lists the .text section", "Sec Name: .text")?;
+    type_command(&mut d, terminal, "cstool x64 4831c0c3", "cstool disassembles the entry-point shellcode", "rax, rax")?;
     type_command(
         &mut d,
         terminal,
@@ -1587,13 +1598,7 @@ fn second_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate
         "an installed tool runs again without reinstalling",
         "OK: /usr/share/security/good.png",
     )?;
-    type_command(
-        &mut d,
-        terminal,
-        &format!("xxhsum {FIXTURES}/hashme.txt"),
-        "xxhsum still runs after a reboot",
-        HASHME_XXH64,
-    )?;
+    type_command(&mut d, terminal, &format!("xxhsum {FIXTURES}/hashme.txt"), "xxhsum still runs after a reboot", HASHME_XXH64)?;
     type_command(
         &mut d,
         terminal,
@@ -1625,7 +1630,9 @@ fn second_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate
     type_command(
         &mut d,
         terminal,
-        &format!("{APPS}/stoat-fuzz/bin/stoat-fuzz --seed {FIXTURES}/good.png --seed-number 42 --strategy crc --out /home/stoat/mutant3.png"),
+        &format!(
+            "{APPS}/stoat-fuzz/bin/stoat-fuzz --seed {FIXTURES}/good.png --seed-number 42 --strategy crc --out /home/stoat/mutant3.png"
+        ),
         "stoat-fuzz still runs after a reboot",
         "stoat-fuzz: strategy=crc seed=42",
     )?;
@@ -1650,13 +1657,7 @@ fn second_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate
         "dump-pe still lists the .text section after a reboot",
         "Sec Name: .text",
     )?;
-    type_command(
-        &mut d,
-        terminal,
-        "cstool x64 4831c0c3",
-        "cstool still disassembles after a reboot",
-        "rax, rax",
-    )?;
+    type_command(&mut d, terminal, "cstool x64 4831c0c3", "cstool still disassembles after a reboot", "rax, rax")?;
     type_command(
         &mut d,
         terminal,
@@ -1685,7 +1686,23 @@ fn second_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate
         "brssl still verifies chains after a reboot",
         "Validation success",
     )?;
-    for id in ["ssdeep", "foremost", "pngcheck", "argon2", "xorsearch", "xxhsum", "jhead", "rhash", "dump-pe", "cstool", "passwdqc", "stoat-pcap", "brssl", "stoat-hash", "stoat-fuzz"] {
+    for id in [
+        "ssdeep",
+        "foremost",
+        "pngcheck",
+        "argon2",
+        "xorsearch",
+        "xxhsum",
+        "jhead",
+        "rhash",
+        "dump-pe",
+        "cstool",
+        "passwdqc",
+        "stoat-pcap",
+        "brssl",
+        "stoat-hash",
+        "stoat-fuzz",
+    ] {
         type_command(&mut d, terminal, &format!("uninstall {id}"), "the tool uninstalls cleanly", &format!("uninstalled {id}"))?;
     }
     type_command(&mut d, terminal, "apps", "the registry is empty again", "apps: 0 installed, 0 incomplete")?;

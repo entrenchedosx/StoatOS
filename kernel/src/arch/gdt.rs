@@ -59,7 +59,6 @@ pub fn machine_check_stack(cpu: usize) -> &'static KernelStack<IST_STACK_SIZE> {
 /// Ring 3 contexts use the user code/data selectors; int80 uses the kernel
 /// selector and the TSS privilege stack to enter the kernel safely.
 #[derive(Debug, Clone, Copy)]
-#[allow(dead_code)]
 pub struct Selectors {
     pub kernel_code: SegmentSelector,
     pub kernel_data: SegmentSelector,

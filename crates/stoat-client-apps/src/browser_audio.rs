@@ -5,9 +5,6 @@
 //! to respect the returned count. `AUDIO_INFO` reports the ring's fill so a
 //! tick can avoid generating samples that the device cannot accept yet.
 
-use alloc::string::String;
-use core::mem::size_of;
-
 const AUDIO_INFO: usize = 120;
 const AUDIO_WRITE: usize = 121;
 const MAX_WRITE: usize = 16 * 1024;
@@ -64,11 +61,3 @@ pub fn write(samples: &[u8]) -> usize {
     }
     written
 }
-
-#[allow(dead_code)]
-fn describe(result: i64) -> String {
-    alloc::format!("audio write failed: {}", -result)
-}
-
-#[allow(dead_code)]
-const _: usize = size_of::<u32>();

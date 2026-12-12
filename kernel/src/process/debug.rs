@@ -180,7 +180,14 @@ impl Scheduler {
         self.tasks[index].frame = Some(*frame);
         self.tasks[index].state = State::DebugStop;
         let pid = self.tasks[index].pid;
-        crate::log::info!("trace", "stop pid={pid} event={} rip={:#x} vector={} fault={:#x}", stop.event, stop.rip, stop.vector, stop.fault_addr);
+        crate::log::info!(
+            "trace",
+            "stop pid={pid} event={} rip={:#x} vector={} fault={:#x}",
+            stop.event,
+            stop.rip,
+            stop.vector,
+            stop.fault_addr
+        );
         self.trace_wake(pid);
     }
 
@@ -389,14 +396,7 @@ impl Scheduler {
             trace.stop = None;
             trace.reported = false;
         }
-        crate::log::info!(
-            "trace",
-            "resume pid={} step={} from_rip={:#x} stop_event={}",
-            pid,
-            step,
-            rip,
-            stop.event
-        );
+        crate::log::info!("trace", "resume pid={} step={} from_rip={:#x} stop_event={}", pid, step, rip, stop.event);
         self.tasks[target].state = State::Runnable;
         self.prefer = Some(target);
         super::ksched::request_switch();
@@ -426,9 +426,30 @@ impl Scheduler {
             error: 0,
         });
         let words = [
-            frame.r15, frame.r14, frame.r13, frame.r12, frame.r11, frame.r10, frame.r9, frame.r8, frame.rdi, frame.rsi, frame.rbp,
-            frame.rbx, frame.rdx, frame.rcx, frame.rax, frame.rip, frame.rflags, frame.rsp, frame.cs, frame.ss, stop.vector,
-            frame.error_code, stop.fault_addr, self.tasks[target].fs_base,
+            frame.r15,
+            frame.r14,
+            frame.r13,
+            frame.r12,
+            frame.r11,
+            frame.r10,
+            frame.r9,
+            frame.r8,
+            frame.rdi,
+            frame.rsi,
+            frame.rbp,
+            frame.rbx,
+            frame.rdx,
+            frame.rcx,
+            frame.rax,
+            frame.rip,
+            frame.rflags,
+            frame.rsp,
+            frame.cs,
+            frame.ss,
+            stop.vector,
+            frame.error_code,
+            stop.fault_addr,
+            self.tasks[target].fs_base,
         ];
         let mut record = [0u8; debug::REGS_BYTES];
         for (index, value) in words.into_iter().enumerate() {
@@ -440,14 +461,7 @@ impl Scheduler {
 
     /// `TRACE_READ_MEM(pid, address, buffer, length)`. Reads only while the
     /// target is stopped, only present pages, and never commits a lazy page.
-    pub(super) fn trace_read_mem(
-        &mut self,
-        tracer_pid: u64,
-        pid: u64,
-        address: u64,
-        buffer: u64,
-        length: u64,
-    ) -> Result<i64, i64> {
+    pub(super) fn trace_read_mem(&mut self, tracer_pid: u64, pid: u64, address: u64, buffer: u64, length: u64) -> Result<i64, i64> {
         if length == 0 || length > debug::MAX_READ as u64 || buffer == 0 {
             return Err(-22);
         }
@@ -496,24 +510,14 @@ impl Scheduler {
                     return Err(-22);
                 }
                 if address != stopped_at {
-                    if self.tasks[target]
-                        .space
-                        .as_mut()
-                        .ok_or(-14i64)?
-                        .debug_patch_code(address, &[debug::INT3])
-                        .is_err()
-                    {
+                    if self.tasks[target].space.as_mut().ok_or(-14i64)?.debug_patch_code(address, &[debug::INT3]).is_err() {
                         crate::log::warn!("trace", "break rejected pid={pid} addr={address:#x}: not executable user code");
                         return Err(-22);
                     }
                 }
                 let trace = self.tasks[target].trace.as_mut().ok_or(-1i64)?;
                 trace.breakpoints.push(Breakpoint { addr: address, original: original[0], armed: address != stopped_at });
-                crate::log::info!(
-                    "trace",
-                    "break set pid={pid} addr={address:#x} original={:#x} stopped_at={stopped_at:#x}",
-                    original[0]
-                );
+                crate::log::info!("trace", "break set pid={pid} addr={address:#x} original={:#x} stopped_at={stopped_at:#x}", original[0]);
                 Ok(0)
             }
             debug::breakpoint::CLEAR => {
@@ -585,7 +589,10 @@ impl Scheduler {
         }
         // Exit records of already-terminal children are no longer collectable.
         for task in &mut self.tasks {
-            if task.leader && task.trace.as_ref().is_some_and(|trace| trace.tracer_pid == tracer_pid) && matches!(task.state, State::Terminated(_)) {
+            if task.leader
+                && task.trace.as_ref().is_some_and(|trace| trace.tracer_pid == tracer_pid)
+                && matches!(task.state, State::Terminated(_))
+            {
                 task.waited = true;
             }
         }

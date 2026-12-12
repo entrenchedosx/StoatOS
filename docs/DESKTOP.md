@@ -68,7 +68,7 @@ clipboard; there is one user session and no per-user clipboard isolation.
 Tooltips are delayed, focus-neutral and painted by the shell or application in a
 reusable widget. The card is clamped to the display and disappears on pointer
 leave, click, menu opening, target replacement or window destruction. The shell
-provides tooltips for desktop application/file icons, taskbar buttons and window
+provides tooltips for desktop application/file icons, dock rows and window
 control buttons; Files provides delayed tooltips for its toolbar and sort
 headers. Pressed, hovered, focused, selected and disabled states use the shared
 StoatUI widgets.
@@ -81,8 +81,18 @@ Cursor changes damage only the old and new cursor rectangles.
 
 ## Shell visual language
 
-The shell draws one coherent identity rather than a neutral window manager with
-themed controls. The procedural wallpapers in `kernel/src/ui/wallpaper.rs` share
+The shell is a matte instrument panel, not a layer of glass. The top bar, dock
+and launcher are opaque surfaces with one-pixel borders and four-pixel corners;
+the dock uses an inline tray instead of a floating pill. Window bodies keep the
+liquid-glass material, but the title bar is an opaque strip that follows the
+appearance, the title reads from the left edge, and the controls are square
+glyph buttons. The focused
+window carries a short accent rule at its left edge. Application icons are flat
+tiles with a category edge; there is no per-icon gradient, glow or traffic-light
+control. Desktop labels sit on fitted ink plates so they stay readable on any
+wallpaper. The type scale is 11, 12, 13, 14, 16 and 20 pixels.
+
+The procedural wallpapers in `kernel/src/ui/wallpaper.rs` share
 a five-ridge silhouette and 1000-unit design space, interpolated with a raised
 cosine so the same artwork stays smooth from a 150px Settings thumbnail to a
 full display. Forest, Winter, Midnight and Dunes vary the light: a low sun or
@@ -121,11 +131,11 @@ changes both dialects at once:
 | --- | --- |
 | `theme::palette` | Semantic light/dark roles (`surface`, `surface_sunken`, `text`, `border`, `danger`, `selection`, …) and terminal colours. Never hard-code a surface colour in an app. |
 | `theme::Theme` | The user's accent and the derived `accent_hi`, `accent_lo` and `on_accent` colours. |
-| `theme::chrome` | Window-control colours (`CONTROL_CLOSE`, `CONTROL_MAXIMIZE`, `CONTROL_MINIMIZE`, `CONTROL_INACTIVE`), the maximised title-bar body (`TITLEBAR_MAXIMIZED`) and the boot/panic ink (`BOOT_*`, `PANIC_*`). Window chrome and boot screens consume these; they are the canonical chrome colours. |
+| `theme::chrome` | The close control's hover and press colours (`CONTROL_CLOSE_HOVER`, `CONTROL_CLOSE_PRESSED`) and the boot/panic ink (`BOOT_*`, `PANIC_*`). Every other chrome colour follows the semantic palette. |
 | `theme::syntax` | Semantic code roles (`COMMENT`, `STRING`, `NUMBER`, `KEYWORD`, `PREPROCESSOR`). The Code editor consumes these; they are the canonical syntax colours. |
 | `theme::Fonts` | Type roles: `TITLE`, `SECTION`, `LABEL`, `STRONG`, `BODY`, `SMALL`, `CAPTION`, `CODE`. Sizes belong here, not in call sites. |
 | `theme::metrics` | The 4-pixel spacing scale (`SPACE_1`…`SPACE_6`), radii (`RADIUS_XS`…`RADIUS_PILL`), shared control/row/menu geometry, page and dialog padding. |
-| `theme::surfaces` | The glass material for a role: `WINDOW`, `PANEL`, `DOCK`, `LAUNCHER`, `MENU`, `DIALOG`, `TOOLTIP`, `NOTIFICATION`. |
+| `theme::surfaces` | The glass material for a role. Window bodies use `WINDOW`; the shell's top bar, dock and launcher paint opaque surfaces and do not consume a glass role. |
 | `theme::elevation` | Shadow strength levels and the overlay shadow reach that damage must cover. |
 
 Shell components and the bundled Files, Notes, Settings, Help, Terminal,
@@ -141,7 +151,7 @@ module, not a UI framework.
 | Token | Use |
 | --- | --- |
 | `OVERLAY_OPEN` | Menus, launcher and tooltips entering or leaving. |
-| `DOCK_FOLLOW` / `DOCK_BOUNCE` | Dock magnification and launch acknowledgement. |
+| `DOCK_FOLLOW` | Dock icon magnification; the running indicator is the launch acknowledgement. |
 | `TOOLTIP_DELAY_MS` | Hover delay before a tooltip is revealed. |
 | `TOAST_SLIDE_MS` | Notification card slide. |
 | `window::{OPEN, OPEN_SCALE, OPEN_RISE, APPEAR, CLOSE, CLOSE_SCALE, CLOSE_RISE, FOCUS, LIFT, MINIMIZE, MINIMIZED_SIZE, GEOMETRY, MAXIMIZE, RESTORE}` | Window chrome; consumed by `wm/motion.rs`, which keeps the dedicated `WindowAnim` model and re-exports the spring configs as `wm::motion::cfg`. Alt+Tab has no separate token: it retargets `FOCUS` on the selected window and `MINIMIZE` when restoring one. |
@@ -156,7 +166,7 @@ honoured.
 
 Reduce animations is stored by the existing Settings model and applied through
 `Desktop::apply_settings`. Turning it on snaps the live menu, tooltip and
-launcher springs, asks the taskbar to snap dock magnification and bounce, and
+launcher springs, asks the taskbar to snap dock magnification, and
 calls `WindowManager::set_reduce_motion(true)`, which settles every opening,
 closing, focusing, lifted, minimised and geometry-animating window and closing
 ghost. Turning it off restores normal springs. New motion code must use
@@ -234,19 +244,19 @@ an open-close-open cycle, and the window-motion tests check that settling snaps
 a live transition.
 
 The dock's slots are built into a fixed `1 + MAX_PINS + 16` array on every step
-and paint, so pointer motion and damage repaints do not allocate. A small accent
-mark in the panel, a real launcher search field with a keyboard hint and empty
-state, and the wallpaper descriptor in Settings make the current context and
-the effect of a choice visible without adding decorative controls that do
-nothing.
+and paint, so pointer motion and damage repaints do not allocate. The panel
+names the focused application in its context field, the launcher has a real
+search field with an empty state, and Settings names the selected wallpaper, so
+the current context and the effect of a choice are visible without decorative
+controls that do nothing.
 
 ### Boot image size policy
 
 The product initramfs limit is `MODULE_BUDGET_KIB = 2856` in
 `xtask/src/main.rs`; the kernel-plus-initramfs payload limit is
-`PAYLOAD_BUDGET_KIB = 9216`. The validated product image at `164dc24b` is
-**1,516 KiB** with **1,340 KiB of headroom** and a **4,572 KiB** payload; the
-boot ELF is 3,129,160 bytes. `cargo xtask image` is the
+`PAYLOAD_BUDGET_KIB = 9216`. The validated product image is **1,548 KiB**
+with **1,308 KiB of headroom** and a **4,611 KiB** payload; the boot ELF is
+3,137,400 bytes. `cargo xtask image` is the
 gate; `xtask/src/image.rs::build_initramfs` owns the archive and
 `verify_round_trip` proves every packed member still inflates to its original
 path and bytes.

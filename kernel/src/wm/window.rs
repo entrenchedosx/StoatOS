@@ -3,7 +3,7 @@
 use alloc::boxed::Box;
 use alloc::string::String;
 
-use stoat_gfx::canvas::{Canvas, Paint, Surface};
+use stoat_gfx::canvas::{Canvas, Surface};
 use stoat_gfx::color::Color;
 use stoat_gfx::font::Align;
 use stoat_gfx::geom::{MAX_PIECES, Point, Rect, Size, subtract_all};
@@ -205,18 +205,18 @@ impl GlassCache {
 }
 
 /// Height of the title bar.
-pub const TITLE_HEIGHT: i32 = 36;
+pub const TITLE_HEIGHT: i32 = 34;
 /// Corner radius of normal windows.
 pub const RADIUS: i32 = crate::ui::theme::metrics::WINDOW_RADIUS;
 /// Width of the invisible resize zone along the window edges.
 pub const RESIZE_ZONE: i32 = 5;
-/// Size of a title-bar button (its hit area; the drawn control is smaller).
-pub const BUTTON_W: i32 = 30;
+/// Size of a title-bar button and the separation between them.
+pub const BUTTON_W: i32 = 26;
 pub const BUTTON_H: i32 = 24;
-pub const BUTTON_GAP: i32 = 4;
-pub const BUTTON_MARGIN: i32 = 8;
-/// Diameter of the drawn window controls.
-const CONTROL_SIZE: i32 = 14;
+pub const BUTTON_GAP: i32 = 2;
+pub const BUTTON_MARGIN: i32 = 6;
+/// Side of the square control glyphs.
+const CONTROL_GLYPH: i32 = 10;
 /// Width of the glass border through which the lensed backdrop shows around a
 /// window, and how opaque the window is right at its outline.
 const EDGE_RING: i32 = 12;
@@ -573,7 +573,9 @@ impl Window {
             self.full_client = true;
             self.client_damage = Rect::new(0, 0, 0, 0);
         } else if let Some(damage) = damage {
-            let damage = damage.intersection(&self.client_rect());
+            // App damage is in client space; `client_rect` is frame space.
+            let client = self.client_rect().size();
+            let damage = damage.intersection(&Rect::new(0, 0, client.w, client.h));
             if !damage.is_empty() {
                 self.dirty_client = true;
                 self.full_client = false;
@@ -1139,72 +1141,59 @@ struct ChromeState<'a> {
     pressed: Option<TitleButton>,
 }
 
-/// The colour of a window control when its window is active.
-fn control_color(button: TitleButton) -> Color {
-    match button {
-        TitleButton::Close => chrome::CONTROL_CLOSE,
-        TitleButton::Maximize => chrome::CONTROL_MAXIMIZE,
-        TitleButton::Minimize => chrome::CONTROL_MINIMIZE,
-    }
-}
-
-/// Draws the title bar and the window controls. The title bar is a translucent
-/// sheen over the glass behind it, not an opaque bar: the window's material
-/// shows through, and the compositor adds the lens, the light and the shadow.
+/// Draws the title bar and the window controls. The bar is an opaque strip:
+/// the title belongs to the window, and the glass material stays in the body
+/// where it carries depth without competing with the label.
 fn draw_chrome(c: &mut Canvas, w: &ChromeState<'_>, theme: &Theme) {
     let focused = w.focused;
     let bar = Rect::new(0, 0, w.size.w, TITLE_HEIGHT);
-    {
-        let mut view = c.clipped(bar);
-        // A maximised window is copied to the screen as it is, with nothing
-        // behind it, so its bar needs a body of its own; any other window's bar
-        // is a sheen over the glass the compositor draws behind it.
-        view.clear(if w.maximized { chrome::TITLEBAR_MAXIMIZED } else { Color::TRANSPARENT });
-        let (top, bottom) = if focused { (34, 10) } else { (16, 5) };
-        view.fill_rect_paint(bar, Paint::Vertical(Color::WHITE.with_alpha(top), Color::WHITE.with_alpha(bottom)));
+    // A raised ground for the focused window, the window ground otherwise.
+    // Both follow the appearance, so a light desktop never keeps an ink bar.
+    c.fill_rect(bar, if focused { palette::surface_raised() } else { palette::surface() });
+    c.hline(0, TITLE_HEIGHT - 1, w.size.w, palette::border().with_alpha(if focused { 220 } else { 150 }));
+    // The active window carries one short accent rule, the shell's focus mark.
+    if focused {
+        c.fill_rect(Rect::new(0, 0, 2, TITLE_HEIGHT - 1), theme.accent);
     }
-    // A hairline where the bar meets the content.
-    c.hline(1, TITLE_HEIGHT - 1, w.size.w - 2, Color::BLACK.with_alpha(if focused { 70 } else { 44 }));
-    c.hline(1, TITLE_HEIGHT - 2, w.size.w - 2, Color::WHITE.with_alpha(if focused { 14 } else { 6 }));
 
-    // Icon and title, the title centred between the icon and the controls.
-    icons::draw_app_icon(c, w.kind.icon(), Rect::new(14, (TITLE_HEIGHT - 20) / 2, 20, 20), theme);
+    // Symbol and title read from the left edge, like a document tab.
+    let side = 16;
+    icons::draw_app_icon(c, w.kind.icon(), Rect::new(9, (TITLE_HEIGHT - side) / 2, side, side), theme);
     let buttons_left = button_rect(w.size.w, TitleButton::Minimize).x;
-    let text_area = Rect::new(46, 0, (buttons_left - 46 - 10).max(0), TITLE_HEIGHT);
+    let text_area = Rect::new(31, 0, (buttons_left - 31 - 8).max(0), TITLE_HEIGHT);
     let color = if focused { palette::text() } else { palette::text_dim() };
-    c.draw_text_in(Fonts::BODY_MEDIUM, text_area, Align::Center, w.title, color);
+    c.draw_text_in(Fonts::BODY_MEDIUM, text_area, Align::Left, w.title, color);
 
-    // Controls: round, coloured while the window is active, glyphs on hover.
-    let group_hover = w.hover.is_some();
+    // Controls: square glyph buttons, not coloured discs. The close button is
+    // the only control that gains colour, and only under the pointer.
     for button in [TitleButton::Minimize, TitleButton::Maximize, TitleButton::Close] {
         let rect = button_rect(w.size.w, button);
         let hovered = w.hover == Some(button);
         let pressed = w.pressed == Some(button) && hovered;
-        let center = rect.center();
-        let base = if focused || group_hover { control_color(button) } else { chrome::CONTROL_INACTIVE };
-        let base = if pressed {
-            base.darken(46)
-        } else if hovered {
-            base.lighten(26)
-        } else {
-            base
-        };
-        // A soft halo on the hovered control, then the disc, then its highlight.
-        if hovered {
-            c.fill_circle(center.x, center.y, CONTROL_SIZE / 2 + 3, base.with_alpha(52));
-        }
-        c.fill_circle(center.x, center.y, CONTROL_SIZE / 2, base.with_alpha(if focused || group_hover { 255 } else { 190 }));
-        c.stroke_circle_fx(center.x * 16 + 8, center.y * 16 + 8, CONTROL_SIZE / 2 * 16, 16, Color::BLACK.with_alpha(54));
-        c.fill_rect(Rect::new(center.x - 3, center.y - CONTROL_SIZE / 2 + 2, 6, 1), Color::WHITE.with_alpha(70));
-        if group_hover {
-            let glyph = match button {
-                TitleButton::Minimize => Glyph::Minimize,
-                TitleButton::Maximize if w.maximized => Glyph::Restore,
-                TitleButton::Maximize => Glyph::Maximize,
-                TitleButton::Close => Glyph::Close,
+        if hovered || pressed {
+            let fill = match (button, pressed) {
+                (TitleButton::Close, true) => chrome::CONTROL_CLOSE_PRESSED,
+                (TitleButton::Close, false) => chrome::CONTROL_CLOSE_HOVER,
+                (_, true) => palette::surface_pressed(),
+                (_, false) => palette::surface_hover(),
             };
-            let target = Rect::new(center.x - 4, center.y - 4, 8, 8);
-            icons::draw_glyph(c, glyph, target, Color::BLACK.with_alpha(170), theme);
+            c.fill_rounded_rect(rect, metrics::RADIUS_XS, fill);
         }
+        let glyph = match button {
+            TitleButton::Minimize => Glyph::Minimize,
+            TitleButton::Maximize if w.maximized => Glyph::Restore,
+            TitleButton::Maximize => Glyph::Maximize,
+            TitleButton::Close => Glyph::Close,
+        };
+        let ink = if button == TitleButton::Close && hovered {
+            Color::hex(0xfff4f0)
+        } else if focused {
+            palette::text_dim()
+        } else {
+            palette::text_faint()
+        };
+        let center = rect.center();
+        let target = Rect::new(center.x - CONTROL_GLYPH / 2, center.y - CONTROL_GLYPH / 2, CONTROL_GLYPH, CONTROL_GLYPH);
+        icons::draw_glyph(c, glyph, target, ink, theme);
     }
 }

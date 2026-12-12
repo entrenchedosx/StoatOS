@@ -79,15 +79,7 @@ fn expect(guest: &mut Guest, report: &mut Report, label: &str, mark: usize, need
     }
 }
 
-fn run_expect(
-    guest: &mut Guest,
-    qmp: &mut Qmp,
-    report: &mut Report,
-    label: &str,
-    text: &str,
-    output: &str,
-    status: &str,
-) -> Result<()> {
+fn run_expect(guest: &mut Guest, qmp: &mut Qmp, report: &mut Report, label: &str, text: &str, output: &str, status: &str) -> Result<()> {
     let mark = command(guest, qmp, text)?;
     expect(guest, report, &format!("{label}: Windows output"), mark, output, Duration::from_secs(45));
     expect(guest, report, &format!("{label}: exit status"), mark, status, Duration::from_secs(45));
@@ -105,23 +97,13 @@ pub fn run(opts: &Options) -> Result<()> {
     // Desktop product image.
     let toolchain = crate::cbuild::Toolchain::find()?;
     let libc = crate::cbuild::build_libc(&toolchain)?;
-    let stoatwin = crate::cbuild::build_named(&toolchain, &libc, &["stoatwin"])?
-        .into_iter()
-        .next()
-        .ok_or("stoatwin runtime was not built")?;
+    let stoatwin =
+        crate::cbuild::build_named(&toolchain, &libc, &["stoatwin"])?.into_iter().next().ok_or("stoatwin runtime was not built")?;
     // Keep the compatibility runtime out of the constrained product initramfs;
     // this fixture installs it as an extra application under its final name.
     let extra_apps = vec![(String::from("stoatwin"), stoatwin.1)];
     let resources = fixtures()?;
-    let image = crate::build_image_with_resources(
-        opts.release,
-        &[],
-        None,
-        &extra_apps,
-        &[],
-        Some("stoatos-stoatwin.img"),
-        &resources,
-    )?;
+    let image = crate::build_image_with_resources(opts.release, &[], None, &extra_apps, &[], Some("stoatos-stoatwin.img"), &resources)?;
     let evidence = evidence_dir();
     std::fs::create_dir_all(&evidence)?;
     let data = evidence.join("data.img");
@@ -308,14 +290,7 @@ pub fn run(opts: &Options) -> Result<()> {
         ("bad-reloc.exe", "unsupported relocation type 15"),
     ] {
         let mark = command(&mut guest, &mut qmp, &format!("stoatwin /opt/stoatwin/{name}"))?;
-        expect(
-            &mut guest,
-            &mut report,
-            &format!("{name} is rejected"),
-            mark,
-            diagnostic,
-            Duration::from_secs(30),
-        );
+        expect(&mut guest, &mut report, &format!("{name} is rejected"), mark, diagnostic, Duration::from_secs(30));
     }
     let mark = command(&mut guest, &mut qmp, "stoatwin /opt/stoatwin/missing.exe")?;
     expect(
@@ -413,20 +388,10 @@ pub fn run(opts: &Options) -> Result<()> {
         opened.err().map(|error| error.to_string()).unwrap_or_default(),
     );
     let window_id = find_window(&guest.log(), "StoatWin GUI");
-    report.check(
-        "the window carries the title requested by CreateWindowExW",
-        window_id.is_some(),
-        format!("window id: {window_id:?}"),
-    );
+    report.check("the window carries the title requested by CreateWindowExW", window_id.is_some(), format!("window id: {window_id:?}"));
     if let Some(window_id) = window_id {
         let layout = parse_layout(&guest.log())?;
-        let mut d = Driver {
-            guest: &mut guest,
-            qmp,
-            layout,
-            shots: evidence.join("screenshots"),
-            report: &mut report,
-        };
+        let mut d = Driver { guest: &mut guest, qmp, layout, shots: evidence.join("screenshots"), report: &mut report };
         std::thread::sleep(Duration::from_millis(700));
         let painted = d.shot("p10-win32-gui-initial")?;
         let (x, y, _, _) = d.frame(window_id)?;
@@ -435,21 +400,13 @@ pub fn run(opts: &Options) -> Result<()> {
         std::thread::sleep(Duration::from_millis(600));
         let clicked = d.shot("p10-win32-gui-click")?;
         let changed = painted.diff_pixels(&clicked);
-        d.report.check(
-            "a real left click changes the PE's GDI output",
-            changed > 200,
-            format!("{changed} pixels changed"),
-        );
+        d.report.check("a real left click changes the PE's GDI output", changed > 200, format!("{changed} pixels changed"));
         d.click_at((x + 120, client_y + 150))?;
         d.qmp.type_text(" ")?;
         std::thread::sleep(Duration::from_millis(600));
         let keyed = d.shot("p10-win32-gui-key")?;
         let key_changed = clicked.diff_pixels(&keyed);
-        d.report.check(
-            "a real space keypress changes the PE's GDI output",
-            key_changed > 50,
-            format!("{key_changed} pixels changed"),
-        );
+        d.report.check("a real space keypress changes the PE's GDI output", key_changed > 50, format!("{key_changed} pixels changed"));
         let close = d.title_button(window_id, 0)?;
         d.click_at(close)?;
         let exited = d.guest.wait_after(mark, "terminal: ran 1 program(s): exit status 0", Duration::from_secs(30));

@@ -26,12 +26,6 @@ pub const RATE: usize = 48_000;
 /// Bytes in one stereo S16 frame.
 pub const FRAME_BYTES: usize = 4;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Audio,
-    Video,
-}
-
 /// A decoded stream, already in the mixer's format.
 #[derive(Clone, Debug, Default)]
 pub struct Sound {
@@ -42,7 +36,6 @@ pub struct Sound {
 
 #[derive(Clone, Debug)]
 pub struct Element {
-    pub kind: Kind,
     /// Absolute source key, shared with the fetch queue.
     pub src: String,
     /// Absolute poster key (video only), if the element has one.
@@ -62,21 +55,8 @@ pub struct Element {
 }
 
 impl Element {
-    pub fn new(kind: Kind, src: String, poster: String, autoplay: bool, looped: bool, muted: bool) -> Element {
-        Element {
-            kind,
-            src,
-            poster,
-            sound: None,
-            error: None,
-            position: 0,
-            paused: true,
-            muted,
-            looped,
-            volume: 100,
-            autoplay,
-            started: false,
-        }
+    pub fn new(src: String, poster: String, autoplay: bool, looped: bool, muted: bool) -> Element {
+        Element { src, poster, sound: None, error: None, position: 0, paused: true, muted, looped, volume: 100, autoplay, started: false }
     }
 
     pub fn ready(&self) -> bool {
@@ -252,12 +232,6 @@ pub fn decode_wav(bytes: &[u8]) -> Result<Sound, String> {
     Ok(Sound { samples, duration_ms })
 }
 
-/// A short, human-readable description of what is supported, used in the page
-/// console when a video body cannot be decoded.
-pub fn unsupported_message(src: &str) -> String {
-    format!("{src}: this build decodes WAVE audio only; the video container is not supported")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,7 +304,7 @@ mod tests {
 
     #[test]
     fn elements_play_pause_loop_and_report_ending() {
-        let mut element = Element::new(Kind::Audio, String::from("a.wav"), String::new(), true, false, false);
+        let mut element = Element::new(String::from("a.wav"), String::new(), true, false, false);
         assert!(!element.play(), "a missing stream cannot play");
         element.sound = Some(Sound { samples: vec![0x10; 16], duration_ms: 1 });
         assert!(element.play());
@@ -354,7 +328,7 @@ mod tests {
 
     #[test]
     fn element_volume_scales_samples_and_time_is_clamped() {
-        let mut element = Element::new(Kind::Audio, String::from("a"), String::new(), false, false, false);
+        let mut element = Element::new(String::from("a"), String::new(), false, false, false);
         let mut samples = Vec::new();
         samples.extend_from_slice(&1000i16.to_le_bytes());
         samples.extend_from_slice(&1000i16.to_le_bytes());

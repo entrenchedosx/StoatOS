@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use crate::qemu::Qmp;
 use crate::scenario::{Driver, find_window, parse_layout, verify_userspace};
-use crate::scenario02::{focus, latest_window, task_point};
+use crate::scenario02::{dock_point, focus, latest_window};
 use crate::smoke::{Guest, Report};
 use crate::util::Result;
 
@@ -152,7 +152,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
     // (The Terminal was raised to type the commands above and now covers the
     // Files title bar, so the dock button is the way to reach it.)
     let mark = d.mark();
-    let (tx, ty) = task_point(&d, files)?;
+    let (tx, ty) = dock_point(&d, files)?;
     d.goto((tx, ty))?;
     d.qmp.click("left")?;
     burst(&mut d, "focus-switch", 8, 18, &mut notes)?;
@@ -184,19 +184,18 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
     d.shot("l12-drag-landed")?;
     d.report.check("the dragged window ended somewhere new", d.guest.log().contains(&format!("wm: moved window {files}")), "");
 
-    // 7. Minimise toward the dock, then restore from it.
+    // 7. Minimise toward the dock, then restore from its single dock row.
     let mark = d.mark();
-    d.goto((tx, ty))?;
-    d.qmp.click("left")?;
+    d.click_at(d.title_button(files, 0)?)?;
     burst(&mut d, "minimise", 12, 24, &mut notes)?;
-    d.expect("the dock button minimises the focused window", mark, &format!("wm: minimize window {files}"));
+    d.expect("the title button minimises the focused window", mark, &format!("wm: minimize window {files}"));
     settle(700);
     d.shot("l13-minimised")?;
     let mark = d.mark();
     d.goto((tx, ty))?;
     d.qmp.click("left")?;
     burst(&mut d, "restore", 12, 24, &mut notes)?;
-    d.expect("the dock button restores it", mark, &format!("wm: restore window {files}"));
+    d.expect("the merged dock row restores it", mark, &format!("wm: restore window {files}"));
     settle(800);
     d.shot("l14-restored")?;
 

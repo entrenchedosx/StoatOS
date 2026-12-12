@@ -10,6 +10,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+#[cfg(not(feature = "legacy-desktop"))]
 use sha2::{Digest, Sha256};
 
 use super::html::{Document, NodeKind};
@@ -23,15 +24,18 @@ pub const HELPER_PATH: &str = "/home/stoat/.stoat-browser/js";
 /// and nothing else: the profile, the user's home and the system tree are all
 /// outside the root. The helper binary is verified before launch and is read
 /// by the kernel as the executable image, not through the sandbox.
+#[cfg(not(feature = "legacy-desktop"))]
 pub const CONTENT_ROOT: &str = "/home/stoat/.stoat-browser";
 /// Temporary driver written for each document. It contains page source only,
 /// never a cached result, and is overwritten before every launch.
+#[cfg(not(feature = "legacy-desktop"))]
 pub const DRIVER_PATH: &str = "/home/stoat/.stoat-browser/run.js";
 /// SHA-256 of the stripped static shell used for the integration pass. A
 /// mismatch is refused rather than executing an unexpected binary.
+#[cfg(not(feature = "legacy-desktop"))]
 pub const HELPER_SHA256: [u8; 32] = [
-    0x28, 0x99, 0x9c, 0xf5, 0x69, 0x37, 0x31, 0x2d, 0x8d, 0x17, 0x5c, 0x4f, 0xd3, 0x27, 0xf2, 0x4f, 0xbe, 0xc3,
-    0x74, 0xbb, 0xc9, 0x43, 0x00, 0x3e, 0x05, 0x10, 0x55, 0x35, 0x7d, 0xa9, 0x38, 0xf0,
+    0x28, 0x99, 0x9c, 0xf5, 0x69, 0x37, 0x31, 0x2d, 0x8d, 0x17, 0x5c, 0x4f, 0xd3, 0x27, 0xf2, 0x4f, 0xbe, 0xc3, 0x74, 0xbb, 0xc9, 0x43,
+    0x00, 0x3e, 0x05, 0x10, 0x55, 0x35, 0x7d, 0xa9, 0x38, 0xf0,
 ];
 pub const TIMEOUT_MS: u64 = 30_000;
 const MAX_DRIVER_BYTES: usize = 1_500_000;
@@ -2285,26 +2289,14 @@ pub fn parse(line: &str) -> Option<Op> {
             credentials: arg(&mut parts),
         },
         "AB" => Op::Abort(arg(&mut parts)),
-        "WS" => Op::Ws {
-            id: arg(&mut parts),
-            url: unhex(parts.next().unwrap_or("")),
-            protocols: unhex(parts.next().unwrap_or("")),
-        },
-        "WSS" => Op::WsSend {
-            id: arg(&mut parts),
-            binary: parts.next() == Some("1"),
-            data: unhex_bytes(parts.next().unwrap_or("")),
-        },
+        "WS" => Op::Ws { id: arg(&mut parts), url: unhex(parts.next().unwrap_or("")), protocols: unhex(parts.next().unwrap_or("")) },
+        "WSS" => Op::WsSend { id: arg(&mut parts), binary: parts.next() == Some("1"), data: unhex_bytes(parts.next().unwrap_or("")) },
         "WSX" => Op::WsClose {
             id: arg(&mut parts),
             code: parts.next().and_then(|value| value.parse().ok()).unwrap_or(1000),
             reason: unhex(parts.next().unwrap_or("")),
         },
-        "MD" => Op::Media {
-            id: arg(&mut parts),
-            command: arg(&mut parts),
-            value: unhex(parts.next().unwrap_or("")),
-        },
+        "MD" => Op::Media { id: arg(&mut parts), command: arg(&mut parts), value: unhex(parts.next().unwrap_or("")) },
         "RAF" => Op::Raf(parts.next() == Some("1")),
         "CV" => Op::Canvas {
             id: arg(&mut parts),
@@ -2540,14 +2532,8 @@ mod tests {
             parse("__TB|WS|9|77733a2f2f782f6563686f|63686174"),
             Some(Op::Ws { id: String::from("9"), url: String::from("ws://x/echo"), protocols: String::from("chat") })
         );
-        assert_eq!(
-            parse("__TB|WSS|9|0|6869"),
-            Some(Op::WsSend { id: String::from("9"), binary: false, data: b"hi".to_vec() })
-        );
-        assert_eq!(
-            parse("__TB|WSX|9|1000|627965"),
-            Some(Op::WsClose { id: String::from("9"), code: 1000, reason: String::from("bye") })
-        );
+        assert_eq!(parse("__TB|WSS|9|0|6869"), Some(Op::WsSend { id: String::from("9"), binary: false, data: b"hi".to_vec() }));
+        assert_eq!(parse("__TB|WSX|9|1000|627965"), Some(Op::WsClose { id: String::from("9"), code: 1000, reason: String::from("bye") }));
         assert_eq!(
             parse("__TB|MD|12|volume|3530"),
             Some(Op::Media { id: String::from("12"), command: String::from("volume"), value: String::from("50") })

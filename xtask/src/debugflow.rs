@@ -134,14 +134,7 @@ pub fn run(opts: &Options) -> Result<()> {
     )?;
     let target = cbuild::link_unstripped(&toolchain, &libc, &cbuild::LinkSpec { name: "debugtarget", objects: &[object], stack_kib: 64 })?;
     apps.push((String::from("c-debugtarget"), target));
-    let image = crate::build_image_with_apps(
-        opts.release,
-        &[],
-        None,
-        &apps,
-        &["c-debugtest".to_string()],
-        Some("stoatos-debugflow.img"),
-    )?;
+    let image = crate::build_image_with_apps(opts.release, &[], None, &apps, &["c-debugtest".to_string()], Some("stoatos-debugflow.img"))?;
 
     let evidence = evidence_dir();
     let _ = std::fs::remove_dir_all(&evidence);

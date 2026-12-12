@@ -1,5 +1,5 @@
-The photographic wallpapers are original AI-generated artwork made for StoatOS with
-the built-in image generation tool. No KDE assets or screenshot pixels are included.
+The photographic wallpapers are original artwork made for StoatOS. No KDE assets
+or screenshot pixels are included.
 
 Each style is embedded twice as baseline JPEG and decoded by the shared
 `stoat_gfx::jpeg` decoder (the same bounded decoder the Image Viewer and PDF

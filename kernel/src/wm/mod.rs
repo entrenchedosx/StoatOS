@@ -150,6 +150,13 @@ pub struct WindowManager {
     dock_targets: Vec<(WindowId, Rect)>,
     /// Reduced motion: nothing animates.
     reduce_motion: bool,
+    /// Frames left in which the last spring snap is still being presented.
+    /// The snap frame reports rest, but it is a transitional repaint, not a
+    /// settled one; the same-frame cache check waits it out.
+    settle_guard: u8,
+    /// Frames left in which a title-button hover change is still settling.
+    /// The button repaint is a chrome transition, not a stable glass frame.
+    hover_guard: u8,
     /// Uptime and position of the last window move, for the light tilt.
     last_move: Option<(u64, Point)>,
     /// Test-only one-shot: the next native window attachment is refused. Only a
@@ -189,6 +196,8 @@ impl WindowManager {
             due_scratch: Vec::new(),
             dock_targets: Vec::new(),
             reduce_motion: false,
+            settle_guard: 0,
+            hover_guard: 0,
             last_move: None,
             #[cfg(feature = "fault-test-gui-attach")]
             attach_fault_armed: false,
@@ -252,7 +261,11 @@ impl WindowManager {
     /// rasterisers. Also used by the shell paint budget to label a repaint as
     /// settled.
     pub fn is_animating(&self) -> bool {
-        self.grab.is_some() || self.windows.iter().any(Window::is_settling) || !self.ghosts.is_empty()
+        self.grab.is_some()
+            || self.settle_guard > 0
+            || self.hover_guard > 0
+            || self.windows.iter().any(|window| window.is_settling() || window.anim_frames > 0)
+            || !self.ghosts.is_empty()
     }
 
     /// Number of client surface presentations since boot.
@@ -1511,13 +1524,18 @@ impl WindowManager {
             Some((index, Hit::Button(b))) => Some((self.windows[index].id, b)),
             _ => None,
         };
+        let mut button_changed = false;
         for w in &mut self.windows {
             let want = hovered_button.and_then(|(id, b)| (id == w.id).then_some(b));
             if w.hover_button != want {
                 w.hover_button = want;
                 w.invalidate_frame();
+                button_changed = true;
                 crate::log::info!("wm", "hover window {} button {want:?}", w.id);
             }
+        }
+        if button_changed {
+            self.hover_guard = 2;
         }
 
         // Client-area hover: forward moves, and tell the old window the pointer left.
@@ -1773,17 +1791,14 @@ impl WindowManager {
     /// Earliest animation deadline among visible windows, in shell uptime
     /// milliseconds. `None` when nothing needs a frame.
     pub fn frame_deadline_ms(&self) -> Option<u64> {
-        self.windows
-            .iter()
-            .filter(|window| !window.is_minimized())
-            .filter_map(|window| window.app.frame_deadline_ms())
-            .min()
+        self.windows.iter().filter(|window| !window.is_minimized()).filter_map(|window| window.app.frame_deadline_ms()).min()
     }
 
     pub fn update(&mut self, env: &mut Env, actions: &mut Vec<SystemAction>) {
         let now = env.now_ms;
         self.clock_ms = now;
         self.reduce_motion = env.settings.reduce_motion;
+        self.hover_guard = self.hover_guard.saturating_sub(1);
         // Motion: every window's springs advance by the real time since the
         // last frame (see `motion`), so a slow frame covers more of the curve
         // instead of stretching it. A window that moved, or just stopped moving,
@@ -1851,6 +1866,7 @@ impl WindowManager {
         self.due_scratch = due;
 
         let mut rects = Vec::new();
+        let mut settle_transition = false;
         for index in 0..self.windows.len() {
             if self.windows[index].is_minimized() {
                 continue;
@@ -1877,6 +1893,7 @@ impl WindowManager {
             // glass by a least-significant bit. Windows above sampled the
             // near-rest frame, so they must be invalidated on this frame too.
             if settling || self.windows[index].settling_last {
+                settle_transition = true;
                 // A moving, scaling, focusing or lifting window changes the
                 // pixels above it while its springs are alive. Its own body is
                 // keyed by frame and focus, so it does not need a blanket
@@ -1897,6 +1914,7 @@ impl WindowManager {
             }
             self.windows[index].settling_last = settling;
         }
+        self.settle_guard = if settle_transition { 2 } else { self.settle_guard.saturating_sub(1) };
         for r in rects {
             self.damage(r);
         }

@@ -1,7 +1,7 @@
 # StoatOS documentation
 
 Current release: **3.1.0**. Userspace ABI: **1.23**. Validated tree:
-`main` at `164dc24b` (6 December 2026).
+`main`, 12 December 2026.
 
 This page is the entry point. Each document owns one kind of claim; this index
 does not repeat their numbers.
@@ -11,17 +11,19 @@ does not repeat their numbers.
 - **Usable desktop.** Boots from UEFI through Limine into an isolated Ring 3
   desktop with launcher, dock, windows, Files, Terminal, Notes, Settings,
   StoatSheet, Image Viewer, PDF Reader, Browser and signed applications.
-- **Real document and image support.** PNG, baseline JPEG and BMP decode; PDF
-  pages are parsed and rendered; CSV formulas evaluate. These are bounded
-  implementations, not full format engines.
+- **Real document and image support.** PNG, baseline and progressive JPEG, and
+  BMP decode; PDF pages are parsed and rendered; CSV formulas evaluate. These
+  are bounded implementations, not full format engines.
 - **Ten wallpapers.** Forest, Winter, Midnight and Dunes are procedural; Coast,
   Alpine, Rainforest, Meadow and Lagoon are photographic JPEGs; the person's own
   picture becomes the tenth entry when set from the Image Viewer.
-- **Verified at this tree.** Host tests **815/0**, desktop UX **399/0** including
-  a second boot, package apps **68/0**, build and image **PASS**, and the branding
-  audit **0 findings**. Boot ELF 3,129,160 bytes; initramfs 1,516 KiB against the
-  unchanged 2,856 KiB budget. The branding audit exempts only the verbatim
-  contents of immutable `docs/evidence/` records; live files are still scanned.
+- **Verified at this tree.** Host tests **875/0** in 29 suites, desktop UX
+  **414/0** including a second boot, glass cache **240 comparisons / 0
+  mismatches**, package apps **68/0**, legacy smoke **101/0**, screenshot tour
+  **44/0**, build and image **PASS**, and the branding audit **0 findings**. Boot
+  ELF 3,137,400 bytes; initramfs 1,548 KiB against the unchanged 2,856 KiB
+  budget. The branding audit exempts only the verbatim contents of immutable
+  `docs/evidence/` records; live files are still scanned.
 - **Not there yet.** QEMU/TCG only, one user session, no GPU/HiDPI, no
   removable-media mount or hot-plug, no modification-time sort, no music/video
   playback. See [STATUS.md](STATUS.md) and [ROADMAP.md](ROADMAP.md).
@@ -43,9 +45,9 @@ does not repeat their numbers.
 ## Screenshots
 
 Captures live in [images/stoatos](images/stoatos). The shell and app images are
-from the 6 December 2026 QEMU/OVMF run at 1280 x 800; `code-editor.png` and
-`installer.png` are from the last run of those surfaces. They are emulator
-captures, not hardware photographs.
+from the 12 December 2026 QEMU/OVMF run at 1280 x 800; `installer.png` is from
+the installer acceptance run of the same day. They are emulator captures, not
+hardware photographs.
 
 [Desktop](images/stoatos/desktop.png) ·
 [Launcher](images/stoatos/launcher.png) ·
@@ -58,7 +60,10 @@ captures, not hardware photographs.
 [System Information](images/stoatos/system-information.png) ·
 [Browser](images/stoatos/browser.png) ·
 [Stoat Apps](images/stoatos/apps.png) ·
-[Overlapping windows](images/stoatos/overlapping-windows.png)
+[Code](images/stoatos/code-editor.png) ·
+[Context menu](images/stoatos/context-menu.png) ·
+[Overlapping windows](images/stoatos/overlapping-windows.png) ·
+[Installer](images/stoatos/installer.png)
 
 ## By task
 
@@ -82,6 +87,19 @@ captures, not hardware photographs.
 | Understand the mission and hardware assessment | [GENERAL_PURPOSE_OS.md](GENERAL_PURPOSE_OS.md) |
 | See future work | [ROADMAP.md](ROADMAP.md) |
 
+## Browser and Mozilla: which document answers what
+
+These are separate claims and separate code bases. Keep them apart.
+
+| Question | Document |
+| --- | --- |
+| What does StoatOS's own browser engine do? | [BROWSER.md](BROWSER.md) |
+| Which sites and standards does it handle? | [BROWSER_COMPATIBILITY.md](BROWSER_COMPATIBILITY.md) |
+| How fast is it? | [BROWSER_PERFORMANCE.md](BROWSER_PERFORMANCE.md) |
+| Why is a Chromium port blocked? | [BROWSER_PORT.md](BROWSER_PORT.md) |
+| What would a Firefox/Gecko port need? | [FIREFOX_PORT.md](FIREFOX_PORT.md), [FIREFOX_REQUIREMENTS.md](FIREFOX_REQUIREMENTS.md) |
+| What do the Mozilla runtime pieces do? | [NSPR.md](NSPR.md), [NSS.md](NSS.md), [RUST_NATIVE.md](RUST_NATIVE.md) |
+
 ## Status vocabulary
 
 Feature statuses:
@@ -104,7 +122,7 @@ holds the current run record.
 1. `cargo xtask doctor` checks the host tools.
 2. `cargo xtask run` builds and boots the desktop.
 3. `cargo xtask test` runs host tests.
-4. `cargo xtask ux --tcg --mem 512` drives the everyday workflow in a real guest.
+4. `cargo xtask ux --tcg --mem 1024` drives the everyday workflow in a real guest.
 5. `cargo xtask new-app`, `app-build`, `app-package` and `app-run` walk through
    the external application path. See [SDK.md](SDK.md).
 

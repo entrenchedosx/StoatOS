@@ -394,8 +394,19 @@ pub fn run(opts: &Options) -> Result<()> {
             )?
         }
         None if opts.shots => {
-            crate::set_image_profile(crate::ImageProfile::Product);
-            crate::build_image_at_resolution(opts.release, &features, opts.resolution)?
+            // The screenshot tour opens documents, pictures and archives from
+            // the same ordinary user files the UX suite uses.
+            crate::LARGE_PAYLOAD_OK.store(opts.memory_mib >= 512, std::sync::atomic::Ordering::Relaxed);
+            crate::set_image_profile(crate::ImageProfile::Ux);
+            crate::build_image_with_resources(
+                opts.release,
+                &features,
+                opts.resolution,
+                &[],
+                &[],
+                Some("stoatos-shots.img"),
+                &crate::scenario04::fixture_resources()?,
+            )?
         }
         None if opts.graphical_apps && !opts.gui_fault && !opts.disk_fault => {
             // Graphical smoke includes the external probe programs. Keep that

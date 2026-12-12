@@ -13,8 +13,8 @@ use alloc::vec::Vec;
 use stoat_gfx::canvas::Canvas;
 use stoat_gfx::font::Align;
 use stoat_gfx::geom::{Point, Rect, Size};
-use stoat_input::{Key, KeyEvent, PointerKind};
-use stoat_ui::controls::{Button, ButtonEvent, ListEvent, ListView};
+use stoat_input::{Button as PointerButton, Key, KeyEvent, PointerEvent, PointerKind};
+use stoat_ui::controls::{ListEvent, ListView};
 use stoat_ui::progress::Progress;
 use stoat_ui::tabs::{TabBar, TabEvent};
 use stoat_util::human;
@@ -303,6 +303,26 @@ fn layout(size: Size) -> Layout {
     }
 }
 
+fn list_key(list: &mut ListView, event: KeyEvent, count: usize, viewport_height: i32) -> ListEvent {
+    if !event.pressed || count == 0 {
+        return ListEvent::Ignored;
+    }
+    let page = (viewport_height / list.row_height).max(1) as usize;
+    let current = list.selected;
+    let target = match event.key {
+        Key::Up => current.map_or(count - 1, |i| i.saturating_sub(1)),
+        Key::Down => current.map_or(0, |i| (i + 1).min(count - 1)),
+        Key::PageUp => current.map_or(0, |i| i.saturating_sub(page)),
+        Key::PageDown => current.map_or(0, |i| (i + page).min(count - 1)),
+        Key::Home => 0,
+        Key::End => count - 1,
+        Key::Enter | Key::KeypadEnter => return current.map_or(ListEvent::Ignored, ListEvent::Activated),
+        _ => return ListEvent::Ignored,
+    };
+    list.select(target, count, viewport_height);
+    if list.selected == current { ListEvent::Ignored } else { ListEvent::Changed }
+}
+
 /// Column x offsets and widths inside a row of `width` pixels.
 fn columns(width: i32) -> [(i32, i32); 6] {
     let fixed = [56, 0, 170, 60, 90, 80];
@@ -316,11 +336,81 @@ fn columns(width: i32) -> [(i32, i32); 6] {
     })
 }
 
+#[derive(Clone, Debug)]
+struct EndButton {
+    label: String,
+    kind: ButtonKind,
+    enabled: bool,
+    hover: bool,
+    pressed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ButtonEvent {
+    None,
+    Changed,
+    Clicked,
+}
+
+impl EndButton {
+    fn new(label: &str, kind: ButtonKind) -> Self {
+        Self { label: String::from(label), kind, enabled: true, hover: false, pressed: false }
+    }
+
+    fn on_pointer(&mut self, rect: Rect, event: PointerEvent) -> ButtonEvent {
+        let inside = self.enabled && rect.contains(Point::new(event.x, event.y));
+        let (hover, pressed) = (self.hover, self.pressed);
+        let mut clicked = false;
+        match event.kind {
+            PointerKind::Move => self.hover = inside,
+            PointerKind::ButtonDown(PointerButton::Left) if inside => {
+                self.hover = true;
+                self.pressed = true;
+            }
+            PointerKind::ButtonUp(PointerButton::Left) => {
+                clicked = self.pressed && inside;
+                self.pressed = false;
+                self.hover = inside;
+            }
+            _ => {}
+        }
+        if !self.enabled {
+            self.pressed = false;
+            self.hover = false;
+        }
+        if clicked {
+            ButtonEvent::Clicked
+        } else if (hover, pressed) != (self.hover, self.pressed) {
+            ButtonEvent::Changed
+        } else {
+            ButtonEvent::None
+        }
+    }
+
+    fn cancel(&mut self) -> bool {
+        let changed = self.hover || self.pressed;
+        self.hover = false;
+        self.pressed = false;
+        changed
+    }
+
+    fn paint(&self, canvas: &mut Canvas, rect: Rect, theme: &crate::ui::theme::Theme) {
+        if self.enabled {
+            let state = crate::ui::widgets::Interaction { hover: self.hover, pressed: self.pressed && self.hover, focused: false };
+            crate::ui::widgets::button(canvas, rect, &self.label, self.kind, state, theme);
+        } else {
+            canvas.fill_rounded_rect(rect, metrics::RADIUS_MD, palette::surface());
+            canvas.stroke_rounded_rect(rect, metrics::RADIUS_MD, 1, stoat_gfx::color::Color::WHITE.with_alpha(16));
+            canvas.draw_text_in(Fonts::BODY_MEDIUM, rect, Align::Center, &self.label, palette::text_faint());
+        }
+    }
+}
+
 pub struct Processes {
     rows: Vec<ProcessRow>,
     list: ListView,
     selected_pid: Option<u64>,
-    end: Button,
+    end: EndButton,
     notice: String,
     size: Size,
     /// Processes this application started; they are ended when it exits.
@@ -331,6 +421,7 @@ pub struct Processes {
     sort: (SortKey, bool),
     system: SystemView,
     system_scroll: i32,
+    system_max_scroll: i32,
     /// Window size for which the control positions were last logged.
     logged_size: Size,
 }
@@ -347,7 +438,7 @@ impl Processes {
             rows: Vec::new(),
             list: ListView::new(ROW_HEIGHT),
             selected_pid: None,
-            end: Button::new("End process", ButtonKind::Primary),
+            end: EndButton::new("End process", ButtonKind::Primary),
             notice: String::new(),
             size: AppKind::Status.default_size(),
             started: Vec::new(),
@@ -356,6 +447,7 @@ impl Processes {
             sort: (SortKey::Pid, true),
             system: SystemView::default(),
             system_scroll: 0,
+            system_max_scroll: 0,
             logged_size: Size::new(0, 0),
         };
         app.refresh();
@@ -476,7 +568,7 @@ impl Processes {
 
 impl Processes {
     /// The System tab: memory, uptime, kernel, processor and storage, as reported.
-    fn paint_system(&self, canvas: &mut Canvas, ctx: &PaintCtx) {
+    fn paint_system(&mut self, canvas: &mut Canvas, ctx: &PaintCtx) {
         let size = canvas.size();
         let view = &self.system;
         let theme = ctx.theme;
@@ -576,6 +668,9 @@ impl Processes {
         line(canvas, rx, ry + 80, "Features", &view.cpu_features, right_w);
         line(canvas, rx, ry + 100, "PCI", &format!("{} device(s), {} config access", view.pci_devices, view.pci_source), right_w);
         line(canvas, rx, ry + 120, "CPU usage", "not measured by this kernel", right_w);
+        let content_end = if two { left_bottom.max(ry + 138) } else { ry + 138 };
+        self.system_max_scroll = (content_end + self.system_scroll - content_bottom).max(0);
+        self.system_scroll = self.system_scroll.min(self.system_max_scroll);
         canvas.draw_text(
             Fonts::SMALL,
             Point::new(PAD + 2, size.h - 12),
@@ -609,7 +704,7 @@ impl App for Processes {
             }
             AppEvent::FocusChanged(_) => ctx.invalidate(),
             AppEvent::PointerLeft => {
-                let changed = self.list.pointer_left() | self.end.cancel();
+                let changed = self.list.hover.take().is_some() | self.end.cancel();
                 if changed {
                     ctx.invalidate();
                 }
@@ -675,11 +770,11 @@ impl App for Processes {
                     let page = (self.size.h / 2).max(step);
                     match key.key {
                         Key::Up if plain(&key) => self.system_scroll = (self.system_scroll - step).max(0),
-                        Key::Down if plain(&key) => self.system_scroll = (self.system_scroll + step).min(1200),
+                        Key::Down if plain(&key) => self.system_scroll = (self.system_scroll + step).min(self.system_max_scroll),
                         Key::PageUp if plain(&key) => self.system_scroll = (self.system_scroll - page).max(0),
-                        Key::PageDown if plain(&key) => self.system_scroll = (self.system_scroll + page).min(1200),
+                        Key::PageDown if plain(&key) => self.system_scroll = (self.system_scroll + page).min(self.system_max_scroll),
                         Key::Home if plain(&key) => self.system_scroll = 0,
-                        Key::End if plain(&key) => self.system_scroll = 1200,
+                        Key::End if plain(&key) => self.system_scroll = self.system_max_scroll,
                         _ => return,
                     }
                     return ctx.invalidate();
@@ -689,7 +784,7 @@ impl App for Processes {
                     // Developer shortcut: starts a child program so ending one can be tested.
                     Key::R if key.modifiers.ctrl() => self.start_worker(),
                     Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Home | Key::End if plain(&key) => {
-                        self.list.on_key(key, self.rows.len(), lay.list.h);
+                        list_key(&mut self.list, key, self.rows.len(), lay.list.h);
                         let selected = self.list.selected;
                         self.sync_selection(selected);
                     }
@@ -743,8 +838,25 @@ impl App for Processes {
             let align = if matches!(i, 0 | 3 | 4 | 5) { Align::Right } else { Align::Left };
             let cell = Rect::new(lay.columns.x + cols[i].0 + 6, lay.columns.y, cols[i].1 - 12, lay.columns.h);
             let sorted = SortKey::from_column(i) == Some(self.sort.0);
-            let label = if sorted { format!("{title} {}", if self.sort.1 { "^" } else { "v" }) } else { String::from(*title) };
-            canvas.draw_text_in(Fonts::SMALL, cell, align, &label, if sorted { ctx.theme.accent } else { palette::text_faint() });
+            let ink = if sorted { ctx.theme.accent } else { palette::text_faint() };
+            canvas.draw_text_in(Fonts::SMALL, cell, align, title, ink);
+            if sorted {
+                let width = Fonts::SMALL.text_width(title);
+                let cx = match align {
+                    Align::Right => cell.right() - width - 8,
+                    _ => cell.x + width + 8,
+                };
+                let cy = cell.y + cell.h / 2;
+                if self.sort.1 {
+                    canvas.hline(cx - 2, cy + 1, 5, ink);
+                    canvas.hline(cx - 1, cy, 3, ink);
+                    canvas.hline(cx, cy - 1, 1, ink);
+                } else {
+                    canvas.hline(cx - 2, cy - 1, 5, ink);
+                    canvas.hline(cx - 1, cy, 3, ink);
+                    canvas.hline(cx, cy + 1, 1, ink);
+                }
+            }
         }
         canvas.hline(lay.columns.x, lay.columns.bottom(), lay.columns.w, palette::border());
 
@@ -786,7 +898,7 @@ impl App for Processes {
             );
         }
 
-        self.end.paint(canvas, lay.end, ctx.theme, false);
+        self.end.paint(canvas, lay.end, ctx.theme);
 
         if !self.notice.is_empty() {
             canvas.draw_text_in(Fonts::BODY, lay.notice, Align::Left, &self.notice, palette::text_dim());
@@ -804,6 +916,29 @@ impl App for Processes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn key(key: Key) -> KeyEvent {
+        KeyEvent { key, character: None, pressed: true, repeat: false, modifiers: stoat_input::Modifiers::empty() }
+    }
+
+    #[test]
+    fn keyboard_selection_follows_rows_and_clamps() {
+        let mut list = ListView::new(20);
+        assert_eq!(list_key(&mut list, key(Key::Down), 100, 100), ListEvent::Changed);
+        assert_eq!(list.selected, Some(0));
+        for _ in 0..10 {
+            list_key(&mut list, key(Key::Down), 100, 100);
+        }
+        assert_eq!(list.selected, Some(10));
+        assert!(list.scroll.offset + 100 >= 11 * 20, "the selected row stays visible");
+        assert_eq!(list_key(&mut list, key(Key::End), 100, 100), ListEvent::Changed);
+        assert_eq!(list.selected, Some(99));
+        assert_eq!(list_key(&mut list, key(Key::Down), 100, 100), ListEvent::Ignored, "already at the last row");
+        assert_eq!(list_key(&mut list, key(Key::Home), 100, 100), ListEvent::Changed);
+        assert_eq!((list.selected, list.scroll.offset), (Some(0), 0));
+        assert_eq!(list_key(&mut list, key(Key::Enter), 100, 100), ListEvent::Activated(0));
+        assert_eq!(list_key(&mut list, key(Key::Down), 0, 100), ListEvent::Ignored, "empty lists ignore navigation");
+    }
 
     const TABLE: &str = "PID PPID STATE       SWITCH PREEMPT FRAMES NAME\n0 0 Runnable 100 5 0 desktop\n4 0 GuiWait(123) 9 1 40 stoat-notes\n7 4 Terminated(137) 3 0 0 worker a\n";
 

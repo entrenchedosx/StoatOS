@@ -1632,11 +1632,7 @@ fn serve_ws_at(port: u16, stop: Arc<AtomicBool>) -> Result<Arc<Mutex<Vec<String>
             }
             let request = String::from_utf8_lossy(&raw);
             let path = request.lines().next().and_then(|line| line.split_whitespace().nth(1)).unwrap_or("/").to_string();
-            log.lock().expect("ws log").push(format!(
-                "RAW bytes={} {:?}",
-                raw.len(),
-                String::from_utf8_lossy(&raw[..raw.len().min(160)])
-            ));
+            log.lock().expect("ws log").push(format!("RAW bytes={} {:?}", raw.len(), String::from_utf8_lossy(&raw[..raw.len().min(160)])));
             // The header name is case-insensitive; the base64 key is not.
             let key = request
                 .lines()
@@ -2282,12 +2278,10 @@ fn scenario(
     // settles. Collect every window so each sample is held to the ceiling
     // instead of letting one slow window hide behind an average.
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    let mut observed_windows: Vec<String> = Vec::new();
     while std::time::Instant::now() < deadline {
         let log = d.guest.log();
-        observed_windows =
-            log[anim_mark.min(log.len())..].lines().filter(|line| line.contains("browser: frames window=")).map(str::to_string).collect();
-        if observed_windows.len() >= 3 {
+        let observed = log[anim_mark.min(log.len())..].lines().filter(|line| line.contains("browser: frames window=")).count();
+        if observed >= 3 {
             break;
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -3393,12 +3387,7 @@ fn scenario(
         // system mixer, a masked RFC 6455 round trip to a host echo server, and a
         // WebGL clear plus a uniform-transformed triangle in the framebuffer.
         let mark = d.mark();
-        go(
-            d,
-            &format!("10.0.2.2:{PORT}/subsystems.html"),
-            "title=\"Live Subsystems\"",
-            "the live audio/WebSocket/WebGL page loads",
-        )?;
+        go(d, &format!("10.0.2.2:{PORT}/subsystems.html"), "title=\"Live Subsystems\"", "the live audio/WebSocket/WebGL page loads")?;
         d.expect("the browser decoded the WAV and started its element", mark, "browser: media http://10.0.2.2:8081/subsystems.wav ready");
         d.expect("the media element reports its decoded duration", mark, "browser: js console: audio-duration=2000");
         if js_available {
@@ -3447,11 +3436,7 @@ fn scenario(
                 gl.2 >= 190 && gl.3 >= 110 && hit(15, 15, [13, 26, 153]),
                 format!("canvas={gl:?}"),
             );
-            d.report.check(
-                "the uniform-transformed orange triangle is visible",
-                hit(140, 90, [255, 128, 0]),
-                format!("canvas={gl:?}"),
-            );
+            d.report.check("the uniform-transformed orange triangle is visible", hit(140, 90, [255, 128, 0]), format!("canvas={gl:?}"));
             d.report.check(
                 "the WebSocket result turns its status box green",
                 subsystem_shot.contains_color(

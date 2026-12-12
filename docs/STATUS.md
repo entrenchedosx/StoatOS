@@ -6,8 +6,8 @@ feature-bit contract; [VALIDATION.md](VALIDATION.md) owns how runs were executed
 This page answers one question: what does the OS actually do today, and what
 proves it.
 
-Current tree: `main`, commit `164dc24b` (Phase 80, 6 December 2026).
-Release **3.1.0**; userspace ABI **1.23** (latest call: 138 `SET_WALLPAPER`).
+Current tree: `main`, 12 December 2026. Release **3.1.0**; userspace ABI **1.23**
+(latest call: 138 `SET_WALLPAPER`).
 
 ## Status vocabulary
 
@@ -28,7 +28,7 @@ emulated input, with the serial log and screenshots retained.
 | Area | State | What that means |
 | --- | --- | --- |
 | Boot and kernel | WORKING | UEFI/Limine boot, own x86-64 kernel, preemptive scheduling, demand paging, COW `fork`, signals subset, SMP acceptance workloads |
-| Desktop shell | WORKING | Launcher, dock, taskbar, window focus/drag/resize/snap/minimise/maximise, Alt+Tab, clipboard, cross-window drag and drop, liquid glass, reduced motion, light/dark appearance |
+| Desktop shell | WORKING | Matte top bar, dock and launcher, one dock slot per pinned application, window focus/drag/resize/snap/minimise/maximise, Alt+Tab, clipboard, cross-window drag and drop, liquid-glass window bodies, reduced motion, light/dark appearance |
 | Everyday apps | WORKING | Terminal, Files, Notes, Settings, System Information, Processes, StoatSheet, Image Viewer, PDF Reader, Browser, Apps; Calculator and Help ship as signed packages |
 | Files | WORKING | Tabs, multi-select, rename, copy/cut/paste, Trash/restore, ZIP list/extract/create, associations, decoded PNG/JPEG/BMP thumbnails |
 | Wallpaper | WORKING | Ten entries: Forest, Winter, Midnight, Dunes (procedural); Coast, Alpine, Rainforest, Meadow, Lagoon (photographic); plus the user's own picture when set |
@@ -63,7 +63,7 @@ emulated input, with the serial log and screenshots retained.
 | Launcher, search, dock, taskbar, desktop icons, notifications | WORKING | UX and interaction gates; no multiple monitors, HiDPI or GPU |
 | Window focus, z-order, drag, resize, snapping, minimise/maximise, Alt+Tab, Alt+F4, Super+D | WORKING | driven through real pointer and keyboard events |
 | Clipboard and cross-window file drag and drop | WORKING | text and typed file references; desktop-shortcut → Files drops are not implemented |
-| Liquid glass, quality tiers, reduced motion, light/dark appearance, accent | WORKING | screenshots and host token tests; CPU blur costs about 70–120 ms per drag frame under TCG |
+| Window glass, quality tiers, reduced motion, light/dark appearance, accent | WORKING | Screenshots and host token tests; the shell's top bar, dock and launcher are opaque, so only window bodies pay for a backdrop blur |
 | Settings persistence (wallpaper, accent, clock, pointer speed, glass, icons) | WORKING | survives reboot through `stoat-desktop.conf` |
 | Tooltips and cursor shapes | PARTIAL | implemented and partly pointer-tested; no QEMU assertion of every cursor sprite |
 | One shared text-input control, terminal output selection, log out/session management | NOT IMPLEMENTED | each app edits its own text; the launcher offers Shut down and Restart only |
@@ -113,7 +113,7 @@ build is a compatibility mode and is labelled as not isolated.
 | SMEP/SMAP, NX/W^X, kernel section permissions, stack guards | WORKING | CPUID-gated and guest-checked |
 | Package signatures (ECDSA P-256/SHA-256) and publisher trust | WORKING | unsigned, tampered and untrusted packages are refused |
 | ASLR/KASLR, stack canaries, RELRO, Secure Boot/measured boot | NOT IMPLEMENTED | PIE image-base bias only; C builds use `-fno-stack-protector -z norelro` |
-| Browser origin isolation / CORS enforcement | NOT IMPLEMENTED | one content process per document, not per origin; scripted fetch can read another origin (TIG-ADV-005) |
+| Browser origin isolation | PARTIAL | fetch/XHR are CORS-checked and deny by default; there is one content process per document, not per origin, so a compromised helper is not contained per site |
 | Firefox/Gecko, Chromium or any third-party browser engine | BLOCKED | prerequisites documented in [FIREFOX_REQUIREMENTS.md](FIREFOX_REQUIREMENTS.md) and [BROWSER_PORT.md](BROWSER_PORT.md) |
 | Linux binary compatibility | NOT IMPLEMENTED | not a project goal |
 
@@ -125,11 +125,11 @@ build is a compatibility mode and is labelled as not isolated.
   login. Recovery and custom partitioning do not exist.
 - **Fixed desktop.** 1280 x 800 default; 1024 x 768 also passes the smoke
   scenario. Runtime mode changes and other resolutions are untested.
-- **Bounded document and image support.** PDF is a deliberate subset; JPEG is
-  baseline sequential only; PNG is 8-bit non-interlaced; BMP is uncompressed
-  24/32-bit.
-- **Bounded web support.** The project browser is not a modern-site guarantee and
-  does not enforce CORS or mixed content.
+- **Bounded document and image support.** PDF is a deliberate subset and reads
+  baseline JPEG only; the Image Viewer reads baseline and progressive JPEG; PNG
+  is 8-bit non-interlaced; BMP is uncompressed 24/32-bit.
+- **Bounded web support.** The project browser is not a modern-site guarantee.
+  It checks CORS on script requests but does not block mixed content.
 - **No crash-consistency claim.** Normal reboot persistence is proven; power-loss
   and torn-sector behaviour is not.
 - **Legacy build differs.** `--legacy` runs kernel-hosted apps without isolation;
@@ -144,20 +144,25 @@ inventory is [FEATURE_COMPLETENESS.md](FEATURE_COMPLETENESS.md).
 | Gate | Result | Evidence |
 | --- | --- | --- |
 | `cargo xtask build` | PASS | kernel ELF |
-| `cargo xtask test` (host) | **815 passed, 0 failed** | `build/phase80-test.log` |
-| `cargo xtask ux --tcg --mem 512` | **399 checks, 0 failed**, including the second boot | `build/phase80-ux.log`, run `debug-tcg-512m-ux-disk128m-run72` |
-| `cargo xtask apps --tcg --mem 512` | **68 checks, 0 failed** | `build/phase80-apps.log` |
-| `cargo xtask image` | PASS | `build/phase80-image.log` |
-| `python scripts/check_branding.py` | **PASS**, 0 findings | Audits every live file name and content; contents under `docs/evidence/` are exempt as immutable provenance, while those names are still checked |
+| `cargo xtask test` (host) | **875 passed, 0 failed**, 29 suites | `build/final-tests3.log` |
+| `cargo xtask ux --tcg --mem 1024` | **414 checks, 0 failed, 0 blocked**, including the second boot | `build/final-ux.log`, run `debug-tcg-1024m-ux-disk128m-run11` |
+| `cargo xtask glasscheck --tcg --mem 1024` | **240 comparisons, 0 mismatches** | `build/glasscheck-final4.log` |
+| `cargo xtask apps --tcg --mem 1024` | **68 checks, 0 failed** | `build/final-apps.log` |
+| `cargo xtask smoke --tcg --mem 1024` | **101 checks, 0 failed**, legacy desktop | `build/final-smoke.log` |
+| `cargo xtask shots --tcg --mem 1024` | **44 checks, 0 failed** | `build/final-shots2.log`, run `debug-tcg-1024m-shots-disk128m-run13` |
+| `cargo xtask install-test --tcg --mem 1024` | **55 checks, 0 failed**, including legacy-home migration | `build/final-installer4.log`, run `installer-debug-tcg-1024m-run2-run3-run4-run5-run6` |
+| `cargo xtask image` | PASS | `build/final-image.log` |
+| `cargo fmt --all -- --check` | PASS | no diff |
+| `python scripts/check_branding.py` | **PASS**, 0 findings in 7,427 files | Audits every live file name and content; contents under `docs/evidence/` are exempt as immutable provenance, while those names are still checked |
 
 Boot artifacts from the validated image:
 
 | Artifact | Size |
 | --- | --- |
-| Boot ELF | 3,129,160 bytes |
-| initramfs | 1,552,896 bytes (1,516 KiB) |
-| `MODULE_BUDGET_KIB` | 2,856 KiB, unchanged (1,340 KiB headroom) |
-| Boot payload | 4,572 KiB |
+| Boot ELF | 3,137,400 bytes |
+| initramfs | 1,585,152 bytes (1,548 KiB) |
+| `MODULE_BUDGET_KIB` | 2,856 KiB, unchanged (1,308 KiB headroom) |
+| Boot payload | 4,611 KiB |
 | Disk image | 66 MiB |
 
 The branding exemption is narrow: retained evidence is not rewritten, and a
@@ -165,8 +170,9 @@ deliberate old-name occurrence in a live file still fails the audit.
 
 The UX gate drives the real Pictures folder through Files and asserts the
 thumbnail log for PNG, JPEG, BMP and corrupt/unsupported files, then opens those
-files in the Image Viewer. Phase 80 evidence, serial lines and hashes:
-`docs/evidence/phase80-files-thumbnails/`.
+files in the Image Viewer. It also covers Terminal, Notes, the PDF reader,
+StoatSheet, window management and settings across two boots. The serial log and
+screenshots are retained in the run directory named above.
 
 Reproduce the current snapshot:
 
@@ -174,8 +180,9 @@ Reproduce the current snapshot:
 cargo xtask build
 cargo xtask test
 cargo xtask image
-cargo xtask ux --tcg --mem 512
-cargo xtask apps --tcg --mem 512
+cargo xtask ux --tcg --mem 1024
+cargo xtask apps --tcg --mem 1024
+cargo xtask glasscheck --tcg --mem 1024
 ```
 
 Passing gates prove only the configuration they ran in. Host compilation is not

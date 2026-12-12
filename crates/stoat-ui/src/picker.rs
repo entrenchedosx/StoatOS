@@ -101,10 +101,6 @@ impl FilePicker {
         &self.entries
     }
 
-    pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
-    }
-
     pub fn mode(&self) -> PickerMode {
         self.mode
     }
@@ -556,10 +552,10 @@ mod tests {
         let fs = fake();
         let mut p = FilePicker::new(&fs, PickerMode::OpenFile, "/home/stoat", &[]);
         assert_eq!(p.confirm(&fs), PickerEvent::Changed);
-        assert!(p.error().unwrap().contains("Type or choose"));
+        assert!(p.error.as_deref().unwrap().contains("Type or choose"));
         type_text(&mut p, &fs, "nope.txt");
         assert_eq!(p.on_key(&fs, key(Key::Enter, None)), PickerEvent::Changed);
-        assert!(p.error().unwrap().contains("does not exist"));
+        assert!(p.error.as_deref().unwrap().contains("does not exist"));
         p.name.field.set_text("a.txt");
         assert_eq!(p.on_key(&fs, key(Key::Enter, None)), PickerEvent::Chosen(String::from("/home/stoat/a.txt")));
         // A UTF-8 name round-trips exactly.
@@ -595,7 +591,7 @@ mod tests {
         let mut p = FilePicker::new(&fs, PickerMode::OpenFile, "/home/stoat", &[]);
         assert!(!p.navigate(&fs, "/does/not/exist"));
         assert_eq!(p.dir(), "/home/stoat", "a failed navigation leaves the folder as it was");
-        assert!(p.error().unwrap().contains("not a folder"));
+        assert!(p.error.as_deref().unwrap().contains("not a folder"));
         // Climbing past the root is clamped by path normalisation.
         assert!(p.navigate(&fs, "../../../.."));
         assert_eq!(p.dir(), "/");
@@ -607,10 +603,10 @@ mod tests {
         let mut p = FilePicker::new(&fs, PickerMode::SaveFile, "/home/stoat", &["txt"]);
         p.name.field.set_text("new.png");
         assert_eq!(p.confirm(&fs), PickerEvent::Changed);
-        assert!(p.error().unwrap().contains(".txt"));
+        assert!(p.error.as_deref().unwrap().contains(".txt"));
         p.name.field.set_text("a.txt");
         assert_eq!(p.confirm(&fs), PickerEvent::Changed, "an existing file needs a second Enter");
-        assert!(p.error().unwrap().contains("already exists"));
+        assert!(p.error.as_deref().unwrap().contains("already exists"));
         assert_eq!(p.confirm(&fs), PickerEvent::Chosen(String::from("/home/stoat/a.txt")));
         p.name.field.set_text("fresh.txt");
         assert_eq!(p.confirm(&fs), PickerEvent::Chosen(String::from("/home/stoat/fresh.txt")));
@@ -634,7 +630,7 @@ mod tests {
         assert_eq!(p.on_key(&fs, shift_enter), PickerEvent::Chosen(String::from("/home/stoat/Docs")));
         p.name.field.set_text("a.txt");
         assert_eq!(p.confirm(&fs), PickerEvent::Changed);
-        assert!(p.error().unwrap().contains("not a folder"));
+        assert!(p.error.as_deref().unwrap().contains("not a folder"));
     }
 
     #[test]

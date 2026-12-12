@@ -132,10 +132,6 @@ pub struct Message {
 }
 
 impl Message {
-    pub fn is_control(&self) -> bool {
-        self.opcode & 0x8 != 0
-    }
-
     pub fn close_code(&self) -> Option<u16> {
         if self.opcode != OP_CLOSE || self.payload.len() < 2 {
             return None;
@@ -316,11 +312,7 @@ pub struct Open {
 fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     head.lines().find_map(|line| {
         let (key, value) = line.split_once(':')?;
-        if key.trim().eq_ignore_ascii_case(name) {
-            Some(value.trim())
-        } else {
-            None
-        }
+        if key.trim().eq_ignore_ascii_case(name) { Some(value.trim()) } else { None }
     })
 }
 
@@ -355,12 +347,6 @@ pub fn handshake_response(head: &[u8], key: &str, requested: &[String]) -> Resul
         return Err(format!("the server selected an unrequested subprotocol: {protocol}"));
     }
     Ok(Open { protocol, leftover: head[end + 4..].to_vec() })
-}
-
-/// Fills a fixed buffer from a deterministic source. The caller supplies bytes
-/// from the kernel generator; tests use a fixed mask.
-pub fn mask_from(bytes: &[u8; 4]) -> [u8; 4] {
-    *bytes
 }
 
 /// A close frame payload with the status code and an optional short reason.

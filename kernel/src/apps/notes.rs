@@ -423,7 +423,7 @@ impl Notes {
                 self.scroll_sub = 0;
                 self.focus = Focus::Editor;
                 self.armed = None;
-                self.set_status(Tone::Ok, format!("Opened {full}"));
+                self.set_status(Tone::Ok, format!("Opened {}", full.rsplit('/').next().unwrap_or(&full)));
                 crate::log::info!("notes", "opened {full} ({} bytes) hash={:#x}", bytes.len(), content_hash(&bytes));
             }
             Err(e) => self.set_status(Tone::Error, format!("Couldn't open {full}: {}", e.reason())),
@@ -1751,22 +1751,17 @@ impl Notes {
         widgets::button(canvas, layout.open, "Open", ButtonKind::Normal, state(Target::Open), theme);
         widgets::button(canvas, layout.save, "Save", ButtonKind::Primary, state(Target::Save), theme);
         let caret_byte = self.path_text.char_indices().nth(self.path_caret).map_or(self.path_text.len(), |(i, _)| i);
+        let path_focused = self.focus == Focus::Path && ctx.focused;
         widgets::text_input(
             canvas,
             layout.path,
             &self.path_text,
             "/path/to/file",
             Some(caret_byte),
-            self.focus == Focus::Path && ctx.focused && self.blink,
+            (path_focused && self.path_selected).then_some((0, self.path_text.len())),
+            path_focused && self.blink,
             theme,
         );
-        if self.path_selected && self.focus == Focus::Path {
-            canvas.fill_rounded_rect(
-                layout.path.inset_xy(metrics::SPACE_2, metrics::SPACE_1),
-                metrics::RADIUS_XS,
-                theme.accent.with_alpha(65),
-            );
-        }
 
         // Editor.
         let editor = layout.editor;
@@ -1809,7 +1804,7 @@ impl Notes {
             };
 
             if line == cursor.line && selection.is_none() && (!self.wrap || sub_of_line == cursor_sub) {
-                view.fill_rect(Rect::new(gutter + 1, y, editor.w - gutter - 1, line_h), Color::WHITE.with_alpha(9));
+                view.fill_rect(Rect::new(gutter + 1, y, editor.w - gutter - 1, line_h), theme.accent.with_alpha(14));
             }
             // Other matches of the search, in the rows on screen only.
             if self.bar != Bar::Closed && !self.find.is_empty() {
@@ -1977,8 +1972,8 @@ impl Notes {
         if self.close_dialog {
             canvas.fill_rect(canvas.bounds(), Color::BLACK.with_alpha(150));
             let (dialog, buttons) = self.close_dialog_rects();
-            canvas.fill_rect(dialog, palette::surface_raised());
-            canvas.stroke_rect(dialog, 1, palette::border_strong());
+            canvas.fill_rounded_rect(dialog, metrics::RADIUS_MD, palette::surface_raised());
+            canvas.stroke_rounded_rect(dialog, metrics::RADIUS_MD, 1, palette::border_strong());
             canvas.draw_text_in(
                 Fonts::BODY,
                 Rect::new(dialog.x + 18, dialog.y + 14, 304, 28),
@@ -2014,13 +2009,17 @@ impl Notes {
         canvas.fill_rect(layout.bar, palette::surface_raised());
         canvas.hline(0, layout.bar.bottom() - 1, layout.bar.w, palette::border());
         let field = |canvas: &mut Canvas, rect: Rect, f: &Field, placeholder: &str, focused: bool| {
-            if let Some((lo, hi)) = f.selection() {
-                let face = Fonts::BODY;
-                let x0 = rect.x + 10 + face.text_width(&f.text[..lo]);
-                let x1 = rect.x + 10 + face.text_width(&f.text[..hi]);
-                canvas.fill_rect(Rect::new(x0, rect.y + 6, (x1 - x0).min(rect.w - 20).max(0), rect.h - 12), theme.accent.with_alpha(70));
-            }
-            widgets::text_input(canvas, rect, &f.text, placeholder, Some(f.caret), focused && ctx.focused && self.blink, theme);
+            let focused = focused && ctx.focused;
+            widgets::text_input(
+                canvas,
+                rect,
+                &f.text,
+                placeholder,
+                Some(f.caret),
+                focused.then(|| f.selection()).flatten(),
+                focused && self.blink,
+                theme,
+            );
         };
         let plain = Interaction::new(false, false);
         match self.bar {

@@ -21,9 +21,9 @@ use stoat_input::keymap;
 use stoat_input::mouse::{Buttons, Pointer, PointerKind, RawMouse};
 use stoat_input::{InputEvent, KeyEvent, Modifiers};
 
+use crate::drivers::bounds;
 use crate::drivers::dma::DmaBuffer;
 use crate::input;
-use crate::drivers::bounds;
 use crate::pci::{self, Bar, Claim as PciClaim};
 use crate::sync::SpinLock;
 
@@ -573,11 +573,7 @@ impl Controller {
         let code = event[2] >> 24;
         let slot = (event[3] >> 24) as u8;
         if code != COMPLETION_SUCCESS || slot == 0 || slot > self.max_slots {
-            crate::log::warn!(
-                "xhci",
-                "Enable Slot failed: completion={code} slot={slot} max_slots={}",
-                self.max_slots
-            );
+            crate::log::warn!("xhci", "Enable Slot failed: completion={code} slot={slot} max_slots={}", self.max_slots);
             return None;
         }
         Some(slot)

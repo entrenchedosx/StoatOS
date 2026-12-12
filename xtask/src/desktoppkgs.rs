@@ -40,34 +40,10 @@ pub struct App {
 }
 
 pub const APPS: &[App] = &[
-    App {
-        binary: "stoat-browser",
-        id: "stoat-browser",
-        name: "Browser",
-        description: "Browse the web",
-        associations: &[],
-    },
-    App {
-        binary: "stoat-help",
-        id: "stoat-help",
-        name: "Help",
-        description: "Shortcuts and how-to guides",
-        associations: &[],
-    },
-    App {
-        binary: "stoat-calculator",
-        id: "stoat-calculator",
-        name: "Calculator",
-        description: "Basic calculator",
-        associations: &[],
-    },
-    App {
-        binary: "stoat-about",
-        id: "stoat-about",
-        name: "About",
-        description: "Version, memory and storage",
-        associations: &[],
-    },
+    App { binary: "stoat-browser", id: "stoat-browser", name: "Browser", description: "Browse the web", associations: &[] },
+    App { binary: "stoat-help", id: "stoat-help", name: "Help", description: "Shortcuts and how-to guides", associations: &[] },
+    App { binary: "stoat-calculator", id: "stoat-calculator", name: "Calculator", description: "Basic calculator", associations: &[] },
+    App { binary: "stoat-about", id: "stoat-about", name: "About", description: "Version, memory and storage", associations: &[] },
 ];
 
 /// Applications published in the persistent repository but deliberately not

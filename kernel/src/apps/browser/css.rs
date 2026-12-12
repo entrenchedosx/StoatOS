@@ -3384,6 +3384,7 @@ pub fn apply_animations_to(style: &mut Style, keyframes: &[Keyframes], epoch_ms:
 }
 
 /// Applies every running animation to a complete cascaded style slice.
+#[cfg(test)]
 pub fn apply_animations(styles: &mut [Style], keyframes: &[Keyframes], epoch_ms: u64, now_ms: u64, viewport_w: f32) -> AnimationFrame {
     let mut total = AnimationFrame::default();
     for style in styles.iter_mut() {
@@ -4197,6 +4198,7 @@ impl<'a> SelectorIndex<'a> {
 
 /// Computes the style of every node with no hover or focus. Text nodes take
 /// their parent's style.
+#[cfg(test)]
 pub fn compute_styles(doc: &Document, author: &[Vec<Rule>], viewport_w: f32) -> Vec<Style> {
     compute_styles_with_state(doc, author, viewport_w, PseudoState::default())
 }

@@ -784,3 +784,24 @@ launcher, appears in the Apps window, opens through its `.c` association,
 updates, uninstalls, reinstalls and survives a reboot. The recorded boot ELF
 and initramfs hashes are identical before and after the cycle. Raw evidence is
 in `docs/evidence/phase68-decoupling/`.
+
+## Current product image (12 December 2026)
+
+The size policy and the budget did not change during the desktop overhaul; the
+image grew slightly.
+
+| | Value |
+| --- | ---: |
+| Product initramfs | **1,548 KiB** (1,585,152 bytes) |
+| Kernel boot ELF | **3,063 KiB** (3,137,400 bytes) |
+| Boot payload | **4,611 KiB** |
+| `MODULE_BUDGET_KIB` | **2,856 KiB, unchanged** |
+| Initramfs headroom | **1,308 KiB** |
+| Product image | **66 MiB** |
+
+`cargo xtask image` prints these values and proves every packed member still
+inflates to its original path and bytes. The last recorded `bootlimit` run was
+on the 1,480 KiB image (8 checks, 0 failed); it has not been re-run on this
+tree. The budget and the Limine behaviour behind it are unchanged, and the
+current image is 1,308 KiB below the budget, so no limit was raised to fit the
+overhaul.

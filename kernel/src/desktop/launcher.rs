@@ -13,17 +13,16 @@ use stoat_input::{Button, Key, KeyEvent, PointerEvent, PointerKind};
 use stoat_util::dockpins::PinRecord;
 
 use crate::apps::AppKind;
-use stoat_gfx::spring::{ONE, lerp, to_alpha};
+use stoat_gfx::spring::{ONE, lerp};
 
-use crate::ui::glass::{self, Touch};
 use crate::ui::icons::{self, Glyph};
-use crate::ui::theme::{Fonts, Theme, elevation, metrics, palette, surfaces};
+use crate::ui::theme::{Fonts, Theme, elevation, metrics, palette};
 use crate::ui::widgets::{ButtonKind, Interaction, button, separator};
 
 const WIDTH: i32 = 352;
 const PADDING: i32 = metrics::OVERLAY_PAD;
-const HEADER_H: i32 = 64;
-const ROW_H: i32 = 39;
+const HEADER_H: i32 = 66;
+const ROW_H: i32 = 42;
 const FOOTER_H: i32 = 50;
 const RADIUS: i32 = metrics::RADIUS_OVERLAY;
 const SHADOW_BLUR: i32 = elevation::OVERLAY_SHADOW_BLUR;
@@ -464,37 +463,28 @@ impl Launcher {
                 lerp(seed.h, self.panel.h, t),
             )
         };
-        let fade = to_alpha(t.max(ONE / 4));
         if t > ONE / 3 {
             let alpha = ((170 * t as i64) >> 16) as u8;
             outer.draw_shadow(
                 &self.shadow,
-                Point::new(self.panel.x, self.panel.y + 8),
+                Point::new(self.panel.x, self.panel.y + 6),
                 Color::rgba(0, 0, 0, alpha),
                 self.panel.inset(RADIUS),
             );
         }
-        glass::frost_faded(&mut outer, shown, RADIUS, surfaces::LAUNCHER, fade);
+        outer.fill_rounded_rect(shown, RADIUS, palette::surface_raised());
+        outer.stroke_rounded_rect(shown, RADIUS, 1, palette::border_strong());
         {
             let mut c = outer.clipped(shown);
 
-            // Header: the mark and product name on one line, the search field
-            // on the next. They must not overlap at any scale, so each gets its
-            // own band inside the header.
+            // Mark and product name on one line, the search field on the next.
             let header = Rect::new(self.panel.x + PADDING, self.panel.y + PADDING, WIDTH - 2 * PADDING, HEADER_H - 6);
-            icons::draw_logo(&mut c, Rect::new(header.x + 4, header.y + 3, 32, 32), theme);
-            c.draw_text(Fonts::TITLE, Point::new(header.x + 46, header.y + 2), "StoatOS", palette::text());
-            // A real search field, rather than a line of hint text: the whole
-            // header now says what the keyboard does and where typing goes.
-            let search = Rect::new(header.x + 4, header.y + 34, header.w - 8, 22);
-            c.fill_rounded_rect(search, metrics::CONTROL_RADIUS, Color::BLACK.with_alpha(38));
-            c.stroke_rounded_rect(
-                search,
-                metrics::CONTROL_RADIUS,
-                1,
-                if self.query.is_empty() { Color::WHITE.with_alpha(18) } else { theme.accent.with_alpha(150) },
-            );
-            let (cx, cy) = (search.x + 12, search.y + 11);
+            icons::draw_logo(&mut c, Rect::new(header.x + 2, header.y + 3, 24, 24), theme);
+            c.draw_text(Fonts::TITLE, Point::new(header.x + 34, header.y + 4), "StoatOS", palette::text());
+            let search = Rect::new(header.x, header.y + 34, header.w, 26);
+            c.fill_rounded_rect(search, metrics::CONTROL_RADIUS, palette::surface_sunken());
+            c.stroke_rounded_rect(search, metrics::CONTROL_RADIUS, 1, if self.query.is_empty() { palette::border() } else { theme.accent });
+            let (cx, cy) = (search.x + 12, search.y + 13);
             c.stroke_circle_fx(cx * 16 + 8, cy * 16 + 8, 5 * 16, 16, palette::text_faint());
             c.stroke_line(Point::new(cx + 4, cy + 4), Point::new(cx + 7, cy + 7), 1, palette::text_faint());
             c.draw_text_in(
@@ -512,11 +502,10 @@ impl Launcher {
             for (visible, (i, kind)) in self.matches.iter().enumerate().skip(self.scroll).take(rows).enumerate() {
                 let row = self.row_rect(visible);
                 if self.hover == Some(Item::App(i)) {
-                    c.fill_rounded_rect(row, metrics::RADIUS_LG, theme.accent.with_alpha(30));
-                    c.stroke_rounded_rect(row, metrics::RADIUS_LG, 1, theme.accent.with_alpha(90));
-                    c.fill_rounded_rect(Rect::new(row.x, row.y + 7, 3, row.h - 14), 1, theme.accent);
+                    c.fill_rounded_rect(row, metrics::RADIUS_SM, theme.accent.with_alpha(26));
+                    c.fill_rect(Rect::new(row.x, row.y + 6, 2, row.h - 12), theme.accent);
                 }
-                let icon_rect = Rect::new(row.x + 10, row.y + (row.h - 32) / 2, 32, 32);
+                let icon_rect = Rect::new(row.x + 10, row.y + (row.h - 28) / 2, 28, 28);
                 match kind {
                     Entry::Installed { icon: Some(icon), .. } => icons::draw_rgba(&mut c, icon.width, icon.height, &icon.rgba, icon_rect),
                     _ => icons::draw_app_icon(&mut c, kind.icon(), icon_rect, theme),
@@ -525,18 +514,18 @@ impl Launcher {
                 // Package descriptions can be any length. Clip them to the
                 // space this row actually owns instead of running under the
                 // Pinned tag and the panel edge.
-                let text_w = (row.right() - (row.x + 54) - if pinned { 58 } else { 4 }).max(40);
-                c.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(row.x + 54, row.y + 3, text_w, 16), Align::Left, kind.name(), palette::text());
+                let text_w = (row.right() - (row.x + 48) - if pinned { 58 } else { 4 }).max(40);
+                c.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(row.x + 48, row.y + 5, text_w, 16), Align::Left, kind.name(), palette::text());
                 c.draw_text_in(
                     Fonts::SMALL,
-                    Rect::new(row.x + 54, row.y + 20, text_w, 14),
+                    Rect::new(row.x + 48, row.y + 23, text_w, 14),
                     Align::Left,
                     kind.description(),
                     palette::text_dim(),
                 );
                 if pinned {
                     let tag = Rect::new(row.right() - 54, row.y + (row.h - 18) / 2, 46, 18);
-                    c.fill_rounded_rect(tag, metrics::RADIUS_SM, theme.accent.with_alpha(60));
+                    c.fill_rounded_rect(tag, metrics::RADIUS_SM, theme.accent.with_alpha(54));
                     c.draw_text_in(Fonts::CAPTION, tag, stoat_gfx::font::Align::Center, "Pinned", palette::text());
                 }
             }
@@ -569,6 +558,5 @@ impl Launcher {
             icons::draw_glyph(&mut c, Glyph::Restart, Rect::new(r.x + 12, r.y + 9, 16, 16), palette::text_dim(), theme);
             icons::draw_glyph(&mut c, Glyph::Power, Rect::new(s.x + 12, s.y + 9, 16, 16), palette::danger(), theme);
         }
-        glass::light(&mut outer, shown, RADIUS, surfaces::LAUNCHER, Touch { dim: 255 - fade, ..Touch::default() });
     }
 }

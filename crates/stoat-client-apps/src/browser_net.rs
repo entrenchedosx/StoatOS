@@ -14,12 +14,6 @@ use alloc::vec::Vec;
 
 use crate::tls::{self, Io, IoRead, Tls};
 
-pub enum Recv {
-    Data(usize),
-    Pending,
-    Closed,
-}
-
 const SOCKET: usize = 73;
 const CONNECT: usize = 75;
 const SEND: usize = 78;
@@ -274,15 +268,16 @@ impl Connection {
         }
     }
 
-    pub fn recv(&mut self, buffer: &mut [u8]) -> Result<Recv, String> {
+    /// Reads what is available: `Some(0)` is end of stream, `None` would block.
+    pub fn recv(&mut self, buffer: &mut [u8]) -> Result<Option<usize>, String> {
         let result = match self.tls.as_mut() {
             Some(tls) => tls.read(&mut self.tcp, buffer)?,
             None => self.tcp.read(buffer)?,
         };
         Ok(match result {
-            IoRead::Data(n) => Recv::Data(n),
-            IoRead::Pending => Recv::Pending,
-            IoRead::Closed => Recv::Closed,
+            IoRead::Data(n) => Some(n),
+            IoRead::Pending => None,
+            IoRead::Closed => Some(0),
         })
     }
 

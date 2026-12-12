@@ -222,7 +222,10 @@ pub fn parse_file_transfer(text: &str) -> Result<FileTransfer<'_>, FileTransferE
     if text.len() > MAX_FILE_TRANSFER_BYTES {
         return Err(FileTransferError::TooLarge);
     }
-    let rest = text.strip_prefix(FILE_TRANSFER_PREFIX).or_else(|| text.strip_prefix(LEGACY_FILE_TRANSFER_PREFIX)).ok_or(FileTransferError::Prefix)?;
+    let rest = text
+        .strip_prefix(FILE_TRANSFER_PREFIX)
+        .or_else(|| text.strip_prefix(LEGACY_FILE_TRANSFER_PREFIX))
+        .ok_or(FileTransferError::Prefix)?;
     let (operation, paths) = rest.split_once('\n').ok_or(FileTransferError::Count)?;
     let operation = match operation {
         "move" => TRANSFER_MOVE,

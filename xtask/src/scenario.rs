@@ -156,17 +156,40 @@ impl Driver<'_> {
 
     pub(crate) fn shot(&mut self, name: &str) -> Result<Screenshot> {
         // A navigation logs its title as soon as layout finishes, before the
-        // compositor has presented the new frame. Capturing immediately can
-        // read the previous page (which made pixel probes flaky under TCG).
-        // Wait for one fresh present, then give it a moment to settle.
+        // compositor has presented the new frame. Wait for a fresh present, then
+        // for the compositor to go quiet: no animation, scroll or client repaint
+        // may still be in flight. Pausing the VM for the dumps removes the last
+        // race, where a paint could update the framebuffer during the capture.
         let mark = self.mark();
         let _ = self.guest.wait_after(mark, "desktop: compose:", Duration::from_secs(5));
-        std::thread::sleep(Duration::from_millis(400));
+        self.wait_for_settled();
         let ppm = self.shots.join(format!("{name}.ppm"));
-        self.qmp.screendump(&ppm, "ppm")?;
-        self.qmp.screendump(&self.shots.join(format!("{name}.png")), "png")?;
-        std::thread::sleep(Duration::from_millis(400));
+        self.qmp.stop()?;
+        let dumped = self.qmp.screendump(&ppm, "ppm").and_then(|_| self.qmp.screendump(&self.shots.join(format!("{name}.png")), "png"));
+        let resumed = self.qmp.cont();
+        dumped?;
+        resumed?;
         Screenshot::load(&ppm)
+    }
+
+    /// Waits until no new composition has started for a quiet interval. The
+    /// desktop only composes when something is damaged, so silence means the
+    /// launcher fade, a scroll and a client repaint have all finished.
+    fn wait_for_settled(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let mut seen = self.guest.log().len();
+        let mut quiet_since = Instant::now();
+        while Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            let log = self.guest.log();
+            if log.get(seen..).is_some_and(|tail| tail.lines().any(|line| line.contains("desktop: compose:"))) {
+                quiet_since = Instant::now();
+            }
+            seen = log.len();
+            if quiet_since.elapsed() >= Duration::from_millis(600) {
+                break;
+            }
+        }
     }
 
     /// Moves the pointer to an absolute position: pin it in the top-left
@@ -382,7 +405,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     // ---- mouse: launcher ----
     let mark = d.mark();
     d.click_at(d.layout.launcher_button)?;
-    d.expect("mouse: clicking the taskbar button opens the launcher", mark, "launcher opened");
+    d.expect("mouse: clicking the dock launcher opens the launcher", mark, "launcher opened");
     let launcher = d.shot("03-launcher")?;
     d.report.check("launcher menu painted", terminal.diff_pixels(&launcher) > 20_000, "");
 
@@ -459,8 +482,8 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
 
     // ---- Files: create and delete a folder from the keyboard ----
     let mark = d.mark();
-    d.click_at(crate::scenario02::task_point(&d, 2)?)?;
-    d.expect("taskbar button focuses the Files window", mark, "focus window 2");
+    d.click_at(crate::scenario02::dock_point(&d, 2)?)?;
+    d.expect("dock entry focuses the Files window", mark, "focus window 2");
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "n"], 20)?;
     d.qmp.type_text("tmpdir")?;
@@ -482,12 +505,12 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let mark = d.mark();
     d.click_at(d.title_button(top, 2)?)?;
     d.expect("minimise button hides the window", mark, &format!("minimize window {top}"));
-    let task_center = crate::scenario02::task_point(&d, top)?;
+    let task_center = crate::scenario02::dock_point(&d, top)?;
     d.click_at(task_center)?;
-    d.expect("taskbar button restores the minimised window", mark, &format!("restore window {top}"));
+    d.expect("dock entry restores the minimised window", mark, &format!("restore window {top}"));
     let taskbar = d.shot("05-taskbar")?;
     d.report.check(
-        "taskbar shows one button per window",
+        "taskbar shows one entry per running application",
         taskbar.contains_color(150, (d.layout.taskbar_y + 8) as usize, 1000, (d.layout.taskbar_y + 12) as usize, [0x22, 0x25, 0x2B], 24),
         "",
     );
@@ -531,11 +554,15 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect("close button closes the window", mark, &format!("close window {settings}"));
 
     // ---- About shows live system information ----
+    // Package-backed built-ins are listed after the remaining built-in rows,
+    // so find this one through the search field instead of a fixed row index.
     let mark = d.mark();
     d.click_at(d.layout.launcher_button)?;
-    let about_row = (d.layout.launcher_row0.0, d.layout.launcher_row0.1 + 4 * d.layout.launcher_row_pitch);
-    d.click_at(about_row)?;
-    d.expect("launcher opens System Information", mark, "launcher: open System Information");
+    d.expect("launcher reopens for System Information", mark, "desktop: launcher opened");
+    d.qmp.type_text("about")?;
+    std::thread::sleep(Duration::from_millis(150));
+    d.qmp.send_key(&["ret"], 20)?;
+    d.expect("launcher opens System Information", mark, "launcher: open installed app stoat-about");
     let about = d.shot("08-about")?;
     d.report.check("About window painted", themed.diff_pixels(&about) > 30_000, "");
 

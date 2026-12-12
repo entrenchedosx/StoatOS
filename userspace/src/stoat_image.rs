@@ -4,7 +4,7 @@ extern crate alloc;
 stoat_rt::entry!(main);
 extern "C" fn main() -> ! {
     use alloc::boxed::Box;
-    use stoat_client_apps::apps::{image_viewer::ImageViewer, AppKind};
+    use stoat_client_apps::apps::{AppKind, image_viewer::ImageViewer};
 
     stoat_client_apps::runner::run_app_choice(|argument| {
         if let Some(path) = argument.and_then(|value| value.strip_prefix("pdf:")) {

@@ -4,9 +4,6 @@
 #![no_std]
 #![no_main]
 
-#[path = "gui_probe_support.rs"]
-mod support;
-
 use stoat_rt::{
     self as rt,
     protocol::{CreateSpec, event_kind},

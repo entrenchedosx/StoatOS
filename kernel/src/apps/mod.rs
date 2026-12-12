@@ -26,6 +26,7 @@ pub mod remote;
 #[cfg(feature = "security-edition")]
 pub mod security_tools;
 pub mod settings;
+#[cfg(feature = "legacy-desktop")]
 pub mod status;
 pub mod terminal;
 
@@ -334,7 +335,7 @@ impl AppKind {
             Self::Browser => Size::new(520, 360),
             Self::Installer => Size::new(520, 380),
             Self::Calculator => Size::new(280, 380),
-            Self::Help => Size::new(560, 320),
+            Self::Help => Size::new(560, 380),
             Self::Code => Size::new(560, 360),
             Self::External => Size::new(320, 240),
             Self::ImageViewer => Size::new(360, 280),
@@ -355,7 +356,17 @@ impl AppKind {
             Self::Notes => Box::new(notes::Notes::new(arg)),
             Self::Settings => Box::new(settings::SettingsApp::new()),
             Self::About => Box::new(about::About::new()),
-            Self::Status => Box::new(status::Status::new()),
+            Self::Status => {
+                #[cfg(feature = "legacy-desktop")]
+                {
+                    Box::new(status::Status::new())
+                }
+                #[cfg(not(feature = "legacy-desktop"))]
+                {
+                    // `Wm::open` launches stoat-processes in Ring 3.
+                    unreachable!("the product launches stoat-processes in Ring 3")
+                }
+            }
             Self::Browser => {
                 #[cfg(feature = "legacy-desktop")]
                 {

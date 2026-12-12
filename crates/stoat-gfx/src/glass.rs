@@ -104,14 +104,6 @@ impl GlassScratch {
         }
         true
     }
-
-    /// Makes room for `records` band entries. Returns false when the memory
-    /// cannot be had, in which case the caller falls back to plain frost.
-    #[allow(dead_code)]
-    pub(crate) fn prepare_band(&mut self, records: usize) -> bool {
-        self.band.clear();
-        records <= MAX_BAND && self.band.try_reserve(records).is_ok()
-    }
 }
 
 #[inline]
@@ -362,8 +354,16 @@ mod tests {
     use super::*;
     use crate::canvas::Surface;
 
-    const PARAMS: GlassParams =
-        GlassParams { shift: 2, radius: 2, passes: 2, tint: Color::rgba(0, 0, 0, 0), adapt: 0, max_tint: 0, saturation: 256, contrast: 256 };
+    const PARAMS: GlassParams = GlassParams {
+        shift: 2,
+        radius: 2,
+        passes: 2,
+        tint: Color::rgba(0, 0, 0, 0),
+        adapt: 0,
+        max_tint: 0,
+        saturation: 256,
+        contrast: 256,
+    };
 
     fn checker(w: i32, h: i32) -> Surface {
         let mut s = Surface::new(w, h);

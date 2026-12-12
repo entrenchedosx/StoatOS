@@ -118,7 +118,6 @@ pub enum Item {
         origin: (f32, f32),
         opacity: f32,
         fixed: bool,
-        z: i32,
         /// Element that owns this layer, used to resample an animation without
         /// rebuilding the whole document layout.
         node: usize,
@@ -375,6 +374,7 @@ fn source_url(base: Option<&Url>, raw: &str) -> String {
 }
 
 /// Lays out `doc` for a viewport of `width` pixels.
+#[cfg(test)]
 pub fn layout(doc: &Document, styles: &[Style], width: i32, height: i32) -> Layout {
     layout_with_base(doc, styles, width, height, None)
 }
@@ -1498,7 +1498,10 @@ impl<'a> Ctx<'a> {
                     let cs = &self.styles[child];
                     let block = matches!(doc.nodes[child].kind, NodeKind::Element { .. })
                         && !matches!(cs.display, Display::Inline | Display::InlineBlock | Display::None)
-                        && !matches!(doc.tag(child), Some("img" | "input" | "button" | "select" | "textarea" | "svg" | "canvas" | "audio" | "video"));
+                        && !matches!(
+                            doc.tag(child),
+                            Some("img" | "input" | "button" | "select" | "textarea" | "svg" | "canvas" | "audio" | "video")
+                        );
                     let margins = round(cs.margin[1] + cs.margin[3]);
                     if block {
                         best = best.max(inline_sum);
@@ -2229,7 +2232,6 @@ fn build_range(
                 origin: rec.origin,
                 opacity: rec.opacity,
                 fixed: rec.fixed,
-                z: rec.z,
                 node: rec.node,
                 animated: rec.animated,
                 has_animated,

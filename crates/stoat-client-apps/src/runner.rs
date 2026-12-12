@@ -67,6 +67,7 @@ fn dispatch(app: &mut dyn App, event: AppEvent, settings: &mut Settings, submitt
 /// linker keeps only that application: going through `AppKind::create` would
 /// pull every application into every executable.
 pub fn run_app<A: App + 'static>(kind: AppKind, make: impl FnOnce(Option<&str>) -> A) -> ! {
+    apply_appearance();
     let argument = launch_argument();
     run_boxed(kind, Box::new(make(argument.as_deref())), argument)
 }
@@ -78,6 +79,7 @@ pub fn run_app_with<F>(kind: AppKind, make: F) -> !
 where
     F: FnOnce(Option<&str>) -> Box<dyn App>,
 {
+    apply_appearance();
     let argument = launch_argument();
     run_boxed(kind, make(argument.as_deref()), argument)
 }
@@ -90,6 +92,7 @@ pub fn run_app_choice<F>(make: F) -> !
 where
     F: FnOnce(Option<&str>) -> (AppKind, Box<dyn App>),
 {
+    apply_appearance();
     let argument = launch_argument();
     let (kind, app) = make(argument.as_deref());
     run_boxed(kind, app, argument)
@@ -97,9 +100,16 @@ where
 
 /// Executes the existing application implementation entirely in Ring 3.
 pub fn run(kind: AppKind) -> ! {
+    apply_appearance();
     let argument = launch_argument();
     let app = kind.create(argument.as_deref());
     run_boxed(kind, app, argument)
+}
+
+/// Applies appearance before a constructor builds themed content. The browser
+/// styles its start page from the palette while parsing, before the first paint.
+fn apply_appearance() {
+    let _ = fetch_settings().theme();
 }
 
 fn run_boxed(kind: AppKind, app: Box<dyn App>, _argument: Option<String>) -> ! {

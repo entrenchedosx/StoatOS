@@ -48,22 +48,22 @@ pub mod palette {
     }
 
     colors! {
-        surface, SURFACE: 0x232b27, 0xf1eee5;
-        surface_sunken, SURFACE_SUNKEN: 0x18201c, 0xe5e3da;
-        surface_raised, SURFACE_RAISED: 0x2d3731, 0xfbf8ee;
-        surface_hover, SURFACE_HOVER: 0x35423a, 0xdce6db;
-        surface_pressed, SURFACE_PRESSED: 0x435248, 0xc8d8cc;
-        border, BORDER: 0x454f46, 0xb0bcb1;
-        border_strong, BORDER_STRONG: 0x657269, 0x778b80;
-        text, TEXT: 0xf4efe4, 0x1a2d25;
-        text_dim, TEXT_DIM: 0xc2c9bb, 0x3f5148;
-        text_faint, TEXT_FAINT: 0x9ea99f, 0x4c6057;
-        danger, DANGER: 0xf38d80, 0x922e25;
-        success, SUCCESS: 0xa7cca7, 0x326d48;
-        warning, WARNING: 0xe3b341, 0x8a5c00;
-        selection, SELECTION: 0x6aa9da, 0x3d7fae;
-        selection_hi, SELECTION_HI: 0x8ccbfa, 0x1f5d86;
-        knob, KNOB: 0xe4e7ec, 0xffffff;
+        surface, SURFACE: 0x1d231f, 0xf4f0e5;
+        surface_sunken, SURFACE_SUNKEN: 0x141914, 0xe7e2d6;
+        surface_raised, SURFACE_RAISED: 0x262d27, 0xfcf9ef;
+        surface_hover, SURFACE_HOVER: 0x303831, 0xe2e6dc;
+        surface_pressed, SURFACE_PRESSED: 0x3b443c, 0xccd8cc;
+        border, BORDER: 0x3c443d, 0xb1bab0;
+        border_strong, BORDER_STRONG: 0x5c665d, 0x74847a;
+        text, TEXT: 0xf1ebde, 0x1a221c;
+        text_dim, TEXT_DIM: 0xbfc6b9, 0x46534a;
+        text_faint, TEXT_FAINT: 0x8d988e, 0x5c6a60;
+        danger, DANGER: 0xd97a6e, 0x922e25;
+        success, SUCCESS: 0x94b894, 0x326d48;
+        warning, WARNING: 0xd9ac52, 0x8a5c00;
+        selection, SELECTION: 0x4f7f6d, 0x3f6f5d;
+        selection_hi, SELECTION_HI: 0x6c9c88, 0x2a584a;
+        knob, KNOB: 0xf0f2ea, 0xffffff;
     }
 
     /// Terminal colours.
@@ -81,11 +81,10 @@ pub mod palette {
 pub mod chrome {
     use stoat_gfx::color::Color;
 
-    pub const TITLEBAR_MAXIMIZED: Color = Color::hex(0x242A34);
-    pub const CONTROL_CLOSE: Color = Color::hex(0xFF5F57);
-    pub const CONTROL_MAXIMIZE: Color = Color::hex(0x2ACB42);
-    pub const CONTROL_MINIMIZE: Color = Color::hex(0xFEBC2E);
-    pub const CONTROL_INACTIVE: Color = Color::hex(0x7D8594);
+    /// The close control is the one control that gains colour, and only under
+    /// the pointer. Every other chrome colour follows [`super::palette`].
+    pub const CONTROL_CLOSE_HOVER: Color = Color::hex(0xa9433a);
+    pub const CONTROL_CLOSE_PRESSED: Color = Color::hex(0x8e3730);
 
     pub const BOOT_GROUND: Color = Color::hex(0x17241e);
     pub const BOOT_INK: Color = Color::hex(0xf3eee0);
@@ -93,19 +92,6 @@ pub mod chrome {
     pub const PANIC_ACCENT: Color = Color::hex(0xF5A524);
     pub const PANIC_INK: Color = Color::hex(0xE8E9EC);
     pub const PANIC_DIM: Color = Color::hex(0x9AA0AB);
-}
-
-/// Syntax roles shared by code-editing surfaces. These are semantic colours,
-/// not a second app palette: a keyword reads the same in every editor.
-#[allow(dead_code)] // Part of the shared SDK surface; only editors consume it.
-pub mod syntax {
-    use stoat_gfx::color::Color;
-
-    pub const COMMENT: Color = Color::hex(0x7E8B9E);
-    pub const STRING: Color = Color::hex(0x9BD17F);
-    pub const NUMBER: Color = Color::hex(0xE0A458);
-    pub const KEYWORD: Color = Color::hex(0x8CB4F0);
-    pub const PREPROCESSOR: Color = Color::hex(0xC792EA);
 }
 
 /// Accent colour presets offered by Stoat Settings.
@@ -154,36 +140,27 @@ impl Default for Theme {
 /// `TITLE` for a window or page title, `BODY` for prose, `LABEL` for controls
 /// and `CAPTION` for secondary metadata. A role may be unused in the kernel
 /// binary and still be part of the shared SDK surface.
-#[allow(dead_code)]
 pub struct Fonts;
 
-#[allow(dead_code)]
 impl Fonts {
     pub const CAPTION: &'static FontFace = &fonts::INTER_REGULAR_11;
     pub const SMALL: &'static FontFace = &fonts::INTER_REGULAR_12;
     pub const BODY: &'static FontFace = &fonts::INTER_REGULAR_13;
     pub const BODY_MEDIUM: &'static FontFace = &fonts::INTER_SEMIBOLD_13;
-    pub const LARGE: &'static FontFace = &fonts::INTER_REGULAR_16;
     pub const HEADING: &'static FontFace = &fonts::INTER_SEMIBOLD_20;
-    pub const DISPLAY: &'static FontFace = &fonts::INTER_SEMIBOLD_40;
     pub const MONO_SMALL: &'static FontFace = &fonts::MONO_REGULAR_12;
     pub const MONO: &'static FontFace = &fonts::MONO_REGULAR_13;
 
-    /// Window, page and dialog title.
+    /// Page and dialog title.
     pub const TITLE: &'static FontFace = Self::HEADING;
     /// Section heading inside a page.
-    pub const SECTION: &'static FontFace = Self::HEADING;
+    pub const SECTION: &'static FontFace = &fonts::INTER_SEMIBOLD_16;
     /// Control label or a short emphasized line.
     pub const LABEL: &'static FontFace = Self::BODY_MEDIUM;
-    /// Strong body copy.
-    pub const STRONG: &'static FontFace = Self::BODY_MEDIUM;
-    /// Inline code and terminal text.
-    pub const CODE: &'static FontFace = Self::MONO;
 }
 
 /// Shared layout and material tokens, in framebuffer pixels. Individual steps
 /// are part of the SDK surface even when one binary does not use every one.
-#[allow(dead_code)]
 pub mod metrics {
     /// Four-pixel spacing scale. Use the smallest step that reads correctly;
     /// do not add a private value for one app.
@@ -191,71 +168,58 @@ pub mod metrics {
     pub const SPACE_2: i32 = 8;
     pub const SPACE_3: i32 = 12;
     pub const SPACE_4: i32 = 16;
-    pub const SPACE_5: i32 = 24;
-    pub const SPACE_6: i32 = 32;
     /// The common gutter, retained for existing callers.
     pub const SPACE: i32 = SPACE_2;
 
-    /// Corner radii, from a chip to a floating overlay.
-    pub const RADIUS_XS: i32 = 3;
-    pub const RADIUS_SM: i32 = 6;
-    pub const RADIUS_MD: i32 = 8;
-    pub const RADIUS_LG: i32 = 10;
-    pub const RADIUS_XL: i32 = 12;
-    pub const RADIUS_ICON: i32 = 11;
-    pub const RADIUS_OVERLAY: i32 = 14;
-    pub const RADIUS_PILL: i32 = 22;
+    /// Corner radii, from a chip to a floating overlay. The shell is a
+    /// precision tool, not a set of pebbles: corners are eased, never rounded
+    /// into pills.
+    pub const RADIUS_XS: i32 = 2;
+    pub const RADIUS_SM: i32 = 3;
+    pub const RADIUS_MD: i32 = 4;
+    pub const RADIUS_LG: i32 = 6;
+    pub const RADIUS_XL: i32 = 8;
+    pub const RADIUS_ICON: i32 = 3;
+    pub const RADIUS_OVERLAY: i32 = 6;
 
     pub const CONTROL_RADIUS: i32 = RADIUS_SM;
-    pub const WINDOW_RADIUS: i32 = RADIUS_LG;
-    pub const PANEL_HEIGHT: i32 = 30;
-    pub const ICON_APP: i32 = 32;
+    pub const WINDOW_RADIUS: i32 = RADIUS_MD;
+    pub const PANEL_HEIGHT: i32 = 32;
+    pub const ICON_APP: i32 = 30;
     pub const CONTROL_H: i32 = 32;
     pub const ROW_H: i32 = 28;
     pub const MENU_ROW_H: i32 = 28;
     pub const MENU_SEPARATOR_H: i32 = 9;
     pub const MENU_PAD: i32 = 4;
-    pub const MENU_MIN_W: i32 = 160;
 
     /// Page and section padding for app surfaces.
     pub const PAGE_MARGIN: i32 = 28;
     pub const DIALOG_PAD: i32 = 16;
     pub const OVERLAY_PAD: i32 = 10;
 
-    /// Compositor opacity of window surfaces over their frosted backdrop.
-    pub const ALPHA_WINDOW: u8 = 218;
-    pub const ALPHA_TERMINAL: u8 = 225;
+    /// Compositor opacity of window surfaces over their frosted backdrop. The
+    /// window reads as a solid tool; the material adds only a shallow depth.
+    pub const ALPHA_WINDOW: u8 = 244;
+    pub const ALPHA_TERMINAL: u8 = 248;
 }
 
 /// Elevation levels and the shadow reach an overlay must damage when it moves.
-#[allow(dead_code)]
 pub mod elevation {
-    pub const FLAT: u32 = 0;
     pub const RAISED: u32 = 96;
-    pub const WINDOW: u32 = 128;
-    pub const FLOATING: u32 = 192;
-    pub const OVERLAY: u32 = 256;
-    pub const DRAGGED: u32 = 384;
 
     /// How far outside a menu, launcher or tooltip its shadow reaches. This is
     /// also the area that must be repainted when the overlay moves.
-    pub const OVERLAY_SHADOW: i32 = 44;
+    pub const OVERLAY_SHADOW: i32 = 28;
     /// Precomputed shadow blur for the launcher's cached `BoxShadow`.
-    pub const OVERLAY_SHADOW_BLUR: i32 = 24;
+    pub const OVERLAY_SHADOW_BLUR: i32 = 14;
 }
 
 /// The glass material each surface class uses. Applications and the shell ask
 /// for a role such as `surfaces::MENU`, never for a raw `Material`.
-#[allow(dead_code)]
 pub mod surfaces {
     use crate::ui::glass::Material;
 
-    pub const WINDOW: Material = Material::Regular;
-    pub const PANEL: Material = Material::Dense;
     pub const DOCK: Material = Material::Clear;
-    pub const LAUNCHER: Material = Material::Frosted;
     pub const MENU: Material = Material::Smoked;
-    pub const DIALOG: Material = Material::Smoked;
-    pub const TOOLTIP: Material = Material::Regular;
     pub const NOTIFICATION: Material = Material::Regular;
 }

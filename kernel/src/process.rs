@@ -4481,9 +4481,7 @@ pub fn housekeeping() {
     let net_started = crate::time::tsc_now();
     crate::net::poll();
     #[cfg(feature = "bench")]
-    crate::bench::note_net(
-        crate::time::tsc_now().saturating_sub(net_started) / crate::time::tsc_per_us().max(1),
-    );
+    crate::bench::note_net(crate::time::tsc_now().saturating_sub(net_started) / crate::time::tsc_per_us().max(1));
     loop {
         let next = {
             let mut s = SCHEDULER.expect("scheduler").lock();
@@ -4609,8 +4607,7 @@ static CONTEXT_SWITCHES: core::sync::atomic::AtomicU64 = core::sync::atomic::Ato
 /// Whether the single desktop task is executing on each CPU. The allocator
 /// reads this without the scheduler lock to tell a desktop repaint's own
 /// allocations from another task allocating while it was preempted.
-static DESKTOP_ACTIVE: [AtomicBool; crate::arch::smp::MAX_CPUS] =
-    [const { AtomicBool::new(false) }; crate::arch::smp::MAX_CPUS];
+static DESKTOP_ACTIVE: [AtomicBool; crate::arch::smp::MAX_CPUS] = [const { AtomicBool::new(false) }; crate::arch::smp::MAX_CPUS];
 
 pub fn context_switches() -> u64 {
     CONTEXT_SWITCHES.load(Ordering::Relaxed)
@@ -4619,6 +4616,7 @@ pub fn context_switches() -> u64 {
 /// CPU microseconds consumed by the calling process group. Time spent while
 /// the task is not on a CPU is excluded, so a wall-clock stall can be split
 /// into running work and host scheduling.
+#[cfg(feature = "legacy-desktop")]
 pub fn cpu_time_us() -> u64 {
     let Some(scheduler) = SCHEDULER.get() else { return 0 };
     let s = scheduler.lock();
@@ -4635,6 +4633,7 @@ pub fn desktop_task_active() -> bool {
     DESKTOP_ACTIVE[crate::arch::smp::cpu_index()].load(Ordering::Relaxed)
 }
 
+#[cfg(feature = "legacy-desktop")]
 pub fn gui_snapshot() -> Vec<(u64, String)> {
     SCHEDULER
         .get()

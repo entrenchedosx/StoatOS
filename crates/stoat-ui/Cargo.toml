@@ -8,6 +8,9 @@ publish.workspace = true
 
 [features]
 desktop-wallpaper = []
+# The shared icon set carries the Security Tools icon only when the kernel
+# compiles that application.
+security-edition = []
 
 [dependencies]
 stoat-gfx = { path = "../stoat-gfx", features = ["jpeg"] }

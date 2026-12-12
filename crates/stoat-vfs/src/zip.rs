@@ -303,10 +303,7 @@ impl Zip {
             let local_offset = u32_at(&bytes, pos + 42)? as usize;
             let name_start = pos + CENTRAL_HEADER;
             let name_end = name_start.checked_add(name_len).ok_or(ZipError::Truncated)?;
-            let next = name_end
-                .checked_add(extra_len)
-                .and_then(|p| p.checked_add(comment_len))
-                .ok_or(ZipError::Truncated)?;
+            let next = name_end.checked_add(extra_len).and_then(|p| p.checked_add(comment_len)).ok_or(ZipError::Truncated)?;
             if next > cd_end {
                 return Err(ZipError::Truncated);
             }
@@ -458,12 +455,7 @@ pub struct ExtractStats {
 /// compression and CRCs. Only after that succeeds is the destination created
 /// and files written, so an unsafe or corrupt archive leaves no partial tree.
 /// Existing files are never replaced.
-pub fn extract_to<F: FileSystem>(
-    archive: &Zip,
-    fs: &mut F,
-    destination: &str,
-    limits: ExtractLimits,
-) -> Result<ExtractStats, ZipError> {
+pub fn extract_to<F: FileSystem>(archive: &Zip, fs: &mut F, destination: &str, limits: ExtractLimits) -> Result<ExtractStats, ZipError> {
     if destination.is_empty() || !destination.starts_with('/') {
         return Err(ZipError::NotWritable);
     }
@@ -703,10 +695,7 @@ impl Builder {
         if offset > u32::MAX as usize {
             return Err(ZipError::TooLarge);
         }
-        let local_len = LOCAL_HEADER
-            .checked_add(name.len())
-            .and_then(|n| n.checked_add(body.len()))
-            .ok_or(ZipError::TooLarge)?;
+        let local_len = LOCAL_HEADER.checked_add(name.len()).and_then(|n| n.checked_add(body.len())).ok_or(ZipError::TooLarge)?;
         self.reserve(local_len)?;
         push_u32(&mut self.out, LOCAL_SIGNATURE);
         push_u16(&mut self.out, 20);
@@ -722,9 +711,7 @@ impl Builder {
         self.out.extend_from_slice(name.as_bytes());
         self.out.extend_from_slice(body);
 
-        let central_len = CENTRAL_HEADER
-            .checked_add(name.len())
-            .ok_or(ZipError::TooLarge)?;
+        let central_len = CENTRAL_HEADER.checked_add(name.len()).ok_or(ZipError::TooLarge)?;
         let total = self.central.len().checked_add(central_len).ok_or(ZipError::TooLarge)?;
         if total > self.limit {
             return Err(ZipError::TooLarge);

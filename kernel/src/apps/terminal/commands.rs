@@ -155,6 +155,7 @@ const COMMANDS: &[Command] = &[
     Command { name: "sync", usage: "sync", help: "flush filesystem and device buffers", run: cmd_sync },
     Command { name: "ver", usage: "ver", help: "StoatOS version and build", run: cmd_ver },
     Command { name: "image", usage: "image file", help: "open a PNG or BMP picture in the Image Viewer", run: cmd_image },
+    Command { name: "archive", usage: "archive file.zip", help: "open a ZIP archive in Archive", run: cmd_archive },
     Command { name: "open", usage: "open app [file or URL]", help: "open an app, such as files, notes or settings", run: cmd_open },
     Command { name: "ps", usage: "ps", help: "show scheduler tasks, process state and CPU slices", run: cmd_ps },
     Command { name: "export", usage: "export [NAME=value]", help: "set an environment variable, or list them all", run: cmd_export },
@@ -774,6 +775,8 @@ fn cmd_open(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
     // "about" and "info" are the old and short names of System Information.
     let lowered = match lowered.as_str() {
         "about" | "info" | "system" => String::from("system information"),
+        "pdf" | "reader" => String::from("pdf reader"),
+        "sheet" => String::from("stoatsheet"),
         other => String::from(other),
     };
     if matches!(lowered.as_str(), "image" | "image viewer" | "viewer") {
@@ -828,6 +831,44 @@ fn cmd_image(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
     shell.ctx.request(Request::Open { kind: AppKind::ImageViewer, arg: Some(full.clone()) });
     out.ok(format!("Opening {full} in Image Viewer"));
     crate::log::info!("terminal", "open image {full}");
+    Flow::Continue
+}
+
+/// Opens a ZIP archive in the Archive view Files hosts. Validation happens
+/// here so a missing or non-ZIP target is explained in the terminal instead of
+/// opening an empty archive window.
+fn cmd_archive(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    let Some(target) = args.first() else {
+        out.error("usage: archive file.zip");
+        return Flow::Continue;
+    };
+    let full = match resolve(shell.cwd, target) {
+        Ok(full) => full,
+        Err(error) => {
+            out.error(format!("archive: {error}"));
+            return Flow::Continue;
+        }
+    };
+    let name = full.rsplit('/').next().unwrap_or(&full);
+    if !name.to_ascii_lowercase().ends_with(".zip") {
+        out.error(format!("archive: {name} is not a ZIP archive"));
+        return Flow::Continue;
+    }
+    match fs::with(|v| v.metadata(&full)) {
+        Ok(meta) if meta.kind == NodeKind::File => {}
+        Ok(_) => {
+            out.error(format!("archive: {full} is not a file"));
+            return Flow::Continue;
+        }
+        Err(error) => {
+            out.error(format!("archive: cannot read {full}: {error}"));
+            return Flow::Continue;
+        }
+    }
+    let argument = format!("archive:{full}");
+    shell.ctx.request(Request::Open { kind: AppKind::Files, arg: Some(argument) });
+    out.ok(format!("Opening {full} in Archive"));
+    crate::log::info!("terminal", "open archive {full}");
     Flow::Continue
 }
 

@@ -163,10 +163,7 @@ fn first_boot(image: &Path, data: &Path, evidence: &Path, memory_mib: u32, tcg: 
         d.expect(
             "every staged package is accounted for",
             mark,
-            &format!(
-                "provision: desktop applications provisioning finished: {} installed, 0 refused",
-                crate::desktoppkgs::APPS.len()
-            ),
+            &format!("provision: desktop applications provisioning finished: {} installed, 0 refused", crate::desktoppkgs::APPS.len()),
         );
         terminal(&mut d)?;
         open_and_check(&mut d, BROWSER, "01-browser")?;

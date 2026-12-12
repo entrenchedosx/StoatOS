@@ -167,7 +167,16 @@ fn verify_legacy_home(image: &Path, evidence: &Path, memory_mib: u32, tcg: bool,
     use stoat_vfs::snapshot::{BlockDevice, crc32};
 
     let path = evidence.join("legacy-data.img");
-    crate::image::ensure_data_image_mib(&path, 16)?;
+    // A blank file, not a provisioned volume: `cowfs::mount` writes the seed
+    // below only when it formats a truly blank disk. The image helper formats
+    // and provisions the volumes it creates, so it would swallow this seed.
+    if path.exists() {
+        std::fs::remove_file(&path)?;
+    }
+    let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+    file.set_len(16 * 1024 * 1024)?;
+    file.sync_all()?;
+    drop(file);
     let open = || std::fs::OpenOptions::new().read(true).write(true).open(&path).map(|file| crate::image::FileDisk { file });
     let mut seed = stoat_vfs::ramfs::RamFs::new();
     let proof = b"previously saved document\n";

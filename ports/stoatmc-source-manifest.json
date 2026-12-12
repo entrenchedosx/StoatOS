@@ -2,7 +2,7 @@
   "format": 1,
   "original_archive_sha256": "f705fe69b6107746b4f57da959a349ee93dab6d1ec5ccd90a9029d8f91da888f",
   "baseline_files": 5567,
-  "port_patch_sha256": "a5336a915c52b4101e216d3966a77929027dc8c2288f580e63215430d103cc6c",
+  "port_patch_sha256": "196d1c096db28b345c704bce4feb47137c101b94f5515dbf04576c2ac66c76e4",
   "changed_core_files": [
     "Cargo.lock",
     "crates/horizon-core/Cargo.toml",
@@ -33479,7 +33479,7 @@
     {
       "path": "crates/horizon-core/src/portable.rs",
       "original_sha256": null,
-      "ported_sha256": "0aa9a59f787efae4e6526e662b1e2aa8236e74c498129824e29707f99fc54c7b",
+      "ported_sha256": "483a83313cfe1862e40403ae122a26403b3e5392cd920b229159e2c7d9970370",
       "bytes": 4505
     }
   ]

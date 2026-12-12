@@ -5,11 +5,11 @@
 //! applications implement.
 
 use alloc::format;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use stoat_gfx::canvas::Canvas;
-use stoat_gfx::font::Align;
+use stoat_gfx::font::{Align, FontFace};
 use stoat_gfx::geom::{Point, Rect, Size};
 use stoat_input::{Button, Key, KeyEvent, PointerEvent, PointerKind};
 use stoat_util::field::Field;
@@ -20,15 +20,61 @@ use crate::ui::theme::{Fonts, metrics, palette};
 use crate::ui::widgets;
 
 const SIDEBAR_W: i32 = 232;
-const ROW_H: i32 = 30;
+const ROW_H: i32 = metrics::ROW_H;
 const PAD: i32 = metrics::SPACE_3;
+
+fn body_line_height() -> i32 {
+    Fonts::BODY.line_height + 6
+}
+
+/// Greedy word wrap for proportional body text. A word wider than the column
+/// is split by character so a long path can never leave the page.
+fn wrap_words(face: &FontFace, text: &str, max_w: i32) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let candidate =
+            if line.is_empty() { face.text_width(word) } else { face.text_width(&line) + face.text_width(" ") + face.text_width(word) };
+        if candidate <= max_w {
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+            continue;
+        }
+        if !line.is_empty() {
+            out.push(core::mem::take(&mut line));
+        }
+        if face.text_width(word) <= max_w {
+            line.push_str(word);
+            continue;
+        }
+        let mut piece = String::new();
+        for ch in word.chars() {
+            piece.push(ch);
+            if face.text_width(&piece) > max_w && piece.chars().count() > 1 {
+                piece.pop();
+                out.push(core::mem::take(&mut piece));
+                piece.push(ch);
+            }
+        }
+        line = piece;
+    }
+    if !line.is_empty() {
+        out.push(line);
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
 
 /// `(title, body)`; body lines starting with `- ` are list items.
 pub const TOPICS: &[(&str, &str)] = &[
     (
         "Getting started",
         "StoatOS starts at the desktop. The launcher lists your apps; type to search it.\n\
-- Press the Super key (or click the StoatOS button in the dock) to open the launcher.\n\
+- Press the Super key (or click the launcher in the dock) to open it.\n\
 - Enter starts the highlighted application. Esc closes the launcher.\n\
 - Open Files to see your files, Terminal for the command line, Notes to write.\n\
 - Your files live in /home/stoat. They stay after a restart when the machine has a data disk.\n\
@@ -46,7 +92,7 @@ Use the search box on the left to find a topic. Every shortcut listed in this he
 - F1: open this shortcut reference at any time.\n\
 - Drag a window by its title bar; drag it to the screen edge to snap it.\n\
 - Right-click the desktop for the desktop menu.\n\
-Dock: the launcher button is on the left, then pinned applications, then one button per open window. Right-click a pinned application and choose Unpin from dock. In the launcher, right-click an entry or press Ctrl+P to pin or unpin it. Pins are saved and survive a restart; the pin of an uninstalled application disappears on its own.",
+Dock: the launcher button is on the left, then pinned applications, then one entry per running application. A pinned application keeps one entry for all of its windows. Right-click a pinned application and choose Unpin from dock. In the launcher, right-click an entry or press Ctrl+P to pin or unpin it. Pins are saved and survive a restart; the pin of an uninstalled application disappears on its own.",
     ),
     (
         "Files",
@@ -197,40 +243,33 @@ impl Help {
     }
 
     fn row_rect(&self, index: usize) -> Rect {
-        Rect::new(PAD / 2, 56 + index as i32 * ROW_H, SIDEBAR_W - PAD, ROW_H - 2)
+        Rect::new(PAD, 56 + index as i32 * ROW_H, SIDEBAR_W - 2 * PAD, ROW_H - 2)
     }
 
     fn body_rect(&self) -> Rect {
         Rect::new(SIDEBAR_W + PAD, PAD, (self.size.w - SIDEBAR_W - 2 * PAD).max(40), (self.size.h - 2 * PAD).max(40))
     }
 
-    fn cols(&self) -> usize {
-        ((self.body_rect().w - 16) / Fonts::MONO.cell_width().max(1)).max(8) as usize
-    }
-
     /// The body of the selected topic as wrapped display lines (`true` marks
     /// the first line of a list item, which is drawn with a bullet).
     fn lines(&self) -> Vec<(String, bool)> {
         let Some(&topic) = self.matches.get(self.selected) else { return Vec::new() };
-        let cols = self.cols();
         let mut out = Vec::new();
         for paragraph in TOPICS[topic].1.lines() {
             let (text, bullet) = match paragraph.strip_prefix("- ") {
                 Some(rest) => (rest, true),
                 None => (paragraph, false),
             };
-            let indent = if bullet { 2 } else { 0 };
-            let chars: Vec<char> = text.chars().collect();
-            for (i, (start, end)) in textsel::wrap_rows(text, cols.saturating_sub(indent)).into_iter().enumerate() {
-                let piece: String = chars[start..end].iter().collect();
-                out.push((piece.trim_end().to_string(), bullet && i == 0));
+            let indent = if bullet { 14 } else { 0 };
+            for (i, piece) in wrap_words(Fonts::BODY, text, (self.body_rect().w - 16 - indent).max(40)).into_iter().enumerate() {
+                out.push((piece, bullet && i == 0));
             }
         }
         out
     }
 
     fn visible_rows(&self) -> usize {
-        ((self.body_rect().h - 52) / (Fonts::MONO.line_height + 4)).max(1) as usize
+        ((self.body_rect().h - 44) / body_line_height()).max(1) as usize
     }
 
     fn scroll_by(&mut self, rows: isize) {
@@ -335,12 +374,17 @@ impl App for Help {
         canvas.fill_rect(sidebar, palette::surface().darken(18));
         canvas.vline(SIDEBAR_W - 1, 0, self.size.h, palette::border());
         let search = self.search_rect();
-        if let Some((lo, hi)) = self.query.selection() {
-            let x0 = search.x + 10 + Fonts::BODY.text_width(&self.query.text[..lo]);
-            let x1 = search.x + 10 + Fonts::BODY.text_width(&self.query.text[..hi]);
-            canvas.fill_rect(Rect::new(x0, search.y + 6, (x1 - x0).min(search.w - 20).max(0), search.h - 12), theme.accent.with_alpha(70));
-        }
-        widgets::text_input(canvas, search, &self.query.text, "Search help", Some(self.query.caret), ctx.focused && self.blink, theme);
+        let selection = ctx.focused.then(|| self.query.selection()).flatten();
+        widgets::text_input(
+            canvas,
+            search,
+            &self.query.text,
+            "Search help",
+            Some(self.query.caret),
+            selection,
+            ctx.focused && self.blink,
+            theme,
+        );
         for (row, &topic) in self.matches.iter().enumerate() {
             let rect = self.row_rect(row);
             if row == self.selected {
@@ -348,7 +392,7 @@ impl App for Help {
                 canvas.fill_rounded_rect(Rect::new(rect.x, rect.y + 6, 3, rect.h - 12), 1, theme.accent);
             }
             let color = if row == self.selected { palette::text() } else { palette::text_dim() };
-            canvas.draw_text_in(Fonts::BODY, Rect::new(rect.x + 12, rect.y, rect.w - 16, rect.h), Align::Left, TOPICS[topic].0, color);
+            canvas.draw_text_in(Fonts::BODY, Rect::new(rect.x + 8, rect.y, rect.w - 12, rect.h), Align::Left, TOPICS[topic].0, color);
         }
         if self.matches.is_empty() {
             canvas.draw_text_in(
@@ -372,20 +416,19 @@ impl App for Help {
             return;
         };
         canvas.draw_text(Fonts::TITLE, Point::new(body.x, body.y), TOPICS[topic].0, palette::text());
-        let face = Fonts::MONO;
-        let line_h = face.line_height + 4;
+        let face = Fonts::BODY;
+        let line_h = body_line_height();
         let rows = self.visible_rows();
         let lines = self.lines();
         self.scroll = self.scroll.min(lines.len().saturating_sub(rows));
         let mut view = canvas.clipped(Rect::new(body.x, body.y + 40, body.w, body.h - 40));
         for (i, (text, bullet)) in lines.iter().skip(self.scroll).take(rows).enumerate() {
             let y = body.y + 44 + i as i32 * line_h;
-            let baseline = y + (line_h + face.cap_height()) / 2;
             if *bullet {
-                view.draw_text_grid(face, body.x, baseline, "-", theme.accent);
+                view.fill_rect(Rect::new(body.x + 2, y + (line_h - 4) / 2, 4, 4), theme.accent);
             }
-            let x = body.x + if *bullet { 2 * face.cell_width() } else { 0 };
-            view.draw_text_grid(face, x, baseline, text, palette::text());
+            let x = body.x + if *bullet { 14 } else { 0 };
+            view.draw_text(face, Point::new(x, y), text, palette::text());
         }
         if let Some((start, len)) = stoat_util::scroll::thumb(body.h - 44, lines.len() as i32, rows as i32, self.scroll as i32) {
             let track = Rect::new(self.size.w - 12, body.y + 44, 6, body.h - 44);
@@ -423,7 +466,7 @@ mod tests {
         assert!(!help.matches.is_empty(), "the shortcut text is searchable");
         let lines = help.lines();
         assert!(lines.len() > 5);
-        let width = help.cols();
-        assert!(lines.iter().all(|(text, _)| text.chars().count() <= width + 1));
+        let width = help.body_rect().w - 16;
+        assert!(lines.iter().all(|(text, _)| Fonts::BODY.text_width(text) <= width));
     }
 }

@@ -41,14 +41,8 @@ pub(crate) const MFBT_SOURCES: &[&str] = &["Assertions.cpp"];
 
 /// The double-conversion units `mozilla::Printf` uses for floating-point
 /// formatting. The string-to-double parsers are not referenced.
-pub(crate) const DOUBLE_CONVERSION_SOURCES: &[&str] = &[
-    "bignum-dtoa.cc",
-    "bignum.cc",
-    "cached-powers.cc",
-    "double-to-string.cc",
-    "fast-dtoa.cc",
-    "fixed-dtoa.cc",
-];
+pub(crate) const DOUBLE_CONVERSION_SOURCES: &[&str] =
+    &["bignum-dtoa.cc", "bignum.cc", "cached-powers.cc", "double-to-string.cc", "fast-dtoa.cc", "fixed-dtoa.cc"];
 
 /// `memory/mozalloc/moz.build` (`MOZ_MEMORY` is off: no jemalloc, matching the
 /// SpiderMonkey configure used for this tree).
@@ -177,14 +171,7 @@ pub(crate) struct Compiler {
 
 impl Compiler {
     /// Compile Mozilla code, whose own build config owns diagnostics.
-    pub(crate) fn compile_with(
-        &self,
-        source: &Path,
-        object: &Path,
-        defines: &[&str],
-        extra_flags: &[&str],
-        log_name: &str,
-    ) -> Result<()> {
+    pub(crate) fn compile_with(&self, source: &Path, object: &Path, defines: &[&str], extra_flags: &[&str], log_name: &str) -> Result<()> {
         self.compile_impl(source, object, defines, extra_flags, log_name, true)
     }
 
@@ -219,13 +206,7 @@ impl Compiler {
             // The StoatOS compiler wrapper adds link-time flags (`-L`,
             // `-stdlib=libc++`) that clang reports as unused for `-c`; that
             // is a wrapper detail, not a defect in the code under test.
-            command.args([
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                "-Wno-unused-parameter",
-                "-Wno-unused-command-line-argument",
-            ]);
+            command.args(["-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-unused-command-line-argument"]);
         }
         command.args(extra_flags);
         for define in defines {
@@ -279,13 +260,11 @@ pub(crate) fn clear_python_caches(gecko: &Path) -> Result<()> {
 }
 
 fn clear_cache_dirs(dir: &Path) -> Result<()> {
-    let root = std::fs::symlink_metadata(dir)
-        .map_err(|e| format!("compiled source root is unavailable {}: {e}", dir.display()))?;
+    let root = std::fs::symlink_metadata(dir).map_err(|e| format!("compiled source root is unavailable {}: {e}", dir.display()))?;
     if is_redirect(&root) || !root.is_dir() {
         return err(format!("compiled source root is not a real directory: {}", dir.display()));
     }
-    let entries = std::fs::read_dir(dir)
-        .map_err(|e| format!("cannot read compiled source root {}: {e}", dir.display()))?;
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("cannot read compiled source root {}: {e}", dir.display()))?;
     let mut entries: Vec<_> = entries.collect::<std::io::Result<_>>()?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
@@ -298,8 +277,7 @@ fn clear_cache_dirs(dir: &Path) -> Result<()> {
         }
         if metadata.is_dir() {
             if name == "__pycache__" {
-                std::fs::remove_dir_all(&path)
-                    .map_err(|e| format!("cannot remove generated Python cache {}: {e}", path.display()))?;
+                std::fs::remove_dir_all(&path).map_err(|e| format!("cannot remove generated Python cache {}: {e}", path.display()))?;
             } else {
                 clear_cache_dirs(&path)?;
             }
@@ -332,14 +310,9 @@ fn tree_entries(gecko: &Path) -> Result<BTreeMap<String, TreeEntry>> {
         .args(["--no-replace-objects", "-C", &gecko.to_string_lossy()])
         .args(["ls-tree", "-r", "-z", MOZILLA_REVISION, "--"])
         .args(INTEGRITY_ROOTS.iter().copied());
-    let output = command
-        .output()
-        .map_err(|e| format!("cannot read the pinned Mozilla tree: {e}"))?;
+    let output = command.output().map_err(|e| format!("cannot read the pinned Mozilla tree: {e}"))?;
     if !output.status.success() {
-        return err(format!(
-            "cannot read the pinned Mozilla tree: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return err(format!("cannot read the pinned Mozilla tree: {}", String::from_utf8_lossy(&output.stderr).trim()));
     }
     parse_tree(&output.stdout)
 }
@@ -354,19 +327,12 @@ fn parse_tree(output: &[u8]) -> Result<BTreeMap<String, TreeEntry>> {
             .iter()
             .position(|byte| *byte == b'\t')
             .ok_or_else(|| format!("unparsable tree record: {:?}", String::from_utf8_lossy(record)))?;
-        let path = std::str::from_utf8(&record[tab + 1..])
-            .map_err(|_| "non-UTF-8 path in the pinned Mozilla tree".to_string())?;
+        let path = std::str::from_utf8(&record[tab + 1..]).map_err(|_| "non-UTF-8 path in the pinned Mozilla tree".to_string())?;
         validate_integrity_path(path)?;
         let mut fields = record[..tab].split(|byte| *byte == b' ').filter(|field| !field.is_empty());
-        let mode = fields
-            .next()
-            .ok_or_else(|| format!("tree record has no mode: {path}"))?;
-        let kind = fields
-            .next()
-            .ok_or_else(|| format!("tree record has no type: {path}"))?;
-        let oid = fields
-            .next()
-            .ok_or_else(|| format!("tree record has no object id: {path}"))?;
+        let mode = fields.next().ok_or_else(|| format!("tree record has no mode: {path}"))?;
+        let kind = fields.next().ok_or_else(|| format!("tree record has no type: {path}"))?;
+        let oid = fields.next().ok_or_else(|| format!("tree record has no object id: {path}"))?;
         if fields.next().is_some() {
             return err(format!("tree record has extra fields: {path}"));
         }
@@ -382,9 +348,7 @@ fn parse_tree(output: &[u8]) -> Result<BTreeMap<String, TreeEntry>> {
         if kind != b"blob" {
             return err(format!("non-blob entry in the compiled Mozilla slice: {path}"));
         }
-        let oid = std::str::from_utf8(oid)
-            .map_err(|_| format!("non-UTF-8 object id for {path}"))?
-            .to_string();
+        let oid = std::str::from_utf8(oid).map_err(|_| format!("non-UTF-8 object id for {path}"))?.to_string();
         if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return err(format!("unexpected object id for {path}: {oid}"));
         }
@@ -397,11 +361,7 @@ fn parse_tree(output: &[u8]) -> Result<BTreeMap<String, TreeEntry>> {
 
 /// Walk the compiled roots, rejecting files that are not in the pinned tree
 /// and returning every present non-patched file whose bytes must be checked.
-fn collect_present_files(
-    gecko: &Path,
-    tree: &BTreeMap<String, TreeEntry>,
-    allowed: &BTreeSet<String>,
-) -> Result<Vec<String>> {
+fn collect_present_files(gecko: &Path, tree: &BTreeMap<String, TreeEntry>, allowed: &BTreeSet<String>) -> Result<Vec<String>> {
     let mut files = Vec::new();
     for root in INTEGRITY_ROOTS.iter().copied() {
         walk_source_dir(gecko, root, tree, allowed, &mut files)?;
@@ -419,13 +379,11 @@ fn walk_source_dir(
     files: &mut Vec<String>,
 ) -> Result<()> {
     let dir = gecko.join(relative);
-    let metadata = std::fs::symlink_metadata(&dir)
-        .map_err(|e| format!("compiled source root is unavailable {}: {e}", dir.display()))?;
+    let metadata = std::fs::symlink_metadata(&dir).map_err(|e| format!("compiled source root is unavailable {}: {e}", dir.display()))?;
     if is_redirect(&metadata) || !metadata.is_dir() {
         return err(format!("compiled source root is not a real directory: {}", dir.display()));
     }
-    let entries = std::fs::read_dir(&dir)
-        .map_err(|e| format!("cannot read compiled source root {}: {e}", dir.display()))?;
+    let entries = std::fs::read_dir(&dir).map_err(|e| format!("cannot read compiled source root {}: {e}", dir.display()))?;
     let mut entries: Vec<_> = entries.collect::<std::io::Result<_>>()?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
@@ -442,23 +400,17 @@ fn walk_source_dir(
             // A patch may replace a tracked file, but it must never turn one
             // into a redirect. Following an allowed redirect would read bytes
             // outside the verified checkout.
-            return err(format!(
-                "redirect in the compiled Mozilla slice: {relative_child}"
-            ));
+            return err(format!("redirect in the compiled Mozilla slice: {relative_child}"));
         }
         if metadata.is_dir() {
             if tree.contains_key(&relative_child) && !allowed.contains(&relative_child) {
-                return err(format!(
-                    "tracked source file was replaced by a directory: {relative_child}"
-                ));
+                return err(format!("tracked source file was replaced by a directory: {relative_child}"));
             }
             walk_source_dir(gecko, &relative_child, tree, allowed, files)?;
         } else if metadata.is_file() {
             if !tree.contains_key(&relative_child) {
                 if !allowed.contains(&relative_child) {
-                    return err(format!(
-                        "untracked file in the compiled Mozilla slice: {relative_child}"
-                    ));
+                    return err(format!("untracked file in the compiled Mozilla slice: {relative_child}"));
                 }
             } else if !allowed.contains(&relative_child) {
                 files.push(relative_child);
@@ -514,24 +466,17 @@ fn verify_hashes(gecko: &Path, tree: &BTreeMap<String, TreeEntry>, paths: &[Stri
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("cannot hash the pinned Mozilla files: {e}"))?;
+    let mut child = command.spawn().map_err(|e| format!("cannot hash the pinned Mozilla files: {e}"))?;
     let write_result = {
         let mut stdin = child.stdin.take().ok_or("git hash-object stdin was not available")?;
         let result = paths.iter().try_for_each(|path| writeln!(stdin, "{path}"));
         drop(stdin);
         result
     };
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("cannot finish hashing the pinned Mozilla files: {e}"))?;
+    let output = child.wait_with_output().map_err(|e| format!("cannot finish hashing the pinned Mozilla files: {e}"))?;
     write_result.map_err(|e| format!("cannot write paths to git hash-object: {e}"))?;
     if !output.status.success() {
-        return err(format!(
-            "cannot hash the pinned Mozilla files: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return err(format!("cannot hash the pinned Mozilla files: {}", String::from_utf8_lossy(&output.stderr).trim()));
     }
     let hashes: Vec<&str> = std::str::from_utf8(&output.stdout)
         .map_err(|_| "git hash-object produced non-UTF-8 output")?
@@ -540,16 +485,10 @@ fn verify_hashes(gecko: &Path, tree: &BTreeMap<String, TreeEntry>, paths: &[Stri
         .filter(|line| !line.is_empty())
         .collect();
     if hashes.len() != paths.len() {
-        return err(format!(
-            "git hash-object returned {} hashes for {} files",
-            hashes.len(),
-            paths.len()
-        ));
+        return err(format!("git hash-object returned {} hashes for {} files", hashes.len(), paths.len()));
     }
     for (path, hash) in paths.iter().zip(hashes) {
-        let expected = tree
-            .get(path)
-            .ok_or_else(|| format!("hashed a file that is not in the pinned tree: {path}"))?;
+        let expected = tree.get(path).ok_or_else(|| format!("hashed a file that is not in the pinned tree: {path}"))?;
         if hash != expected.oid {
             return err(format!(
                 "pinned Mozilla checkout differs from {MOZILLA_REVISION} at {path}; only toolchain/mozilla/*.patch changes are allowed"
@@ -617,15 +556,9 @@ mod tests {
         std::fs::create_dir_all(base.join("xpcom/base")).unwrap();
         std::fs::write(base.join("xpcom/base/a.h"), b"expected").unwrap();
         let mut tree = BTreeMap::new();
-        tree.insert(
-            "xpcom/base/a.h".to_string(),
-            TreeEntry { oid: "0000000000000000000000000000000000000000".to_string() },
-        );
+        tree.insert("xpcom/base/a.h".to_string(), TreeEntry { oid: "0000000000000000000000000000000000000000".to_string() });
         let allowed = BTreeSet::new();
-        assert_eq!(
-            collect_present_files(&base, &tree, &allowed).unwrap(),
-            vec!["xpcom/base/a.h".to_string()]
-        );
+        assert_eq!(collect_present_files(&base, &tree, &allowed).unwrap(), vec!["xpcom/base/a.h".to_string()]);
 
         std::fs::write(base.join("xpcom/base/evil.idl"), b"untracked").unwrap();
         assert!(collect_present_files(&base, &tree, &allowed).is_err());
@@ -633,10 +566,7 @@ mod tests {
 
         std::fs::write(base.join("xpcom/base/patch-added.h"), b"allowed").unwrap();
         let allowed = BTreeSet::from(["xpcom/base/patch-added.h".to_string()]);
-        assert_eq!(
-            collect_present_files(&base, &tree, &allowed).unwrap(),
-            vec!["xpcom/base/a.h".to_string()]
-        );
+        assert_eq!(collect_present_files(&base, &tree, &allowed).unwrap(), vec!["xpcom/base/a.h".to_string()]);
         let _ = std::fs::remove_dir_all(&base);
     }
 }
@@ -705,11 +635,7 @@ pub(crate) fn generate_idl_headers(
         command.arg("-I").arg(dir);
     }
     command.args(idls);
-    run_logged(
-        command,
-        &stage.join(format!("logs/{log_name}.log")),
-        "XPIDL header generation",
-    )
+    run_logged(command, &stage.join(format!("logs/{log_name}.log")), "XPIDL header generation")
 }
 
 /// Copy a source header to the include path Gecko's export step would use.
@@ -742,32 +668,17 @@ pub(crate) fn compile_string_layer(
     let mut built: Vec<PathBuf> = Vec::new();
     for name in XPCOM_STRING_SOURCES {
         let object = objects.join(format!("xpcom-{}", name.replace(".cpp", ".o")));
-        compiler.compile_with(
-            &gecko.join("xpcom/string").join(name),
-            &object,
-            defines,
-            extra_flags,
-            &format!("xpcom-{name}"),
-        )?;
+        compiler.compile_with(&gecko.join("xpcom/string").join(name), &object, defines, extra_flags, &format!("xpcom-{name}"))?;
         built.push(object);
     }
-    for (source, name) in [
-        (gecko.join("xpcom/ds/nsTArray.cpp"), "ns-array"),
-        (gecko.join("xpcom/base/nsCRTGlue.cpp"), "ns-crt-glue"),
-    ] {
+    for (source, name) in [(gecko.join("xpcom/ds/nsTArray.cpp"), "ns-array"), (gecko.join("xpcom/base/nsCRTGlue.cpp"), "ns-crt-glue")] {
         let object = objects.join(format!("{name}.o"));
         compiler.compile_with(&source, &object, defines, extra_flags, name)?;
         built.push(object);
     }
     for name in MFBT_SOURCES {
         let object = objects.join(format!("mfbt-{}", name.replace(".cpp", ".o")));
-        compiler.compile_with(
-            &gecko.join("mfbt").join(name),
-            &object,
-            defines,
-            extra_flags,
-            &format!("mfbt-{name}"),
-        )?;
+        compiler.compile_with(&gecko.join("mfbt").join(name), &object, defines, extra_flags, &format!("mfbt-{name}"))?;
         built.push(object);
     }
     let mut conversion_defines = defines.to_vec();
@@ -785,24 +696,12 @@ pub(crate) fn compile_string_layer(
     }
     for name in MOZALLOC_SOURCES {
         let object = objects.join(format!("mozalloc-{}", name.replace(".cpp", ".o")));
-        compiler.compile_with(
-            &gecko.join("memory/mozalloc").join(name),
-            &object,
-            defines,
-            extra_flags,
-            &format!("mozalloc-{name}"),
-        )?;
+        compiler.compile_with(&gecko.join("memory/mozalloc").join(name), &object, defines, extra_flags, &format!("mozalloc-{name}"))?;
         built.push(object);
     }
     for name in MOZGLUE_SOURCES {
         let object = objects.join(format!("mozglue-{}", name.replace(".cpp", ".o")));
-        compiler.compile_with(
-            &gecko.join("mozglue/misc").join(name),
-            &object,
-            defines,
-            extra_flags,
-            &format!("mozglue-{name}"),
-        )?;
+        compiler.compile_with(&gecko.join("mozglue/misc").join(name), &object, defines, extra_flags, &format!("mozglue-{name}"))?;
         built.push(object);
     }
     Ok(built)
@@ -810,14 +709,7 @@ pub(crate) fn compile_string_layer(
 
 /// Build the real `nsstring` crate as a static library for the native target,
 /// with Cargo wrapping it in a `staticlib` (Mozilla builds it as an rlib).
-pub(crate) fn build_rust_nsstring(
-    gecko: &Path,
-    stage: &Path,
-    target: &Path,
-    cxx: &Path,
-    cc: &Path,
-    ar: &Path,
-) -> Result<PathBuf> {
+pub(crate) fn build_rust_nsstring(gecko: &Path, stage: &Path, target: &Path, cxx: &Path, cc: &Path, ar: &Path) -> Result<PathBuf> {
     let (sysroot, libc_source, _) = rust_native::prepare_native_sources()?;
     // This is a host-executed wrapper. Rebuild it in a fresh directory every
     // run with the pinned rustc, rather than trusting an ambient `rustc` on

@@ -30,7 +30,7 @@ use stoat_util::textbuf::{Pos, TextBuffer, TextHistory};
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
 use crate::process;
-use crate::ui::theme::{DEFAULT_ACCENT, Fonts, palette, syntax};
+use crate::ui::theme::{Fonts, palette};
 
 const HOME: &str = "/home/stoat";
 const DEFAULT_PROJECT: &str = "/home/stoat/Projects";
@@ -49,24 +49,29 @@ const OUTPUT_H: i32 = 132;
 const ROW_H: i32 = 19;
 const PROMPT_H: i32 = 30;
 
-const BG: Color = palette::SURFACE_SUNKEN;
-const PANEL: Color = palette::SURFACE;
-const PANEL_ALT: Color = palette::SURFACE_SUNKEN;
-const GUTTER: Color = palette::SURFACE_SUNKEN;
-const LINE_HL: Color = palette::SURFACE_HOVER;
-const BORDER: Color = palette::BORDER;
-const TEXT: Color = palette::TEXT;
-const DIM: Color = palette::TEXT_DIM;
-const FAINT: Color = palette::TEXT_FAINT;
-const ACCENT: Color = DEFAULT_ACCENT;
-const SELECT: Color = palette::SELECTION;
-const COMMENT: Color = syntax::COMMENT;
-const STRING: Color = syntax::STRING;
-const NUMBER: Color = syntax::NUMBER;
-const KEYWORD: Color = syntax::KEYWORD;
-const PREPROC: Color = syntax::PREPROCESSOR;
-const OK: Color = palette::SUCCESS;
-const ERROR: Color = palette::DANGER;
+fn syntax_color(dark: u32, light: u32) -> Color {
+    Color::hex(if palette::is_light() { light } else { dark })
+}
+
+fn syntax_comment() -> Color {
+    syntax_color(0x7e8b9e, 0x5f6f7d)
+}
+
+fn syntax_string() -> Color {
+    syntax_color(0x9bd17f, 0x2f6b3a)
+}
+
+fn syntax_number() -> Color {
+    syntax_color(0xe0a458, 0x8a5a18)
+}
+
+fn syntax_keyword() -> Color {
+    syntax_color(0x8cb4f0, 0x2e5c9a)
+}
+
+fn syntax_preprocessor() -> Color {
+    syntax_color(0xc792ea, 0x6b4296)
+}
 
 const KEYWORDS: &[&str] = &[
     "auto",
@@ -1399,10 +1404,7 @@ impl StoatCode {
         }
     }
 
-    // ---------------------------------------------------------------- paint
-
-    fn paint_editor(&mut self, canvas: &mut Canvas<'_>, bounds: Rect, width: i32, height: i32, theme: &crate::ui::theme::Theme) {
-        let _ = bounds;
+    fn paint_editor(&mut self, canvas: &mut Canvas<'_>, width: i32, height: i32, theme: &crate::ui::theme::Theme) {
         let top = TOP_H + TAB_H + if self.prompt.is_some() { PROMPT_H } else { 0 };
         let editor_h = height - STATUS_H - if self.show_output { OUTPUT_H } else { 0 } - top;
         if editor_h <= 0 {
@@ -1427,15 +1429,15 @@ impl StoatCode {
             }
             let y = top + row as i32 * line_h;
             if line_index == cursor.line {
-                canvas.fill_rect(Rect::new(SIDEBAR_W, y, width - SIDEBAR_W, line_h), LINE_HL);
+                canvas.fill_rect(Rect::new(SIDEBAR_W, y, width - SIDEBAR_W, line_h), palette::surface_hover());
             }
-            canvas.fill_rect(Rect::new(SIDEBAR_W, y, GUTTER_W, line_h), GUTTER);
+            canvas.fill_rect(Rect::new(SIDEBAR_W, y, GUTTER_W, line_h), palette::surface_sunken());
             let number = format!("{:>4}", line_index + 1);
             canvas.draw_text(
                 &Fonts::MONO_SMALL,
                 Point::new(SIDEBAR_W + 6, y + 2),
                 &number,
-                if line_index == cursor.line { ACCENT } else { FAINT },
+                if line_index == cursor.line { theme.accent } else { palette::text_faint() },
             );
             let line = doc.buffer.line(line_index);
             let (runs, next_block) = syntax_runs(line, block_comment);
@@ -1452,7 +1454,7 @@ impl StoatCode {
                         let (a, b) = (from.max(col), to.min(run_end));
                         if a < b {
                             let sx = x + (a - col) as i32 * cell;
-                            canvas.fill_rect(Rect::new(sx, y, (b - a) as i32 * cell, line_h), SELECT);
+                            canvas.fill_rect(Rect::new(sx, y, (b - a) as i32 * cell, line_h), theme.accent.with_alpha(70));
                         }
                     }
                 }
@@ -1461,7 +1463,8 @@ impl StoatCode {
                     let run_end = col + text.chars().count();
                     if cursor.col >= col && cursor.col <= run_end {
                         let cx = x + (cursor.col - col) as i32 * cell;
-                        canvas.fill_rect(Rect::new(cx, y + 1, 2, line_h - 2), if self.focused { ACCENT } else { DIM });
+                        canvas
+                            .fill_rect(Rect::new(cx, y + 1, 2, line_h - 2), if self.focused { theme.accent } else { palette::text_dim() });
                     }
                 }
                 canvas.draw_text(&Fonts::MONO, Point::new(x, y + 1), &text, color);
@@ -1470,114 +1473,119 @@ impl StoatCode {
             }
             if line_index == cursor.line && cursor.col >= col {
                 let cx = x + (cursor.col - col) as i32 * cell;
-                canvas.fill_rect(Rect::new(cx, y + 1, 2, line_h - 2), if self.focused { ACCENT } else { DIM });
+                canvas.fill_rect(Rect::new(cx, y + 1, 2, line_h - 2), if self.focused { theme.accent } else { palette::text_dim() });
             }
         }
-        // A subtle current-file marker in the gutter border.
-        canvas.vline(SIDEBAR_W + GUTTER_W, top, editor_h.max(0), BORDER);
-        let _ = theme;
+        canvas.vline(SIDEBAR_W + GUTTER_W, top, editor_h.max(0), palette::border());
     }
 
-    fn paint_prompt(&self, canvas: &mut Canvas<'_>, width: i32) {
+    fn paint_prompt(&self, canvas: &mut Canvas<'_>, width: i32, theme: &crate::ui::theme::Theme) {
         let Some(prompt) = self.prompt.as_ref() else { return };
         let y = TOP_H + TAB_H;
-        canvas.fill_rect(Rect::new(SIDEBAR_W, y, width - SIDEBAR_W, PROMPT_H), PANEL);
-        canvas.hline(SIDEBAR_W, y + PROMPT_H - 1, width - SIDEBAR_W, BORDER);
+        canvas.fill_rect(Rect::new(SIDEBAR_W, y, width - SIDEBAR_W, PROMPT_H), palette::surface());
+        canvas.hline(SIDEBAR_W, y + PROMPT_H - 1, width - SIDEBAR_W, palette::border());
         let (label, color) = match prompt.kind {
-            PromptKind::Open => ("Open:", ACCENT),
-            PromptKind::SaveAs => ("Save as:", ACCENT),
-            PromptKind::Find => ("Find:", KEYWORD),
-            PromptKind::ReplaceFind => ("Replace:", KEYWORD),
-            PromptKind::ReplaceWith => ("With:", KEYWORD),
-            PromptKind::Goto => ("Line:", KEYWORD),
+            PromptKind::Open => ("Open:", theme.accent),
+            PromptKind::SaveAs => ("Save as:", theme.accent),
+            PromptKind::Find => ("Find:", syntax_keyword()),
+            PromptKind::ReplaceFind => ("Replace:", syntax_keyword()),
+            PromptKind::ReplaceWith => ("With:", syntax_keyword()),
+            PromptKind::Goto => ("Line:", syntax_keyword()),
         };
         canvas.draw_text(&Fonts::BODY_MEDIUM, Point::new(SIDEBAR_W + 10, y + 7), label, color);
         let text_x = SIDEBAR_W + 96;
-        canvas.draw_text(&Fonts::MONO, Point::new(text_x, y + 7), &prompt.text, TEXT);
+        canvas.draw_text(&Fonts::MONO, Point::new(text_x, y + 7), &prompt.text, palette::text());
         let caret_x = text_x + prompt.caret as i32 * cell_width();
-        canvas.fill_rect(Rect::new(caret_x, y + 6, 2, 16), ACCENT);
+        canvas.fill_rect(Rect::new(caret_x, y + 6, 2, 16), theme.accent);
     }
 
     fn paint_top(&self, canvas: &mut Canvas<'_>, width: i32, theme: &crate::ui::theme::Theme) {
-        canvas.fill_rect(Rect::new(0, 0, width, TOP_H), PANEL);
-        canvas.hline(0, TOP_H - 1, width, BORDER);
+        canvas.fill_rect(Rect::new(0, 0, width, TOP_H), palette::surface());
+        canvas.hline(0, TOP_H - 1, width, palette::border());
         let labels = ["New", "Open", "Save", "Build", "Run", "Output", "Rebuild", "Clean"];
         let buttons = top_buttons(width);
         for (index, rect) in buttons.iter().enumerate() {
             let active = (index == 4 && self.build.running) || (index == 5 && self.show_output);
-            let fill = if active { theme.accent_lo } else { PANEL };
-            canvas.fill_rounded_rect(*rect, crate::ui::theme::metrics::RADIUS_SM, fill);
-            canvas.stroke_rounded_rect(*rect, crate::ui::theme::metrics::RADIUS_SM, 1, BORDER);
+            if active {
+                canvas.fill_rounded_rect(*rect, crate::ui::theme::metrics::RADIUS_SM, theme.accent.with_alpha(28));
+            }
             let label = if index == 4 && self.build.running { "Stop" } else { labels[index] };
-            canvas.draw_text_in(&Fonts::SMALL, *rect, stoat_gfx::font::Align::Center, label, TEXT);
+            let ink = if active { theme.accent } else { palette::text_dim() };
+            canvas.draw_text_in(&Fonts::SMALL, *rect, stoat_gfx::font::Align::Center, label, ink);
         }
         if self.build.running {
             let right = "Working...";
             let text_width = Fonts::SMALL.text_width(right);
-            canvas.draw_text(&Fonts::SMALL, Point::new(width - text_width - 10, 8), right, FAINT);
+            canvas.draw_text(&Fonts::SMALL, Point::new(width - text_width - 10, 8), right, palette::text_faint());
         }
     }
 
-    fn paint_tabs(&self, canvas: &mut Canvas<'_>, width: i32) {
-        canvas.fill_rect(Rect::new(SIDEBAR_W, TOP_H, width - SIDEBAR_W, TAB_H), PANEL_ALT);
+    fn paint_tabs(&self, canvas: &mut Canvas<'_>, width: i32, theme: &crate::ui::theme::Theme) {
+        canvas.fill_rect(Rect::new(SIDEBAR_W, TOP_H, width - SIDEBAR_W, TAB_H), palette::surface_sunken());
         for (index, rect) in self.layout_tabs(width).into_iter().enumerate() {
             let active = index == self.active;
-            canvas.fill_rect(rect, if active { BG } else { PANEL_ALT });
+            canvas.fill_rect(rect, if active { palette::surface() } else { palette::surface_sunken() });
             if active {
-                canvas.hline(rect.x, rect.y + rect.h - 2, rect.w, ACCENT);
+                canvas.hline(rect.x, rect.y + rect.h - 2, rect.w, theme.accent);
             }
-            canvas.vline(rect.x + rect.w - 1, rect.y + 4, rect.h - 8, BORDER);
+            canvas.vline(rect.x + rect.w - 1, rect.y + 4, rect.h - 8, palette::border());
             let title = self.tab_title(index);
-            let color = if self.docs[index].buffer.is_modified() { ACCENT } else { if active { TEXT } else { DIM } };
+            let color = if self.docs[index].buffer.is_modified() {
+                theme.accent
+            } else if active {
+                palette::text()
+            } else {
+                palette::text_dim()
+            };
             canvas.draw_text(&Fonts::SMALL, Point::new(rect.x + 8, rect.y + 7), &title, color);
-            canvas.draw_text(&Fonts::SMALL, Point::new(rect.x + rect.w - 15, rect.y + 7), "x", FAINT);
+            canvas.draw_text(&Fonts::SMALL, Point::new(rect.x + rect.w - 15, rect.y + 6), "×", palette::text_faint());
         }
     }
 
-    fn paint_sidebar(&self, canvas: &mut Canvas<'_>, height: i32) {
-        canvas.fill_rect(Rect::new(0, TOP_H, SIDEBAR_W, height - TOP_H), PANEL_ALT);
-        canvas.vline(SIDEBAR_W - 1, TOP_H, height - TOP_H, BORDER);
-        canvas.draw_text(&Fonts::SMALL, Point::new(10, TOP_H + 8), "PROJECT", FAINT);
+    fn paint_sidebar(&self, canvas: &mut Canvas<'_>, height: i32, theme: &crate::ui::theme::Theme) {
+        canvas.fill_rect(Rect::new(0, TOP_H, SIDEBAR_W, height - TOP_H), palette::surface());
+        canvas.vline(SIDEBAR_W - 1, TOP_H, height - TOP_H, palette::border());
+        canvas.draw_text(&Fonts::CAPTION, Point::new(10, TOP_H + 8), "Project", palette::text_faint());
         let shown = fit_text(&self.project_root, (SIDEBAR_W - 20) / 6);
-        canvas.draw_text(&Fonts::SMALL, Point::new(10, TOP_H + 26), &shown, DIM);
-        canvas.hline(8, TOP_H + 46, SIDEBAR_W - 16, BORDER);
+        canvas.draw_text(&Fonts::SMALL, Point::new(10, TOP_H + 26), &shown, palette::text_dim());
+        canvas.hline(8, TOP_H + 46, SIDEBAR_W - 16, palette::border());
         let rows = ((height - TOP_H - 54 - STATUS_H) / ROW_H).max(0) as usize;
         for (row, entry) in self.files.iter().enumerate().skip(self.file_scroll).take(rows) {
             let y = TOP_H + 54 + (row - self.file_scroll) as i32 * ROW_H;
             let label = if entry.is_dir { format!("{}/", entry.name) } else { entry.name.clone() };
             let color = if entry.is_dir {
-                KEYWORD
+                theme.accent
             } else if is_source(&entry.name) {
-                TEXT
+                palette::text()
             } else {
-                DIM
+                palette::text_dim()
             };
             canvas.draw_text(&Fonts::SMALL, Point::new(12, y + 3), &fit_text(&label, (SIDEBAR_W - 24) / 6), color);
         }
         if self.files.is_empty() {
-            canvas.draw_text(&Fonts::SMALL, Point::new(12, TOP_H + 58), "(no files yet)", FAINT);
+            canvas.draw_text(&Fonts::SMALL, Point::new(12, TOP_H + 58), "No files yet", palette::text_faint());
         }
     }
 
-    fn paint_output(&self, canvas: &mut Canvas<'_>, width: i32, height: i32) {
+    fn paint_output(&self, canvas: &mut Canvas<'_>, width: i32, height: i32, theme: &crate::ui::theme::Theme) {
         if !self.show_output {
             return;
         }
         let top = height - STATUS_H - OUTPUT_H;
-        canvas.fill_rect(Rect::new(0, top, width, OUTPUT_H), PANEL);
-        canvas.hline(0, top, width, BORDER);
+        canvas.fill_rect(Rect::new(0, top, width, OUTPUT_H), palette::surface());
+        canvas.hline(0, top, width, palette::border());
         let header = if self.build.running {
             format!("{} running...", if self.build.kind == "build" { "Build" } else { "Program" })
         } else if !self.build.log.is_empty() {
             String::from("Output")
         } else {
-            String::from("Output - Ctrl+B builds, Ctrl+R runs")
+            String::from("Output · Ctrl+B builds, Ctrl+R runs")
         };
         canvas.draw_text(
             &Fonts::SMALL,
             Point::new(10, top + 5),
             &fit_text(&header, (width - 20) / 6),
-            if self.build.running { ACCENT } else { DIM },
+            if self.build.running { theme.accent } else { palette::text_dim() },
         );
         let mut y = top + 21;
         if !self.diagnostics.is_empty() {
@@ -1593,32 +1601,34 @@ impl StoatCode {
                     &Fonts::MONO_SMALL,
                     Point::new(10, y + index as i32 * ROW_H),
                     &fit_text(&label, (width - 20) / 6),
-                    if diagnostic.error { ERROR } else { NUMBER },
+                    if diagnostic.error { palette::danger() } else { palette::warning() },
                 );
             }
             y += self.diagnostics.len().min(3) as i32 * ROW_H + 2;
         }
         for line in self.build.log.iter().rev().take(4).rev() {
-            canvas.draw_text(&Fonts::MONO_SMALL, Point::new(10, y), &fit_text(line, (width - 20) / 6), TEXT);
+            canvas.draw_text(&Fonts::MONO_SMALL, Point::new(10, y), &fit_text(line, (width - 20) / 6), palette::text());
             y += ROW_H;
         }
     }
 
     fn paint_status(&self, canvas: &mut Canvas<'_>, width: i32, height: i32) {
         let y = height - STATUS_H;
-        canvas.fill_rect(Rect::new(0, y, width, STATUS_H), PANEL_ALT);
-        canvas.hline(0, y, width, BORDER);
+        canvas.fill_rect(Rect::new(0, y, width, STATUS_H), palette::surface_sunken());
+        canvas.hline(0, y, width, palette::border());
         let doc = self.active_doc();
         let cursor = doc.map(|doc| doc.buffer.cursor()).unwrap_or_default();
         let lines = doc.map(|doc| doc.buffer.line_count()).unwrap_or(1);
         let position = format!("Ln {}, Col {} / {}", cursor.line + 1, cursor.col + 1, lines);
-        canvas.draw_text(&Fonts::SMALL, Point::new(8, y + 5), &position, DIM);
+        canvas.draw_text(&Fonts::SMALL, Point::new(8, y + 5), &position, palette::text_dim());
         let message = fit_text(&self.status, (width - 260).max(20) / 6);
-        canvas.draw_text(&Fonts::SMALL, Point::new(190, y + 5), &message, if self.status_error { ERROR } else { TEXT });
+        let status_ink = if self.status_error { palette::danger() } else { palette::text() };
+        canvas.draw_text(&Fonts::SMALL, Point::new(190, y + 5), &message, status_ink);
         let available = toolchain().is_some();
         let tool_label = if available { "Compiler ready" } else { "No compiler" };
         let width_used = Fonts::SMALL.text_width(tool_label);
-        canvas.draw_text(&Fonts::SMALL, Point::new(width - width_used - 8, y + 5), tool_label, if available { OK } else { ERROR });
+        let tool_ink = if available { palette::success() } else { palette::danger() };
+        canvas.draw_text(&Fonts::SMALL, Point::new(width - width_used - 8, y + 5), tool_label, tool_ink);
     }
 }
 
@@ -1717,13 +1727,12 @@ impl App for StoatCode {
         let (width, height) = (size.w, size.h);
         self.view_w = width;
         self.view_h = height;
-        canvas.fill_rect(Rect::new(0, 0, width, height), BG);
-        let editor = Rect::new(SIDEBAR_W, TOP_H + TAB_H, width - SIDEBAR_W, height - TOP_H - TAB_H);
-        self.paint_editor(canvas, editor, width, height, ctx.theme);
-        self.paint_sidebar(canvas, height);
-        self.paint_tabs(canvas, width);
-        self.paint_prompt(canvas, width);
-        self.paint_output(canvas, width, height);
+        canvas.fill_rect(Rect::new(0, 0, width, height), palette::surface_sunken());
+        self.paint_editor(canvas, width, height, ctx.theme);
+        self.paint_sidebar(canvas, height, ctx.theme);
+        self.paint_tabs(canvas, width, ctx.theme);
+        self.paint_prompt(canvas, width, ctx.theme);
+        self.paint_output(canvas, width, height, ctx.theme);
         self.paint_top(canvas, width, ctx.theme);
         self.paint_status(canvas, width, height);
     }
@@ -2080,15 +2089,15 @@ fn syntax_runs(line: &[char], start_in_comment: bool) -> (Vec<(String, Color)>, 
                 }
                 index += 1;
             }
-            push_run(&mut runs, &line[start..index], COMMENT);
+            push_run(&mut runs, &line[start..index], syntax_comment());
             continue;
         }
         if ch == '/' && line.get(index + 1) == Some(&'/') {
-            push_run(&mut runs, &line[index..], COMMENT);
+            push_run(&mut runs, &line[index..], syntax_comment());
             break;
         }
         if ch == '/' && line.get(index + 1) == Some(&'*') {
-            push_run(&mut runs, &line[index..index + 2], COMMENT);
+            push_run(&mut runs, &line[index..index + 2], syntax_comment());
             inside = true;
             index += 2;
             continue;
@@ -2108,7 +2117,7 @@ fn syntax_runs(line: &[char], start_in_comment: bool) -> (Vec<(String, Color)>, 
                 }
                 index += 1;
             }
-            push_run(&mut runs, &line[start..index.min(line.len())], STRING);
+            push_run(&mut runs, &line[start..index.min(line.len())], syntax_string());
             continue;
         }
         if ch.is_ascii_digit() {
@@ -2116,7 +2125,7 @@ fn syntax_runs(line: &[char], start_in_comment: bool) -> (Vec<(String, Color)>, 
             while index < line.len() && (line[index].is_ascii_alphanumeric() || line[index] == '.' || line[index] == '_') {
                 index += 1;
             }
-            push_run(&mut runs, &line[start..index], NUMBER);
+            push_run(&mut runs, &line[start..index], syntax_number());
             continue;
         }
         if ch.is_alphabetic() || ch == '_' {
@@ -2126,18 +2135,18 @@ fn syntax_runs(line: &[char], start_in_comment: bool) -> (Vec<(String, Color)>, 
             }
             let word: String = line[start..index].iter().collect();
             let color = if KEYWORDS.contains(&word.as_str()) {
-                KEYWORD
+                syntax_keyword()
             } else if preprocessor {
-                PREPROC
+                syntax_preprocessor()
             } else {
-                TEXT
+                palette::text()
             };
             push_run(&mut runs, &line[start..index], color);
             continue;
         }
         let start = index;
         index += 1;
-        let color = if preprocessor { PREPROC } else { TEXT };
+        let color = if preprocessor { syntax_preprocessor() } else { palette::text() };
         push_run(&mut runs, &line[start..index], color);
     }
     // Collapse adjacent runs of the same colour so painting does not issue a
@@ -2201,11 +2210,11 @@ mod tests {
         let line: Vec<char> = "int main(void) { /* hi */ return 0; }".chars().collect();
         let (runs, inside) = syntax_runs(&line, false);
         assert!(!inside);
-        assert!(runs.iter().any(|(text, color)| text == "int" && *color == KEYWORD));
-        assert!(runs.iter().any(|(text, color)| text.contains("/* hi */") && *color == COMMENT));
+        assert!(runs.iter().any(|(text, color)| text == "int" && *color == syntax_keyword()));
+        assert!(runs.iter().any(|(text, color)| text.contains("/* hi */") && *color == syntax_comment()));
         let string: Vec<char> = "\"hello\"".chars().collect();
         let (runs, _) = syntax_runs(&string, false);
-        assert!(runs.iter().any(|(_, color)| *color == STRING));
+        assert!(runs.iter().any(|(_, color)| *color == syntax_string()));
     }
 
     #[test]
@@ -2216,7 +2225,7 @@ mod tests {
         assert!(inside);
         let (runs, inside) = syntax_runs(&second, inside);
         assert!(!inside);
-        assert!(runs.iter().any(|(text, color)| text.contains("int") && *color == KEYWORD));
+        assert!(runs.iter().any(|(text, color)| text.contains("int") && *color == syntax_keyword()));
     }
 
     #[test]

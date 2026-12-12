@@ -11,6 +11,8 @@
 #![no_std]
 #![no_main]
 
+#[path = "gui_probe_number.rs"]
+mod number;
 #[path = "gui_probe_support.rs"]
 mod support;
 
@@ -134,7 +136,7 @@ fn main() -> ! {
     // ---- terminate a child in the middle of painting ----
     let _ = rt::remove(CHILD_MARKER);
     let child = rt::spawn(CHILD).unwrap_or_else(|_| support::fail("spawn the stress child"));
-    support::print_number("gui-stress: spawned child pid=", child as u64, "\n");
+    number::print_number("gui-stress: spawned child pid=", child as u64, "\n");
     let deadline = rt::time_ms().saturating_add(5000);
     let mut ready = false;
     while rt::time_ms() < deadline && !ready {
@@ -162,7 +164,7 @@ fn main() -> ! {
     expect_baseline(&start, "final recovery");
     let evicted = baseline().closed_evicted.unwrap_or(0);
     support::check(evicted > evicted_before, "the overflow eviction path must have run");
-    support::print_number(
+    number::print_number(
         "gui-stress PASS churn attach-churn overflow evicted=",
         evicted - evicted_before,
         " kill-during-ipc quotas-baseline\n",

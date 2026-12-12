@@ -454,16 +454,16 @@ impl Shortcuts {
                 continue;
             }
             if self.selected == Some(i) {
-                c.fill_rounded_rect(cell, metrics::RADIUS_LG, Color::WHITE.with_alpha(34));
-                c.stroke_rounded_rect(cell, metrics::RADIUS_LG, 1, theme.accent.with_alpha(150));
+                c.fill_rounded_rect(cell, metrics::RADIUS_SM, theme.accent.with_alpha(40));
+                c.stroke_rounded_rect(cell, metrics::RADIUS_SM, 1, theme.accent);
             }
             let icon = Rect::new(cell.x + (cell.w - ICON) / 2, cell.y + 8, ICON, ICON);
-            c.fill_rounded_rect(icon.translate(0, 3).outset(1), metrics::RADIUS_OVERLAY, Color::BLACK.with_alpha(70));
             icons::draw_app_icon(&mut c, kind.icon(), icon, theme);
-            let label = Rect::new(cell.x, cell.y + ICON + 14, cell.w, 18);
-            // Drop shadow keeps the label readable on any wallpaper.
-            c.draw_text_in(Fonts::SMALL, label.translate(1, 1), Align::Center, kind.desktop_label(), Color::BLACK.with_alpha(190));
-            c.draw_text_in(Fonts::SMALL, label, Align::Center, kind.desktop_label(), Color::WHITE.with_alpha(240));
+            let text = kind.desktop_label();
+            let plate_w = (Fonts::SMALL.text_width(text) + 14).min(cell.w - 6);
+            let label = Rect::new(cell.center().x - plate_w / 2, cell.y + ICON + 14, plate_w, 18);
+            c.fill_rounded_rect(label, metrics::RADIUS_XS, Color::BLACK.with_alpha(120));
+            c.draw_text_in(Fonts::SMALL, label, Align::Center, text, Color::WHITE.with_alpha(245));
         }
 
         for (i, entry) in self.files.iter().enumerate() {
@@ -472,16 +472,16 @@ impl Shortcuts {
                 continue;
             }
             if self.selected_file == Some(i) {
-                c.fill_rounded_rect(cell, metrics::RADIUS_LG, Color::WHITE.with_alpha(34));
-                c.stroke_rounded_rect(cell, metrics::RADIUS_LG, 1, theme.accent.with_alpha(150));
+                c.fill_rounded_rect(cell, metrics::RADIUS_SM, theme.accent.with_alpha(40));
+                c.stroke_rounded_rect(cell, metrics::RADIUS_SM, 1, theme.accent);
             }
             let icon = Rect::new(cell.x + (cell.w - 44) / 2, cell.y + 10, 44, 44);
-            c.fill_rounded_rect(icon.translate(0, 3).outset(1), metrics::RADIUS_LG, Color::BLACK.with_alpha(70));
             let glyph = if entry.kind == NodeKind::Directory { Glyph::Folder } else { Glyph::File };
             icons::draw_glyph(&mut c, glyph, icon, Color::WHITE.with_alpha(235), theme);
-            let label = Rect::new(cell.x, cell.y + ICON + 8, cell.w, 30);
-            c.draw_text_in(Fonts::SMALL, label.translate(1, 1), Align::Center, &entry.name, Color::BLACK.with_alpha(190));
-            c.draw_text_in(Fonts::SMALL, label, Align::Center, &entry.name, Color::WHITE.with_alpha(240));
+            let plate_w = (Fonts::SMALL.text_width(&entry.name) + 14).min(cell.w - 6);
+            let label = Rect::new(cell.center().x - plate_w / 2, cell.y + ICON + 8, plate_w, 18);
+            c.fill_rounded_rect(label, metrics::RADIUS_XS, Color::BLACK.with_alpha(120));
+            c.draw_text_in(Fonts::SMALL, label, Align::Center, &entry.name, Color::WHITE.with_alpha(245));
         }
     }
 }

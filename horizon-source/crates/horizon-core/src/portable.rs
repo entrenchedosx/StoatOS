@@ -56,7 +56,6 @@ pub(crate) mod prelude {
 // Freestanding Rust supplies basic arithmetic but no libm methods. The game
 // already pins libm 0.2.16: use it rather than approximating its calculations.
 #[cfg(not(feature = "std"))]
-#[allow(dead_code)]
 pub(crate) trait FloatExt: Sized {
     fn floor(self) -> Self;
     fn ceil(self) -> Self;
@@ -74,7 +73,6 @@ pub(crate) trait FloatExt: Sized {
     fn powf(self, exponent: Self) -> Self;
     fn cbrt(self) -> Self;
     fn mul_add(self, a: Self, b: Self) -> Self;
-    fn rem_euclid(self, rhs: Self) -> Self;
 }
 
 #[cfg(not(feature = "std"))]
@@ -130,14 +128,6 @@ macro_rules! float_ext {
             }
             fn mul_add(self, a: Self, b: Self) -> Self {
                 libm::$fma(self, a, b)
-            }
-            fn rem_euclid(self, rhs: Self) -> Self {
-                let remainder = self % rhs;
-                if remainder < 0.0 {
-                    remainder + rhs.abs()
-                } else {
-                    remainder
-                }
             }
         }
     };

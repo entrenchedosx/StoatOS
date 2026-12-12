@@ -33,7 +33,6 @@ pub const IMAGE_INDEX: &str = "/usr/share/stoatpkg/index";
 /// current build creates carries this next to the desktop packages, so the
 /// catalogue and its archives survive a reboot and do not consume boot-image
 /// space. It is ordinary writable storage, not part of the kernel contract.
-pub const REPOSITORY_DIR: &str = "/home/.stoatos/repository";
 pub const REPOSITORY_INDEX: &str = "/home/.stoatos/repository/index";
 pub const REPOSITORY_PACKAGES: &str = "/home/.stoatos/repository/packages";
 /// The writable cache: the updated index, downloaded packages and history.

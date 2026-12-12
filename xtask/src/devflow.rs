@@ -52,14 +52,8 @@ const FIRST_BOOT: &[&str] = &[
     "source-persisted",
 ];
 
-const SECOND_BOOT: &[&str] = &[
-    "source-survived-reboot",
-    "source-modified",
-    "recompile-after-reboot",
-    "new-binary-executed",
-    "new-behaviour",
-    "old-binary-retained",
-];
+const SECOND_BOOT: &[&str] =
+    &["source-survived-reboot", "source-modified", "recompile-after-reboot", "new-binary-executed", "new-behaviour", "old-binary-retained"];
 
 fn evidence_dir() -> PathBuf {
     util::build_dir().join("devflow")
@@ -178,17 +172,9 @@ pub fn run(opts: &Options) -> Result<()> {
     // A power cut, not an orderly shutdown: boot 2 must rely on persisted bytes.
     qmp.quit();
     let _ = child.wait();
-    report.check(
-        "boot 1 completed",
-        first.is_ok(),
-        first.err().map(|error| error.to_string()).unwrap_or_default(),
-    );
+    report.check("boot 1 completed", first.is_ok(), first.err().map(|error| error.to_string()).unwrap_or_default());
     check_boot(&mut report, &log1, FIRST_BOOT, "boot 1");
-    report.check(
-        "boot 1: no kernel exception or panic",
-        !log1.contains("KERNEL EXCEPTION") && !log1.contains("KERNEL PANIC"),
-        "",
-    );
+    report.check("boot 1: no kernel exception or panic", !log1.contains("KERNEL EXCEPTION") && !log1.contains("KERNEL PANIC"), "");
 
     println!("boot 2: reopen, modify and recompile after a hard restart...");
     let serial2 = evidence.join("boot2-serial.log");
@@ -199,17 +185,9 @@ pub fn run(opts: &Options) -> Result<()> {
     let log2 = read_log(&serial2);
     qmp.quit();
     let _ = child.wait();
-    report.check(
-        "boot 2 completed",
-        second.is_ok(),
-        second.err().map(|error| error.to_string()).unwrap_or_default(),
-    );
+    report.check("boot 2 completed", second.is_ok(), second.err().map(|error| error.to_string()).unwrap_or_default());
     check_boot(&mut report, &log2, SECOND_BOOT, "boot 2");
-    report.check(
-        "boot 2: no kernel exception or panic",
-        !log2.contains("KERNEL EXCEPTION") && !log2.contains("KERNEL PANIC"),
-        "",
-    );
+    report.check("boot 2: no kernel exception or panic", !log2.contains("KERNEL EXCEPTION") && !log2.contains("KERNEL PANIC"), "");
 
     let failures = report.failures();
     let verdict = format!(

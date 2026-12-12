@@ -1,55 +1,51 @@
 //! The top bar and the dock: launcher button, pinned applications, one button
-//! per window, and the status area with the (clearly labelled) uptime and UTC
-//! clock.
+//! per unpinned running application, and the status area with the uptime and
+//! clock. A pinned application keeps exactly one entry whether it has zero, one
+//! or several windows.
 //!
-//! The dock is floating liquid glass. Its icons magnify toward the pointer:
-//! each icon owns a spring that chases a scale computed from its distance to
-//! the pointer, the neighbours of a growing icon are pushed aside by exactly
-//! the width it gained, and the pill grows to hold them, so the motion is one
-//! continuous material rather than a row of independently resizing sprites.
-//! Hit testing uses the icons' *resting* slots, so a target never moves under
-//! the pointer that is aiming at it.
+//! The dock is a solid tray, not a floating layer. Icons magnify slightly near
+//! the pointer, and hit testing uses their resting slots so a target never
+//! moves while it is being aimed at.
 
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write as _};
 
-use stoat_gfx::canvas::{Canvas, Surface};
+use stoat_gfx::canvas::Canvas;
 use stoat_gfx::color::Color;
 use stoat_gfx::font::Align;
 use stoat_gfx::geom::{Point, Rect, Size};
-use stoat_gfx::liquid::Hotspot;
-use stoat_gfx::spring::{ONE, Spring, fx};
+use stoat_gfx::spring::{ONE, Spring};
 use stoat_gfx::trig::cos_q10;
 
 use stoat_util::datetime::{DateTime, MONTH_NAMES};
 use stoat_util::dockpins::{self, PinRecord};
 
 use crate::apps::AppKind;
-use crate::ui::glass::{self, Touch};
+use crate::ui::glass;
 use crate::ui::icons;
-use crate::ui::motion::{DOCK_BOUNCE, DOCK_FOLLOW};
+use crate::ui::motion::DOCK_FOLLOW;
 use crate::ui::theme::{Fonts, Theme, elevation, metrics, palette, surfaces};
 use crate::wm::window::{Window, WindowId};
 
-pub const HEIGHT: i32 = 66;
+pub const HEIGHT: i32 = 60;
 pub const PANEL_HEIGHT: i32 = crate::ui::theme::metrics::PANEL_HEIGHT;
 
-const BUTTON_H: i32 = 44;
-const BUTTON_GAP: i32 = 6;
-const MAX_TASK_W: i32 = 48;
+const BUTTON_H: i32 = 40;
+const BUTTON_GAP: i32 = 4;
+const MAX_TASK_W: i32 = 44;
 const MIN_TASK_W: i32 = 20;
 const TRAY_UPTIME_W: i32 = 100;
 const TRAY_CLOCK_W: i32 = 104;
-/// Corner radius of the dock pill.
-const DOCK_RADIUS: i32 = metrics::RADIUS_PILL;
+/// Corner radius of the dock tray.
+const DOCK_RADIUS: i32 = metrics::RADIUS_MD;
 /// Biggest icon scale under the pointer, and how far (pixels) the pointer's
 /// influence reaches along the dock.
-const MAGNIFY: i32 = ONE * 6 / 10;
-const REACH: i32 = 104;
-/// Pixels above the bar that magnified icons and their glow can reach.
-const POP: i32 = 44;
+const MAGNIFY: i32 = ONE / 4;
+const REACH: i32 = 76;
+/// Pixels above the bar that magnified icons and the shadow may reach.
+const POP: i32 = 22;
 
 /// Where a taskbar click landed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,18 +59,20 @@ pub enum TaskbarHit {
     Volume,
 }
 
-/// Upper bound on taskbar buttons. The window server caps an isolated session
-/// at eight windows and the compatibility mode has six applications, so this is
-/// slack. A fixed array keeps the geometry free of heap traffic: it is
+/// Upper bound on application buttons. The window server caps an isolated
+/// session at eight windows, so one entry per running application never needs
+/// more than this. A fixed array keeps the geometry free of heap traffic: it is
 /// recomputed on every hit test, every hover change and every paint (several
-/// times per frame), which used to allocate and sort two vectors each time.
+/// times per frame).
 const MAX_TASK_BUTTONS: usize = 16;
 
-/// Launcher, every pin, and every window button. The dock is painted and
+/// Launcher, every pin, and every application button. The dock is painted and
 /// stepped every frame; a fixed array keeps those hot paths allocation-free.
 const MAX_SLOTS: usize = 1 + dockpins::MAX_PINS + MAX_TASK_BUTTONS;
 
-/// Geometry of the per-window taskbar buttons, computed without allocating.
+/// Geometry of the per-application dock buttons, computed without allocating.
+/// A row's window id is the most recently focused window of that application,
+/// so clicking the row restores the relevant window.
 #[derive(Clone, Copy, Debug)]
 pub struct TaskRects {
     items: [(WindowId, Rect); MAX_TASK_BUTTONS],
@@ -131,13 +129,6 @@ pub struct TaskbarState<'a> {
     pub audio: bool,
     pub volume: u32,
     pub muted: bool,
-    /// Window-scene epoch the retained panel body must match. A clock tick
-    /// leaves it unchanged, so only the live text needs repainting.
-    pub backdrop_epoch: u64,
-    /// The body may be built and reused on this paint. False for the
-    /// same-frame reference pass and while the glass lab animates the whole
-    /// backdrop, which must not read or mutate the retained body.
-    pub retained: bool,
 }
 
 /// One pinned application in the dock.
@@ -152,7 +143,7 @@ pub struct PinEntry {
 }
 
 /// An icon of the dock, in order from the left: the launcher, the pins, then
-/// the window buttons.
+/// the unpinned application buttons.
 #[derive(Clone, Copy)]
 enum Slot {
     Launcher,
@@ -195,21 +186,10 @@ pub struct Taskbar {
     pins: Vec<PinEntry>,
     /// Pointer x while it is over the dock, which magnifies the icons near it.
     pointer_x: Option<i32>,
-    /// Pointer position for the glass highlight.
-    pointer: Option<Point>,
     /// One magnification spring per slot (launcher, pins, window buttons).
     scales: Vec<Spring>,
-    /// A launching pin's bounce, in pixels (negative is up), one per pin.
-    bounces: Vec<Spring>,
     last_ms: Option<u64>,
     reduce_motion: bool,
-    /// The panel's static body: elevation shadow, glass, rim light and the
-    /// wordmark, rendered once per backdrop epoch. Repainting the panel is what
-    /// a clock tick used to cost; only the live text is drawn over this now.
-    body: Option<Surface>,
-    body_ready: bool,
-    /// Window-scene epoch the body was built against.
-    body_epoch: u64,
 }
 
 impl Taskbar {
@@ -218,32 +198,14 @@ impl Taskbar {
             bar: Rect::new(0, screen.h - HEIGHT, screen.w, HEIGHT),
             pins: Vec::new(),
             pointer_x: None,
-            pointer: None,
             scales: Vec::new(),
-            bounces: Vec::new(),
             last_ms: None,
             reduce_motion: false,
-            body: None,
-            body_ready: false,
-            body_epoch: 0,
         }
-    }
-
-    /// Drops the retained panel body. The wallpaper, theme, palette or glass
-    /// tier changed, so the glass under the panel's text is no longer valid.
-    pub fn invalidate_panel(&mut self) {
-        self.body_ready = false;
-    }
-
-    /// True when the retained panel body still matches `epoch`, so a repaint
-    /// entirely inside the panel can copy it without recomposing the scene.
-    pub fn body_current(&self, epoch: u64) -> bool {
-        self.body_ready && self.body_epoch == epoch
     }
 
     pub fn set_pins(&mut self, pins: Vec<PinEntry>) {
         self.pins = pins;
-        self.bounces.clear();
     }
 
     pub fn pins(&self) -> &[PinEntry] {
@@ -253,13 +215,10 @@ impl Taskbar {
     pub fn set_reduce_motion(&mut self, on: bool) {
         self.reduce_motion = on;
         if on {
-            // The next painted dock is the resting one: no magnification or
-            // bounce spring may continue after the setting changed.
+            // The next painted dock is the resting one: no magnification
+            // spring may continue after the setting changed.
             for scale in &mut self.scales {
                 scale.snap(ONE);
-            }
-            for bounce in &mut self.bounces {
-                bounce.snap(0);
             }
         }
     }
@@ -284,36 +243,69 @@ impl Taskbar {
         Rect::new(self.bar.right() - w, 0, w, PANEL_HEIGHT)
     }
 
-    /// Rectangles of the per-window buttons. Buttons stay in creation order
-    /// (window id), not stacking order, so they do not jump around when the
-    /// focused window changes. Windows beyond [`MAX_TASK_BUTTONS`] get no button
-    /// (the window server's own limit is lower than this array).
+    /// Rectangles of the per-application buttons. A pinned application never
+    /// gets a second row; its pin is the row. Every unpinned application gets
+    /// one row while it has at least one window. Rows stay in first-created
+    /// order so a focus change does not make the dock jump.
     pub fn task_rects(&self, windows: &[Window]) -> TaskRects {
         let lead = self.lead();
         let mut rects = TaskRects::new(lead);
-        let count = windows.len().min(MAX_TASK_BUTTONS);
+        // (kind, most recent window, first-created window), one per application.
+        let mut groups = [(AppKind::Terminal, 0, 0); MAX_TASK_BUTTONS];
+        let mut count = 0usize;
+        for window in windows {
+            if self.pins.iter().any(|pin| pin.kind == Some(window.kind)) {
+                continue;
+            }
+            // An external client has no stable application key beyond its own
+            // window, so it keeps one entry per window.
+            if window.kind != AppKind::External
+                && let Some(group) = groups[..count].iter_mut().find(|group| group.0 == window.kind)
+            {
+                group.1 = window.id;
+                group.2 = group.2.min(window.id);
+                continue;
+            }
+            if count < MAX_TASK_BUTTONS {
+                groups[count] = (window.kind, window.id, window.id);
+                count += 1;
+            }
+        }
         if count == 0 {
             return rects;
         }
+        let mut ordered = [(0, 0); MAX_TASK_BUTTONS];
+        for (slot, group) in ordered.iter_mut().zip(groups[..count].iter()) {
+            *slot = (group.2, group.1);
+        }
+        ordered[..count].sort_unstable();
         let n = count as i32;
         let start = 12;
         let end = self.bar.w - 12;
         let width = ((end - start - lead + BUTTON_GAP) / n - BUTTON_GAP).clamp(MIN_TASK_W, MAX_TASK_W);
-        // Creation order is window id order; the windows themselves are in
-        // stacking order, which changes on every focus. Sorting the small stack
-        // array avoids the two heap allocations a collected vector needed.
-        let mut ids: [WindowId; MAX_TASK_BUTTONS] = [0; MAX_TASK_BUTTONS];
-        for (slot, window) in ids.iter_mut().zip(windows) {
-            *slot = window.id;
-        }
-        ids[..count].sort_unstable();
         let start = (self.bar.w - n * (width + BUTTON_GAP) - lead) / 2 + lead;
         let y = self.bar.y + crate::ui::theme::metrics::SPACE;
-        for (index, id) in ids[..count].iter().enumerate() {
+        for (index, (_, id)) in ordered[..count].iter().enumerate() {
             rects.items[index] = (*id, Rect::new(start + index as i32 * (width + BUTTON_GAP), y, width, BUTTON_H));
         }
         rects.len = count;
         rects
+    }
+
+    /// The single dock entry that owns `window`, whether the application is
+    /// pinned or running unpinned. Used for minimise animations and by the
+    /// harness contract.
+    pub fn entry_rect(&self, window: &Window, windows: &[Window]) -> Option<Rect> {
+        if let Some(index) = self.pins.iter().position(|pin| pin.kind == Some(window.kind)) {
+            return Some(self.pin_rect(windows, index));
+        }
+        let rects = self.task_rects(windows);
+        rects.iter().find_map(|(id, rect)| {
+            if window.kind == AppKind::External {
+                return (id == window.id).then_some(rect);
+            }
+            windows.iter().find(|candidate| candidate.id == id).is_some_and(|candidate| candidate.kind == window.kind).then_some(rect)
+        })
     }
 
     fn dock_launcher(&self, windows: &[Window]) -> Rect {
@@ -335,7 +327,7 @@ impl Taskbar {
     /// The resting pill of the dock.
     fn pill(&self, windows: &[Window]) -> Rect {
         let total = self.task_rects(windows).dock_total();
-        Rect::new((self.bar.w - total) / 2 - 8, self.bar.y + 2, total + 16, 58)
+        Rect::new((self.bar.w - total) / 2 - 8, self.bar.y + 2, total + 16, 56)
     }
 
     pub fn panel(&self) -> Rect {
@@ -379,6 +371,12 @@ impl Taskbar {
         Rect::new(self.tray().x - 58, 0, 54, PANEL_HEIGHT)
     }
 
+    /// True while any dock icon is still easing to its target scale.
+    #[cfg(feature = "glass-cache-check")]
+    pub fn is_animating(&self) -> bool {
+        self.scales.iter().any(|scale| !scale.at_rest())
+    }
+
     /// Screen rectangle of the hit target (for hover damage).
     pub fn rect_of(&self, hit: TaskbarHit, windows: &[Window]) -> Rect {
         match hit {
@@ -397,22 +395,12 @@ impl Taskbar {
     pub fn pointer(&mut self, p: Point, windows: &[Window]) -> bool {
         let pill = self.pill(windows);
         let over = self.bar.contains(p) && p.x >= pill.x - 80 && p.x < pill.right() + 80;
-        let (x, at) = if over { (Some(p.x), Some(p)) } else { (None, None) };
-        // Repaint while the pointer is over the dock (the glass highlight follows
-        // it) and once more when it leaves.
+        let x = if over { Some(p.x) } else { None };
+        // Repaint while the pointer is over the dock (magnification follows it)
+        // and once more when it leaves.
         let changed = x.is_some() || self.pointer_x.is_some();
         self.pointer_x = x;
-        self.pointer = at;
         changed
-    }
-
-    /// Starts the bounce of pin `index`: a launch acknowledged in the dock.
-    pub fn launch_feedback(&mut self, index: usize) {
-        if self.reduce_motion || index >= self.pins.len() {
-            return;
-        }
-        self.bounces.resize(self.pins.len(), Spring::at(0));
-        self.bounces[index] = Spring { value: 0, velocity: -fx(210), target: 0 };
     }
 
     /// The scale an icon centred at `cx` is heading for given the pointer.
@@ -440,14 +428,14 @@ impl Taskbar {
         slots
     }
 
-    /// Advances the magnification and bounce springs to `now_ms`. Returns
-    /// whether anything is still moving (the dock must keep being repainted).
+    /// Advances the magnification springs to `now_ms`. Returns whether
+    /// anything is still moving (the dock must keep being repainted).
     pub fn step(&mut self, now_ms: u64, windows: &[Window]) -> bool {
         let dt = self.last_ms.map_or(0, |last| now_ms.saturating_sub(last).min(250) as u32);
         self.last_ms = Some(now_ms);
         // Idle: no pointer over the dock and nothing moving. This runs on every
         // pass of the desktop loop, so it must not allocate.
-        if self.pointer_x.is_none() && self.scales.iter().all(|s| s.at_rest()) && self.bounces.iter().all(|s| s.at_rest()) {
+        if self.pointer_x.is_none() && self.scales.iter().all(|s| s.at_rest()) {
             return false;
         }
         let slots = self.slots(windows);
@@ -461,9 +449,6 @@ impl Taskbar {
             let target = if reduce_motion { ONE } else { Self::target_scale(pointer_x, rect.center().x) };
             spring.set_target(target);
             moving |= spring.step(&DOCK_FOLLOW, dt);
-        }
-        for bounce in &mut self.bounces {
-            moving |= bounce.step(&DOCK_BOUNCE, dt);
         }
         moving
     }
@@ -489,16 +474,9 @@ impl Taskbar {
         let tasks_exist = slots.iter().any(|(s, _)| matches!(s, Slot::Task(_)));
         let separator = self.separator_x(&slots, extra, tasks_exist);
 
-        // Elevation, then the glass, then what sits on it, then the light.
         let mut c = canvas.clipped(area);
-        self.dock_material(&mut c, dock, separator);
+        self.paint_dock_ground(&mut c, dock, separator);
         self.paint_items(&mut c, &slots, rest, extra, state, theme, per_us, area);
-
-        let hot = self.pointer.map(|p| Hotspot { x: p.x, y: dock.y, radius: 110, strength: 150 });
-        let boost = if self.pointer_x.is_some() { 36 } else { 0 };
-        let light_started = crate::time::tsc_now();
-        glass::light(&mut c, dock, DOCK_RADIUS, surfaces::DOCK, Touch { boost, hot, ..Touch::default() });
-        crate::latency::note_paint(crate::latency::PAINT_CHROME_DOCK_LIGHT, crate::time::tsc_now().saturating_sub(light_started) / per_us);
     }
 
     /// The dock's buttons: one cell per slot, magnified by its spring, with its
@@ -526,11 +504,6 @@ impl Taskbar {
             let height = ((rect.h as i64 * s as i64) >> 16) as i32;
             // Icons grow upward from the dock floor.
             let cell = Rect::new(slot_x, rect.bottom() - height, width, height);
-            let bounce = match slot {
-                Slot::Pin(i) => self.bounces.get(i).map_or(0, |b| b.px()),
-                _ => 0,
-            };
-            let cell = cell.translate(0, bounce);
             // The repaint's clip is this rectangle: a cell entirely outside it
             // contributes no pixels, so its icon, dot and label are not laid out
             // at all. This is what a window's shadow reaching the top of the
@@ -544,26 +517,20 @@ impl Taskbar {
         crate::latency::note_paint(crate::latency::PAINT_CHROME_DOCK_ITEMS, crate::time::tsc_now().saturating_sub(started) / per_us);
     }
 
-    /// The dock's material: its elevation shadow, its glass, the gloss across
-    /// the upper half and the separators. Everything here depends on the
-    /// backdrop under `dock` and on `dock` itself, never on the buttons.
-    fn dock_material(&self, c: &mut Canvas, dock: Rect, separator: Option<i32>) {
+    /// The dock's ground: a soft elevation shadow, an opaque tray, a hairline
+    /// border and the separator between pinned and open applications.
+    fn paint_dock_ground(&self, c: &mut Canvas, dock: Rect, separator: Option<i32>) {
         let per_us = crate::time::tsc_per_us().max(1);
         let shadow_started = crate::time::tsc_now();
-        glass::shadow(c, dock, DOCK_RADIUS, surfaces::DOCK, elevation::OVERLAY);
-        let glass_started = crate::time::tsc_now();
-        crate::latency::note_paint(crate::latency::PAINT_CHROME_DOCK_SHADOW, glass_started.saturating_sub(shadow_started) / per_us);
-        glass::frost(c, dock, DOCK_RADIUS, surfaces::DOCK);
-        crate::latency::note_paint(crate::latency::PAINT_CHROME_DOCK_GLASS, crate::time::tsc_now().saturating_sub(glass_started) / per_us);
-        // A faint gloss across the upper half, as on a curved surface.
-        let gloss = Rect::new(dock.x + 10, dock.y + 3, dock.w - 20, dock.h / 2 - 4);
-        c.fill_rounded_rect(
-            gloss,
-            DOCK_RADIUS - 8,
-            stoat_gfx::canvas::Paint::Vertical(Color::WHITE.with_alpha(16), Color::WHITE.with_alpha(0)),
+        glass::shadow(c, dock, DOCK_RADIUS, surfaces::DOCK, elevation::RAISED);
+        crate::latency::note_paint(
+            crate::latency::PAINT_CHROME_DOCK_SHADOW,
+            crate::time::tsc_now().saturating_sub(shadow_started) / per_us,
         );
+        c.fill_rounded_rect(dock, DOCK_RADIUS, palette::surface().with_alpha(252));
+        c.stroke_rounded_rect(dock, DOCK_RADIUS, 1, palette::border());
         if let Some(x) = separator {
-            c.fill_rect(Rect::new(x, dock.y + 12, 1, dock.h - 24), Color::WHITE.with_alpha(46));
+            c.fill_rect(Rect::new(x, dock.y + 10, 1, dock.h - 20), palette::border());
         }
     }
 
@@ -609,24 +576,24 @@ impl Taskbar {
             Slot::Pin(i) => {
                 let Some(pin) = self.pins.get(i) else { return };
                 let hovered = state.hover == Some(TaskbarHit::Pin(i));
-                if hovered {
-                    c.fill_rounded_rect(cell.inset(1), metrics::RADIUS_ICON, Color::WHITE.with_alpha(20));
+                let mut running = false;
+                let mut front = false;
+                if let Some(kind) = pin.kind {
+                    for w in state.windows.iter().filter(|w| w.kind == kind) {
+                        running = true;
+                        front |= state.focused == Some(w.id) && !w.is_minimized();
+                    }
+                }
+                if hovered || front {
+                    c.fill_rounded_rect(cell.inset(1), metrics::RADIUS_SM, palette::surface_hover());
                 }
                 match (&pin.kind, &pin.icon) {
                     (Some(kind), _) => icons::draw_app_icon(c, kind.icon(), icon, theme),
                     (None, Some(img)) => icons::draw_rgba(c, img.width, img.height, &img.rgba, icon),
                     (None, None) => icons::draw_app_icon(c, icons::AppIcon::Package, icon, theme),
                 }
-                if let Some(kind) = pin.kind {
-                    let mut running = false;
-                    let mut front = false;
-                    for w in state.windows.iter().filter(|w| w.kind == kind) {
-                        running = true;
-                        front |= state.focused == Some(w.id) && !w.is_minimized();
-                    }
-                    if running {
-                        dot(c, true, front);
-                    }
+                if running {
+                    dot(c, true, front);
                 }
             }
             Slot::Task(id) => {
@@ -640,11 +607,11 @@ impl Taskbar {
                 } else {
                     Color::WHITE.with_alpha(10)
                 };
-                c.fill_rounded_rect(cell, metrics::RADIUS_ICON, fill);
+                c.fill_rounded_rect(cell, metrics::RADIUS_SM, fill);
                 if w.is_minimized() {
                     // A minimised window is drawn dimmer: it is on its way back.
                     icons::draw_app_icon(c, w.kind.icon(), icon, theme);
-                    c.fill_rounded_rect(icon, size_radius(size), Color::BLACK.with_alpha(70));
+                    c.fill_rounded_rect(icon, metrics::RADIUS_XS, Color::BLACK.with_alpha(70));
                 } else {
                     icons::draw_app_icon(c, w.kind.icon(), icon, theme);
                 }
@@ -653,80 +620,17 @@ impl Taskbar {
         }
     }
 
-    /// Builds the panel's retained body if the backdrop or theme changed.
-    /// Returns false when it could not be built, in which case the caller
-    /// paints the panel directly, exactly as before the body existed.
-    fn ensure_panel_body(&mut self, canvas: &mut Canvas, panel: Rect, glass_rect: Rect, theme: &Theme, epoch: u64) -> bool {
-        if self.body_ready && self.body_epoch == epoch {
-            return true;
-        }
-        self.body_ready = false;
-        // The body includes the pixels just below the panel so the blur at the
-        // glass's lower edge samples the real backdrop instead of clamping.
-        let region = Rect::new(0, 0, panel.w, panel.h + 40).intersection(&canvas.buffer_bounds());
-        if region.is_empty() {
-            return false;
-        }
-        let needs_surface = match self.body.as_ref() {
-            Some(body) => body.size().w != region.w || body.size().h != region.h,
-            None => true,
-        };
-        if needs_surface {
-            self.body = Surface::try_new(region.w, region.h).ok();
-        }
-        let Some(body) = self.body.as_mut() else { return false };
-        if !canvas.copy_out_rect(region, body, Point::new(0, 0)) {
-            return false;
-        }
-        let mut b = body.canvas();
-        let local_glass = glass_rect.translate(-region.x, -region.y);
-        let read = region.translate(-region.x, -region.y);
-        glass::shadow(&mut b, local_glass, 0, surfaces::PANEL, elevation::RAISED);
-        if !glass::render_body(&mut b, local_glass, 0, surfaces::PANEL, read, (0, 0)) {
-            return false;
-        }
-        glass::light(&mut b, local_glass, 0, surfaces::PANEL, Touch::default());
-        icons::draw_logo(&mut b, Rect::new(12, 6, 18, 18), theme);
-        b.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(40, 0, 110, PANEL_HEIGHT), Align::Left, "StoatOS", palette::text());
-        // A quiet accent mark separates the wordmark from the live context and
-        // ties the panel to the selected identity color.
-        b.fill_rounded_rect(Rect::new(130, PANEL_HEIGHT / 2 - 2, 4, 4), 2, theme.accent);
-        self.body_epoch = epoch;
-        self.body_ready = true;
-        true
-    }
-
     fn paint_panel(&mut self, canvas: &mut Canvas, clip: Rect, state: &TaskbarState, theme: &Theme) {
         let panel = self.panel();
         if !clip.intersects(&panel) {
             return;
         }
-        // Repaint the whole panel, not only the damaged intersection: its glass
-        // grid and the text over it must be recomputed from one readable
-        // region, or a repaint of the focused-application label leaves a seam
-        // beside the glyphs. Presentation is still limited to the damage.
-        //
-        // The glass, shadow, rim light and wordmark never change while the
-        // wallpaper and theme hold, so they live in a retained body. A clock
-        // tick then copies the body and draws the new text instead of building
-        // the whole frosted panel again.
-        let glass_rect = Rect::new(-24, -24, self.bar.w + 48, PANEL_HEIGHT + 24);
-        let retained = state.retained && self.ensure_panel_body(canvas, panel, glass_rect, theme, state.backdrop_epoch);
         let mut c = canvas.clipped(panel);
-        if retained {
-            if let Some(body) = self.body.as_ref() {
-                c.blit_opaque(body, Rect::new(0, 0, panel.w, panel.h), Point::new(0, 0));
-            }
-        } else {
-            // The glass extends past the screen on three sides, so only its lower
-            // edge has a lens and catches light.
-            glass::shadow(&mut c, glass_rect, 0, surfaces::PANEL, elevation::RAISED);
-            glass::frost(&mut c, glass_rect, 0, surfaces::PANEL);
-            glass::light(&mut c, glass_rect, 0, surfaces::PANEL, Touch::default());
-            icons::draw_logo(&mut c, Rect::new(12, 6, 18, 18), theme);
-            c.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(40, 0, 110, PANEL_HEIGHT), Align::Left, "StoatOS", palette::text());
-            c.fill_rounded_rect(Rect::new(130, PANEL_HEIGHT / 2 - 2, 4, 4), 2, theme.accent);
-        }
+        c.fill_rect(panel, palette::surface_sunken());
+        c.hline(0, panel.bottom() - 1, panel.w, palette::border());
+        icons::draw_logo(&mut c, Rect::new(11, 7, 18, 18), theme);
+        c.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(37, 0, 96, PANEL_HEIGHT), Align::Left, "StoatOS", palette::text());
+        c.fill_rect(Rect::new(125, 9, 1, PANEL_HEIGHT - 18), palette::border());
         if state.hover == Some(TaskbarHit::Launcher) {
             c.fill_rounded_rect(self.launcher_button().inset_xy(1, 3), metrics::RADIUS_MD, Color::WHITE.with_alpha(22));
         }
@@ -776,10 +680,6 @@ impl Taskbar {
             c.draw_text_in(Fonts::SMALL, Rect::new(button.x + 20, 0, button.w - 20, PANEL_HEIGHT), Align::Left, label.as_str(), color);
         }
     }
-}
-
-fn size_radius(size: i32) -> i32 {
-    size / 4
 }
 
 /// A fixed-size text buffer for paint-time labels. It never allocates; the

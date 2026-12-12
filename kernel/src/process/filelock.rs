@@ -151,9 +151,3 @@ pub fn call(s: &mut Scheduler, leader: usize, a: [u64; 4]) -> Result<i64, i64> {
     locks.locks = kept;
     Ok(0)
 }
-
-/// Number of live locks, for the boot self-test report and tests.
-#[allow(dead_code)]
-pub fn count(s: &Scheduler) -> usize {
-    s.locks.locks.len()
-}

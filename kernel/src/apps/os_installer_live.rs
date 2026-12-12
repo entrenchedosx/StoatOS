@@ -597,7 +597,6 @@ impl App for OsInstaller {
             }
             Page::Edition => {
                 canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Choose an edition", palette::text());
-                y += 32;
                 let options = [
                     (Edition::Desktop, "The standard StoatOS desktop and its applications."),
                     (Edition::Security, "The same system, with signed security tools (ENT, YARA) installed on first boot."),
@@ -607,12 +606,12 @@ impl App for OsInstaller {
                     let selected = self.edition == *edition;
                     canvas.fill_rounded_rect(
                         rect,
-                        metrics::RADIUS_LG,
+                        metrics::RADIUS_MD,
                         if selected { palette::surface_pressed() } else { palette::surface_raised() },
                     );
                     canvas.stroke_rounded_rect(
                         rect,
-                        10,
+                        metrics::RADIUS_MD,
                         if selected { 2 } else { 1 },
                         if selected { ctx.theme.accent } else { palette::border() },
                     );
@@ -685,7 +684,7 @@ impl App for OsInstaller {
                 canvas.draw_text(
                     Fonts::BODY,
                     Point::new(24, y),
-                    &format!("{} - {}", self.edition.name(), self.target_line()),
+                    &format!("{} — {}", self.edition.name(), self.target_line()),
                     palette::text(),
                 );
                 y += 30;

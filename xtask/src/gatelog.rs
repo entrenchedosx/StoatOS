@@ -80,11 +80,7 @@ pub fn app_status(log: &str, app: &str) -> Option<i32> {
 pub fn parse(log: &str, expectation: &Expectation<'_>) -> Report {
     let expected: BTreeMap<&str, ()> = expectation.names.iter().map(|name| (*name, ())).collect();
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    let mut report = Report {
-        expected: expectation.names.len(),
-        require_mem: expectation.require_mem,
-        ..Report::default()
-    };
+    let mut report = Report { expected: expectation.names.len(), require_mem: expectation.require_mem, ..Report::default() };
     let mut done_line = None;
 
     for (index, line) in log.lines().enumerate() {
@@ -129,8 +125,7 @@ pub fn parse(log: &str, expectation: &Expectation<'_>) -> Report {
             report.done_count += 1;
             let fields: Vec<&str> = values.split_whitespace().collect();
             if fields.len() == 2
-                && let (Some(pass), Some(fail)) =
-                    (key_value(fields[0], "pass="), key_value(fields[1], "fail="))
+                && let (Some(pass), Some(fail)) = (key_value(fields[0], "pass="), key_value(fields[1], "fail="))
             {
                 report.done_totals = Some((pass, fail));
             } else {
@@ -264,10 +259,7 @@ mod tests {
 
     #[test]
     fn ignores_prose_that_contains_the_prefix() {
-        let log = complete().replace(
-            "XPCOM-TEST-PASS alpha",
-            "suite: Mozilla XPCOM-TEST string layer\nXPCOM-TEST-PASS alpha",
-        );
+        let log = complete().replace("XPCOM-TEST-PASS alpha", "suite: Mozilla XPCOM-TEST string layer\nXPCOM-TEST-PASS alpha");
         assert!(parse(&log, &expectation()).accepted());
     }
 
@@ -284,17 +276,8 @@ mod tests {
     fn only_a_kernel_process_exit_counts_as_the_app_exit() {
         assert_eq!(app_status("suite xpcom-test status=0\n", "xpcom-test"), None);
         assert_eq!(app_status("INFO process: exit pid=7 xpcom-test status=0\n", "xpcom-test"), None);
-        assert_eq!(
-            app_status("[ 1.0] INFO  process: exit pid=7 xpcom-test status=0\n", "xpcom-test"),
-            Some(0)
-        );
-        assert_eq!(
-            app_status("[ 1.0] INFO  process: exit pid=7 xpcom-test status=7\n", "xpcom-test"),
-            Some(7)
-        );
-        assert_eq!(
-            app_status("[ 1.0] INFO  process: exit pid=7 xpcom-test status=oops\n", "xpcom-test"),
-            None
-        );
+        assert_eq!(app_status("[ 1.0] INFO  process: exit pid=7 xpcom-test status=0\n", "xpcom-test"), Some(0));
+        assert_eq!(app_status("[ 1.0] INFO  process: exit pid=7 xpcom-test status=7\n", "xpcom-test"), Some(7));
+        assert_eq!(app_status("[ 1.0] INFO  process: exit pid=7 xpcom-test status=oops\n", "xpcom-test"), None);
     }
 }

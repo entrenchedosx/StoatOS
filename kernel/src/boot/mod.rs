@@ -233,12 +233,12 @@ pub struct BootInfo {
     /// the installer app reports that instead of inventing a payload. Product
     /// kernels still receive the field (it is boot metadata) but do not compile
     /// the installer app that consumes it.
-    #[allow(dead_code)]
+    #[cfg(feature = "installer-target")]
     pub install_image: Option<&'static [u8]>,
     /// The Security edition of the installable image, carried by the same live
     /// medium. The installer writes this one when the user selects the Security
     /// edition; it is absent on media built without it.
-    #[allow(dead_code)]
+    #[cfg(feature = "installer-target")]
     pub install_security_image: Option<&'static [u8]>,
     /// Copied out of the bootloader's response so that memory can be reclaimed.
     bootloader_name: FixedString<32>,
@@ -301,19 +301,13 @@ pub fn init() -> &'static BootInfo {
     });
 
     let initramfs = MODULES.response().and_then(|resp| resp.modules().find(|m| m.path().ends_with("initramfs.tar")).map(|m| m.data()));
-    let browser_package = MODULES
-        .response()
-        .and_then(|resp| resp.modules().find(|m| m.path().ends_with("stoat-browser.sapp.z")).map(|m| m.data()));
+    let browser_package =
+        MODULES.response().and_then(|resp| resp.modules().find(|m| m.path().ends_with("stoat-browser.sapp.z")).map(|m| m.data()));
     #[cfg(feature = "installer-target")]
     let install_image = MODULES.response().and_then(|resp| resp.modules().find(|m| m.path().ends_with("install.img")).map(|m| m.data()));
     #[cfg(feature = "installer-target")]
     let install_security_image =
         MODULES.response().and_then(|resp| resp.modules().find(|m| m.path().ends_with("install-security.img")).map(|m| m.data()));
-    #[cfg(not(feature = "installer-target"))]
-    let install_image = None;
-    #[cfg(not(feature = "installer-target"))]
-    let install_security_image = None;
-
     let firmware = match FIRMWARE_TYPE.response().map(|r| r.firmware_type) {
         Some(0) => FirmwareType::X86Bios,
         Some(1) => FirmwareType::Efi32,
@@ -343,7 +337,9 @@ pub fn init() -> &'static BootInfo {
         rsdp: RSDP.response().map(|r| r.address as u64).filter(|&a| a != 0),
         initramfs,
         browser_package,
+        #[cfg(feature = "installer-target")]
         install_image,
+        #[cfg(feature = "installer-target")]
         install_security_image,
         bootloader_name: fixed(BOOTLOADER_INFO.response().map_or("unknown", |r| r.name())),
         bootloader_version: fixed(BOOTLOADER_INFO.response().map_or("", |r| r.version())),

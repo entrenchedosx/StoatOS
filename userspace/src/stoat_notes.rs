@@ -3,7 +3,7 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
-use stoat_client_apps::apps::{notes::Notes, sheet::Sheet, AppKind};
+use stoat_client_apps::apps::{AppKind, notes::Notes, sheet::Sheet};
 
 stoat_rt::entry!(main);
 extern "C" fn main() -> ! {

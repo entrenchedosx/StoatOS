@@ -23,8 +23,11 @@ use alloc::vec::Vec;
 
 use stoat_vfs::NodeKind;
 
+#[cfg(feature = "security-edition")]
 const EDITION: &str = "/etc/edition";
+#[cfg(feature = "security-edition")]
 const PACKAGES: &str = "/usr/share/packages";
+#[cfg(feature = "security-edition")]
 const MARKER: &str = "/home/stoat/.security-provisioned";
 /// The optional desktop set the writable volume carries. It lives beside the
 /// user's home rather than inside it, so no system file appears among their

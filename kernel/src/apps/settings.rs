@@ -418,11 +418,11 @@ impl App for SettingsApp {
         // Appearance.
         canvas.draw_text(Fonts::TITLE, Point::new(metrics::PAGE_MARGIN, 16), "Appearance", palette::text());
         canvas.draw_text_in(
-            Fonts::SMALL,
-            Rect::new(layout.light_toggle.x - 112, layout.light_toggle.y, 100, layout.light_toggle.h),
+            Fonts::BODY,
+            Rect::new(layout.light_toggle.x - 132, layout.light_toggle.y, 120, layout.light_toggle.h),
             Align::Right,
             "Light appearance",
-            palette::text_dim(),
+            palette::text(),
         );
         widgets::toggle(canvas, layout.light_toggle, settings.light, self.hover == Some(Target::Light), theme);
         canvas.draw_text(Fonts::LABEL, Point::new(metrics::PAGE_MARGIN, Layout::ACCENT_LABEL), "Accent color", palette::text_dim());
@@ -523,13 +523,13 @@ impl App for SettingsApp {
 
         // Desktop.
         canvas.hline(metrics::PAGE_MARGIN, Layout::DESKTOP_HEADING - 8, self.size.w - 2 * metrics::PAGE_MARGIN, palette::border());
-        canvas.draw_text(Fonts::TITLE, Point::new(metrics::PAGE_MARGIN, Layout::DESKTOP_HEADING), "Desktop", palette::text());
+        canvas.draw_text(Fonts::SECTION, Point::new(metrics::PAGE_MARGIN, Layout::DESKTOP_HEADING), "Desktop", palette::text());
         self.toggle_row(canvas, &layout, theme, Target::DesktopIcons, "Show icons on the desktop", settings.show_desktop_icons);
         self.toggle_row(canvas, &layout, theme, Target::Clock24h, "Show time in 24-hour format", settings.clock_24h);
 
         // Mouse.
         canvas.hline(metrics::PAGE_MARGIN, Layout::MOUSE_HEADING - 8, self.size.w - 2 * metrics::PAGE_MARGIN, palette::border());
-        canvas.draw_text(Fonts::TITLE, Point::new(metrics::PAGE_MARGIN, Layout::MOUSE_HEADING), "Mouse", palette::text());
+        canvas.draw_text(Fonts::SECTION, Point::new(metrics::PAGE_MARGIN, Layout::MOUSE_HEADING), "Mouse", palette::text());
         canvas.draw_text(Fonts::LABEL, Point::new(metrics::PAGE_MARGIN, Layout::MOUSE_HEADING + 30), "Pointer speed", palette::text_dim());
         let (lo, hi) = POINTER_SPEED_RANGE;
         let slider = layout.slider;
@@ -555,7 +555,7 @@ impl App for SettingsApp {
             let rect = layout.rect_of(focus);
             let radius = match focus {
                 Target::Accent(_) => rect.w / 2,
-                Target::Light | Target::Slider | Target::ReduceMotion | Target::DesktopIcons | Target::Clock24h => rect.h / 2,
+                Target::Light | Target::Slider | Target::ReduceMotion | Target::DesktopIcons | Target::Clock24h => metrics::RADIUS_SM,
                 Target::Wallpaper(_) | Target::WallpaperPrev | Target::WallpaperNext | Target::Glass(_) => metrics::RADIUS_MD,
             };
             widgets::focus_ring(canvas, rect, radius, theme);

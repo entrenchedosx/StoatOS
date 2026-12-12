@@ -38,22 +38,6 @@ fn focused(log: &str) -> Option<u32> {
     log.lines().rev().find_map(|line| line.split("wm: focus window ").nth(1)?.trim().parse().ok())
 }
 
-/// Screen centre of a window's taskbar button, from the geometry the desktop
-/// logged for it.
-fn task_point(d: &Driver<'_>, window: u32) -> Result<(i32, i32)> {
-    let log = d.guest.log();
-    log.lines()
-        .rev()
-        .find_map(|line| {
-            if !line.contains("desktop: task ") || u32::try_from(number(line, "window")?).ok()? != window {
-                return None;
-            }
-            let nums: Vec<i32> = value(line, "rect")?.split(',').map(str::parse).collect::<std::result::Result<_, _>>().ok()?;
-            (nums.len() == 4).then(|| (nums[0] + nums[2] / 2, nums[1] + nums[3] / 2))
-        })
-        .ok_or_else(|| format!("desktop never logged taskbar geometry for window {window}").into())
-}
-
 /// Focuses `window` only when the kernel's focus record says another window
 /// owns the focus. A click that would minimize an already-focused window is
 /// therefore never sent, and the click is confirmed by the next focus record
@@ -63,9 +47,9 @@ fn focus(d: &mut Driver<'_>, window: u32) -> Result<()> {
         return Ok(());
     }
     let mark = d.mark();
-    let point = task_point(d, window)?;
+    let point = crate::scenario02::dock_point(d, window)?;
     d.click_at(point)?;
-    if !d.expect("taskbar click focuses the window", mark, &format!("wm: focus window {window}")) {
+    if !d.expect("dock click focuses the window", mark, &format!("wm: focus window {window}")) {
         return util::err(format!("focusing window {window} failed"));
     }
     Ok(())
@@ -184,8 +168,8 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
         return util::err("the destroy probe did not exit cleanly");
     }
 
-    // Focus returns to the remaining native window, and the taskbar redraws
-    // without the destroyed window's entry.
+    // Focus returns to the remaining native window, and the dock redraws
+    // without the destroyed unpinned window's entry.
     let focus_returned = wait_until(&mut d, mark, "focus returns to the Terminal", |tail| {
         tail.split(&format!("wm: close window {window}"))
             .nth(1)
@@ -196,13 +180,13 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
         focus_returned.is_ok(),
         focus_returned.err().map_or(String::new(), |e| e.to_string()),
     );
-    let taskbar_cleared = wait_until(&mut d, mark, "the taskbar redraws without the destroyed window", |tail| {
+    let taskbar_cleared = wait_until(&mut d, mark, "the dock redraws without the destroyed window", |tail| {
         tail.split(&format!("wm: close window {window}"))
             .nth(1)
-            .is_some_and(|after| after.contains("desktop: task window=") && !after.contains(&format!("desktop: task window={window} ")))
+            .is_some_and(|after| after.contains("desktop: dock entry=") && !crate::scenario02::dock_window_present(after, window))
     });
     d.report.check(
-        "the taskbar entry disappears without a process exit",
+        "the dock entry disappears without a process exit",
         taskbar_cleared.is_ok(),
         taskbar_cleared.err().map_or(String::new(), |e| e.to_string()),
     );

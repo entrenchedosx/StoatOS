@@ -32,9 +32,9 @@ const MAX_CELL_CHARS: usize = 512;
 const MAX_FILE_BYTES: usize = 512 * 1024;
 const HOME: &str = "/home/stoat";
 const TOOLBAR_H: i32 = 48;
-const FORMULA_H: i32 = 34;
-const STATUS_H: i32 = 27;
-const HEADER_W: i32 = 42;
+const FORMULA_H: i32 = 32;
+const STATUS_H: i32 = 28;
+const HEADER_W: i32 = 40;
 const COL_HEADER_H: i32 = 24;
 const CELL_W: i32 = 92;
 const CELL_H: i32 = 24;
@@ -496,7 +496,7 @@ struct Layout {
 
 impl Layout {
     fn new(size: Size) -> Self {
-        let button = |x: i32, w: i32| Rect::new(x, 8, w, 32);
+        let button = |x: i32, w: i32| Rect::new(x, 10, w, crate::ui::theme::metrics::CONTROL_H);
         Self {
             open: button(PAD, 58),
             save: button(PAD + 66, 58),
@@ -633,7 +633,11 @@ impl Sheet {
     }
 
     fn cell_name(row: usize, col: usize) -> String {
-        format!("{}{}", (b'A' + col as u8) as char, row + 1)
+        format!("{}{}", Self::column_name(col), row + 1)
+    }
+
+    fn column_name(col: usize) -> String {
+        String::from((b'A' + col as u8) as char)
     }
 
     fn set_status(&mut self, tone: Tone, text: impl Into<String>) {
@@ -1203,7 +1207,8 @@ impl Sheet {
         self.recalc();
         let (used_rows, used_cols) = self.used_bounds();
         crate::log::info!("sheet", "opened path={} bytes={} used={}x{}", full, text.len(), used_rows, used_cols);
-        self.set_status(Tone::Ok, format!("Opened {full}"));
+        let name = full.rsplit('/').next().unwrap_or(&full);
+        self.set_status(Tone::Ok, format!("Opened {name}"));
         self.log_state();
         let mut logged = 0usize;
         for row in 0..used_rows.min(ROWS) {
@@ -1309,7 +1314,7 @@ impl App for Sheet {
 
     fn title(&self) -> String {
         let name = self.path.as_deref().and_then(|path| path.rsplit('/').next()).unwrap_or("Untitled");
-        format!("{name}{} - StoatSheet", if self.modified { " *" } else { "" })
+        format!("{name}{} — StoatSheet", if self.modified { " *" } else { "" })
     }
 
     fn take_notice(&mut self) -> Option<(String, String)> {
@@ -1387,7 +1392,7 @@ impl App for Sheet {
         canvas.fill_rect(layout.formula, palette::surface_raised());
         canvas.hline(0, layout.formula.bottom() - 1, self.size.w, palette::border());
         let (row, col) = self.selection.cursor;
-        canvas.draw_text(Fonts::STRONG, Point::new(PAD + 2, layout.formula.y + 8), &Self::cell_name(row, col), ctx.theme.accent);
+        canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(PAD + 2, layout.formula.y + 8), &Self::cell_name(row, col), ctx.theme.accent);
         let input = self.edit.as_ref().map(|edit| edit.draft.as_str()).unwrap_or_else(|| self.selected_input());
         canvas.clipped(Rect::new(PAD + 62, layout.formula.y + 1, self.size.w - PAD - 64, FORMULA_H - 2)).draw_text(
             Fonts::MONO_SMALL,
@@ -1419,7 +1424,7 @@ impl App for Sheet {
                     Fonts::SMALL,
                     Rect::new(x, layout.grid.y - COL_HEADER_H, CELL_W, COL_HEADER_H),
                     Align::Center,
-                    &Self::cell_name(0, col_index)[..1],
+                    &Self::column_name(col_index),
                     palette::text_dim(),
                 );
             }
@@ -1479,26 +1484,36 @@ impl App for Sheet {
         canvas.hline(0, layout.status.y, self.size.w, palette::border());
         let name = self.path.as_deref().unwrap_or("Unsaved sheet");
         let position = format!(
-            "{}  ·  row {} col {}  ·  {}×{} used  ·  Ctrl+S save  Ctrl+O open",
+            "{} · row {} col {} · {}×{} used",
             name,
             row + 1,
-            (b'A' + col as u8) as char,
+            Self::cell_name(row, col),
             self.used_bounds().0,
             self.used_bounds().1
         );
-        let status = if self.status.is_empty() { position } else { format!("{}  ·  {}", self.status, position) };
+        let position_w = (self.size.w * 45 / 100).max(160);
+        let left_w = (self.size.w - 2 * PAD - position_w - 16).max(80);
+        let message = if self.status.is_empty() { "Ready" } else { self.status.as_str() };
+        let ink = if self.tone == Tone::Error {
+            palette::danger()
+        } else if self.tone == Tone::Ok {
+            palette::success()
+        } else {
+            palette::text_dim()
+        };
         canvas.draw_text_in(
             Fonts::SMALL,
-            Rect::new(PAD, layout.status.y + 5, self.size.w - 2 * PAD, 18),
+            Rect::new(PAD, layout.status.y + 5, left_w, 18),
             Align::Left,
-            &status,
-            if self.tone == Tone::Error {
-                palette::danger()
-            } else if self.tone == Tone::Ok {
-                palette::success()
-            } else {
-                palette::text_dim()
-            },
+            &Fonts::SMALL.ellipsize(message, left_w),
+            ink,
+        );
+        canvas.draw_text_in(
+            Fonts::SMALL,
+            Rect::new(PAD + left_w + 16, layout.status.y + 5, position_w, 18),
+            Align::Right,
+            &Fonts::SMALL.ellipsize(&position, position_w),
+            palette::text_dim(),
         );
 
         let screen = Rect::new(0, 0, self.size.w, self.size.h);

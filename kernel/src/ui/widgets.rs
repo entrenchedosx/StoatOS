@@ -3,14 +3,14 @@
 //! Widgets only *draw*; callers keep the rectangles they pass in and do their
 //! own hit testing, which keeps application state in one place.
 
-use stoat_gfx::canvas::{Canvas, Paint};
+use stoat_gfx::canvas::Canvas;
 use stoat_gfx::color::Color;
 use stoat_gfx::font::Align;
 use stoat_gfx::geom::Rect;
 
 use stoat_gfx::spring::{ONE, to_alpha};
 
-use super::glass::{self, Material, Touch};
+use super::glass::{self, Material};
 use super::icons::{self, Glyph};
 use super::theme::{Fonts, Theme, metrics, palette};
 
@@ -35,12 +35,10 @@ pub enum ButtonKind {
     Normal,
     /// Accent-filled primary action.
     Primary,
-    /// No resting background (toolbar buttons).
-    Ghost,
 }
 
-/// Draws a text button: a raised glass key with a lit top edge. Hover lifts it,
-/// pressing sinks it; the primary button is filled with the accent.
+/// Draws a text button. Resting buttons are matte; the primary kind is a flat
+/// accent fill, and hover or press changes the ground, not the geometry.
 pub fn button(c: &mut Canvas, rect: Rect, label: &str, kind: ButtonKind, st: Interaction, theme: &Theme) {
     let r = metrics::CONTROL_RADIUS;
     let text = match kind {
@@ -52,23 +50,20 @@ pub fn button(c: &mut Canvas, rect: Rect, label: &str, kind: ButtonKind, st: Int
             } else {
                 theme.accent
             };
-            c.fill_rounded_rect(rect, r, Paint::Vertical(base.lighten(22), base.darken(10)));
-            c.stroke_rounded_rect(rect, r, 1, base.darken(48).with_alpha(220));
-            c.hline(rect.x + r, rect.y + 1, rect.w - 2 * r, Color::WHITE.with_alpha(if st.pressed { 24 } else { 78 }));
+            c.fill_rounded_rect(rect, r, base);
+            c.stroke_rounded_rect(rect, r, 1, base.darken(44));
             theme.on_accent
         }
-        ButtonKind::Normal | ButtonKind::Ghost => {
-            if kind == ButtonKind::Normal || st.hover || st.pressed {
-                let surface = if st.pressed {
-                    palette::surface_pressed()
-                } else if st.hover {
-                    palette::surface_hover()
-                } else {
-                    palette::surface_raised()
-                };
-                c.fill_rounded_rect(rect, r, surface);
-                c.stroke_rounded_rect(rect, r, 1, if st.hover { palette::border_strong() } else { palette::border() });
-            }
+        ButtonKind::Normal => {
+            let surface = if st.pressed {
+                palette::surface_pressed()
+            } else if st.hover {
+                palette::surface_hover()
+            } else {
+                palette::surface_raised()
+            };
+            c.fill_rounded_rect(rect, r, surface);
+            c.stroke_rounded_rect(rect, r, 1, if st.hover { palette::border_strong() } else { palette::border() });
             palette::text()
         }
     };
@@ -82,8 +77,9 @@ pub fn button(c: &mut Canvas, rect: Rect, label: &str, kind: ButtonKind, st: Int
 /// Draws a square-ish button containing a vector glyph.
 pub fn icon_button(c: &mut Canvas, rect: Rect, glyph: Glyph, st: Interaction, theme: &Theme) {
     if st.hover || st.pressed {
-        c.fill_rounded_rect(rect, metrics::CONTROL_RADIUS, Color::WHITE.with_alpha(if st.pressed { 34 } else { 20 }));
-        c.stroke_rounded_rect(rect, metrics::CONTROL_RADIUS, 1, Color::WHITE.with_alpha(22));
+        let surface = if st.pressed { palette::surface_pressed() } else { palette::surface_hover() };
+        c.fill_rounded_rect(rect, metrics::CONTROL_RADIUS, surface);
+        c.stroke_rounded_rect(rect, metrics::CONTROL_RADIUS, 1, palette::border_strong());
     }
     let size = rect.w.min(rect.h) * 5 / 9;
     let target = rect.centered(size, size);
@@ -91,8 +87,19 @@ pub fn icon_button(c: &mut Canvas, rect: Rect, glyph: Glyph, st: Interaction, th
 }
 
 /// Draws a single-line text input: an inset field whose border becomes an
-/// accent ring with a soft halo when focused. `caret` is a byte offset into `text`.
-pub fn text_input(c: &mut Canvas, rect: Rect, text: &str, placeholder: &str, caret: Option<usize>, focused: bool, theme: &Theme) {
+/// accent ring with a soft halo when focused. `caret` and `selection` are byte
+/// offsets into `text`; the selection is painted below the text and clipped to
+/// the field like the text itself.
+pub fn text_input(
+    c: &mut Canvas,
+    rect: Rect,
+    text: &str,
+    placeholder: &str,
+    caret: Option<usize>,
+    selection: Option<(usize, usize)>,
+    focused: bool,
+    theme: &Theme,
+) {
     let r = metrics::CONTROL_RADIUS;
     if focused {
         c.stroke_rounded_rect(rect.outset(2), r + 2, 2, theme.accent.with_alpha(46));
@@ -109,6 +116,14 @@ pub fn text_input(c: &mut Canvas, rect: Rect, text: &str, placeholder: &str, car
         let caret_x = caret.map_or(0, |i| face.text_width(&text[..i.min(text.len())]));
         let scroll = (caret_x - (inner.w - 4)).max(0);
         let mut view = c.clipped(inner);
+        if let Some((lo, hi)) = selection {
+            let (lo, hi) = (lo.min(text.len()), hi.min(text.len()));
+            if lo < hi {
+                let x0 = inner.x + face.text_width(&text[..lo]) - scroll;
+                let x1 = inner.x + face.text_width(&text[..hi]) - scroll;
+                view.fill_rect(Rect::new(x0, rect.y + 5, x1 - x0, rect.h - 10), theme.accent.with_alpha(80));
+            }
+        }
         let baseline = rect.y + (rect.h + face.cap_height()) / 2;
         view.draw_text_baseline(face, inner.x - scroll, baseline, text, palette::text());
     }
@@ -163,10 +178,10 @@ pub fn tooltip_reveal(c: &mut Canvas, anchor: Rect, text: &str, bounds: Rect, _t
     let t = progress.clamp(0, ONE);
     let shown = card.translate(0, (((ONE - t) as i64 * 6) >> 16) as i32);
     let fade = to_alpha(t);
-    glass::shadow(c, shown, 10, Material::Regular, ((210 * t as i64) >> 16) as u32);
-    glass::frost_faded(c, shown, 10, Material::Regular, fade);
+    glass::shadow(c, shown, metrics::RADIUS_SM, Material::Regular, ((210 * t as i64) >> 16) as u32);
+    c.fill_rounded_rect(shown, metrics::RADIUS_SM, palette::surface_raised().fade(fade));
+    c.stroke_rounded_rect(shown, metrics::RADIUS_SM, 1, palette::border_strong().fade(fade));
     c.draw_text_in(Fonts::SMALL, shown.inset_xy(9, 0), Align::Left, text, palette::text().fade(fade));
-    glass::light(c, shown, 10, Material::Regular, Touch { dim: 255 - fade, ..Touch::default() });
     card
 }
 
@@ -211,8 +226,8 @@ pub fn swatch(c: &mut Canvas, rect: Rect, color: Color, selected: bool, hover: b
     c.fill_circle(center.x, center.y, r - 3, color);
 }
 
-/// Draws a toggle switch: a pill that fills with the accent, and a knob that
-/// carries a soft shadow and a lit top edge.
+/// Draws a toggle switch: the on track fills with the accent, and the knob
+/// moves to the trailing edge.
 pub fn toggle(c: &mut Canvas, rect: Rect, on: bool, hover: bool, theme: &Theme) {
     // The off track follows the current palette, so a switch stays legible in
     // both light and dark appearance instead of hard-coding a dark surface.
@@ -223,12 +238,9 @@ pub fn toggle(c: &mut Canvas, rect: Rect, on: bool, hover: bool, theme: &Theme) 
     } else {
         palette::surface_sunken()
     };
-    c.fill_rounded_rect(rect, rect.h / 2, track);
-    c.stroke_rounded_rect(rect, rect.h / 2, 1, if on { theme.accent_lo.with_alpha(200) } else { palette::border_strong() });
-    let knob_r = rect.h / 2 - 3;
-    let cx = if on { rect.right() - rect.h / 2 } else { rect.x + rect.h / 2 };
-    let cy = rect.y + rect.h / 2;
-    c.fill_circle(cx, cy + 1, knob_r + 1, Color::BLACK.with_alpha(70));
-    c.fill_circle(cx, cy, knob_r, if on { Color::WHITE } else { palette::knob() });
-    c.fill_rect(Rect::new(cx - knob_r / 2, cy - knob_r + 1, knob_r, 1), Color::WHITE.with_alpha(180));
+    c.fill_rounded_rect(rect, metrics::RADIUS_SM, track);
+    c.stroke_rounded_rect(rect, metrics::RADIUS_SM, 1, if on { theme.accent_lo.with_alpha(200) } else { palette::border_strong() });
+    let knob_w = rect.h - 8;
+    let knob = Rect::new(if on { rect.right() - knob_w - 4 } else { rect.x + 4 }, rect.y + 4, knob_w, knob_w);
+    c.fill_rounded_rect(knob, metrics::RADIUS_XS, if on { Color::WHITE } else { palette::knob() });
 }

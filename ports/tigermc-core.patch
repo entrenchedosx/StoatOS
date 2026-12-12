@@ -2318,7 +2318,7 @@
 +newline_style = "Unix"
 --- /dev/null
 +++ b/TigerMC/crates/horizon-core/src/portable.rs
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,145 @@
 +//! Narrow core/alloc portability helpers; this is not a standard-library port.
 +
 +pub(crate) mod collections {
@@ -2377,7 +2377,6 @@
 +// Freestanding Rust supplies basic arithmetic but no libm methods. The game
 +// already pins libm 0.2.16: use it rather than approximating its calculations.
 +#[cfg(not(feature = "std"))]
-+#[allow(dead_code)]
 +pub(crate) trait FloatExt: Sized {
 +    fn floor(self) -> Self;
 +    fn ceil(self) -> Self;
@@ -2395,7 +2394,6 @@
 +    fn powf(self, exponent: Self) -> Self;
 +    fn cbrt(self) -> Self;
 +    fn mul_add(self, a: Self, b: Self) -> Self;
-+    fn rem_euclid(self, rhs: Self) -> Self;
 +}
 +
 +#[cfg(not(feature = "std"))]
@@ -2451,14 +2449,6 @@
 +            }
 +            fn mul_add(self, a: Self, b: Self) -> Self {
 +                libm::$fma(self, a, b)
-+            }
-+            fn rem_euclid(self, rhs: Self) -> Self {
-+                let remainder = self % rhs;
-+                if remainder < 0.0 {
-+                    remainder + rhs.abs()
-+                } else {
-+                    remainder
-+                }
 +            }
 +        }
 +    };

@@ -85,6 +85,7 @@ pub struct Installer {
     /// Row waiting for the second click that confirms an uninstall.
     confirm: Option<usize>,
     purge: bool,
+    scroll: i32,
     /// Last painted client size; pointer events are window-local and need it.
     size: stoat_gfx::geom::Size,
     nonce: u64,
@@ -113,6 +114,7 @@ impl Installer {
             hover: None,
             confirm: None,
             purge: false,
+            scroll: 0,
             size: AppKind::Installer.default_size(),
             nonce: 1,
             notice: None,
@@ -288,7 +290,7 @@ impl Installer {
     }
 
     fn row_rect(&self, index: usize, width: i32) -> Rect {
-        Rect::new(20, HEADER_H + 12 + index as i32 * ROW_H, width - 40, ROW_H - 6)
+        Rect::new(20, HEADER_H + 12 + index as i32 * ROW_H - self.scroll, width - 40, ROW_H - 6)
     }
 
     fn uninstall_rect(&self, index: usize, width: i32) -> Rect {
@@ -305,7 +307,20 @@ impl Installer {
     }
 
     fn ready_rect(&self, index: usize, width: i32) -> Rect {
-        Rect::new(20, self.ready_top() + HEADING_H + index as i32 * ROW_H, width - 40, ROW_H - 6)
+        Rect::new(20, self.ready_top() + HEADING_H + index as i32 * ROW_H - self.scroll, width - 40, ROW_H - 6)
+    }
+
+    fn content_height(&self) -> i32 {
+        let end = if self.ready.is_empty() {
+            self.ready_top() + HEADING_H + 4 * 20
+        } else {
+            self.ready_top() + HEADING_H + self.ready.len() as i32 * ROW_H
+        };
+        end + 56
+    }
+
+    fn max_scroll(&self, size: stoat_gfx::geom::Size) -> i32 {
+        (self.content_height() - (size.h - 60)).max(0)
     }
 
     fn install_rect(&self, index: usize, width: i32) -> Rect {
@@ -420,6 +435,11 @@ impl App for Installer {
                             ctx.invalidate();
                         }
                     }
+                    PointerKind::Scroll(notches) => {
+                        let max = self.max_scroll(size);
+                        self.scroll = (self.scroll - notches * 48).clamp(0, max);
+                        ctx.invalidate();
+                    }
                     _ => {}
                 }
             }
@@ -462,6 +482,7 @@ impl App for Installer {
     fn paint(&mut self, canvas: &mut Canvas, ctx: &PaintCtx) {
         let size = canvas.size();
         self.size = size;
+        self.scroll = self.scroll.clamp(0, self.max_scroll(size));
         canvas.clear(palette::surface());
         canvas.fill_rect(Rect::new(0, 0, size.w, HEADER_H), palette::surface_raised());
         canvas.hline(0, HEADER_H, size.w, palette::border());
@@ -481,8 +502,8 @@ impl App for Installer {
                 }
                 for (index, app) in self.apps.iter().enumerate() {
                     let row = self.row_rect(index, size.w);
-                    if row.bottom() > size.h - 60 {
-                        break;
+                    if row.bottom() < HEADER_H || row.y > size.h - 60 {
+                        continue;
                     }
                     canvas.fill_rounded_rect(row, metrics::RADIUS_MD, palette::surface_raised());
                     canvas.draw_text(
@@ -515,8 +536,8 @@ impl App for Installer {
                     );
                 }
                 for (i, name) in self.broken.iter().enumerate() {
-                    let y = HEADER_H + 12 + (self.apps.len() + i) as i32 * ROW_H;
-                    if y + 30 < size.h - 60 {
+                    let y = HEADER_H + 12 + (self.apps.len() + i) as i32 * ROW_H - self.scroll;
+                    if y + 30 > HEADER_H && y < size.h - 60 {
                         canvas.draw_text(
                             Fonts::SMALL,
                             Point::new(24, y),
@@ -526,8 +547,8 @@ impl App for Installer {
                     }
                 }
                 // Packages that are ready to install.
-                let top = self.ready_top();
-                if top + HEADING_H < size.h - 60 {
+                let top = self.ready_top() - self.scroll;
+                if top + HEADING_H > HEADER_H && top < size.h - 60 {
                     canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, top + 4), "Ready to install", ctx.theme.accent);
                     if self.ready.is_empty() {
                         let help = "Open a signed .sapp file in Files to review and install it. For a link from a trusted publisher, open it in Browser and use Ctrl+S to save it to Downloads.";
@@ -537,8 +558,8 @@ impl App for Installer {
                     }
                     for (index, ready) in self.ready.iter().enumerate() {
                         let row = self.ready_rect(index, size.w);
-                        if row.bottom() > size.h - 60 {
-                            break;
+                        if row.bottom() < HEADER_H || row.y > size.h - 60 {
+                            continue;
                         }
                         canvas.fill_rounded_rect(row, metrics::RADIUS_MD, palette::surface_raised());
                         if self.focus == index {
@@ -568,10 +589,21 @@ impl App for Installer {
                         );
                     }
                 }
+                let max_scroll = self.max_scroll(size);
+                if max_scroll > 0 {
+                    let track = Rect::new(size.w - 8, HEADER_H, 4, size.h - HEADER_H - 64);
+                    let thumb_h = (track.h * track.h / self.content_height().max(1)).max(24);
+                    let thumb_y = track.y + (track.h - thumb_h) * self.scroll / max_scroll;
+                    canvas.fill_rounded_rect(track, 2, palette::surface_hover());
+                    canvas.fill_rounded_rect(Rect::new(track.x, thumb_y, track.w, thumb_h), 2, palette::border_strong());
+                }
                 let purge = self.purge_rect(size);
-                canvas.stroke_rounded_rect(purge, metrics::RADIUS_XS, 1, palette::border_strong());
+                canvas.fill_rounded_rect(purge, metrics::RADIUS_XS, if self.purge { theme.accent } else { palette::surface_sunken() });
+                canvas.stroke_rounded_rect(purge, metrics::RADIUS_XS, 1, if self.purge { theme.accent } else { palette::border_strong() });
                 if self.purge {
-                    canvas.fill_rounded_rect(purge.inset(4), 2, theme.accent);
+                    let color = theme.on_accent;
+                    canvas.line(Point::new(purge.x + 5, purge.y + 9), Point::new(purge.x + 8, purge.y + 12), color);
+                    canvas.line(Point::new(purge.x + 8, purge.y + 12), Point::new(purge.right() - 4, purge.y + 6), color);
                 }
                 canvas.draw_text(
                     Fonts::SMALL,

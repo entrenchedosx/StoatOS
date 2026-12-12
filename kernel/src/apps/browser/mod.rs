@@ -41,7 +41,7 @@ use self::http::{Cookies, Framing, Response, ResponseHead};
 use self::layout::{Fill, Item, Layout};
 use self::url::Url;
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
-use crate::browser_net::{Connection, Recv, TlsContext};
+use crate::browser_net::{Connection, TlsContext};
 use crate::ui::cursor::CursorKind;
 use crate::ui::icons::{self, Glyph};
 use crate::ui::theme::{Fonts, Theme, metrics, palette};
@@ -106,7 +106,9 @@ struct FieldState {
 
 #[derive(Clone, Copy, Debug)]
 enum Purpose {
-    Page { push_history: bool },
+    Page {
+        push_history: bool,
+    },
     Sheet,
     Image,
     Script,
@@ -651,11 +653,8 @@ fn handle_ws_messages(socket: &mut JsWebSocket, messages: &[ws::Message], events
                     socket.close_sent = true;
                 }
                 let code = message.close_code().unwrap_or(1000);
-                let reason = if message.payload.len() > 2 {
-                    String::from_utf8_lossy(&message.payload[2..]).into_owned()
-                } else {
-                    String::new()
-                };
+                let reason =
+                    if message.payload.len() > 2 { String::from_utf8_lossy(&message.payload[2..]).into_owned() } else { String::new() };
                 events.push(format!("W|{}|close|{code}|{}\n", socket.id, hex_text(&reason)));
                 socket.done = true;
             }
@@ -1437,8 +1436,13 @@ fn escape(text: &str) -> String {
 }
 
 fn message_page(title: &str, detail: &str, hint: &str) -> String {
+    let (bg, panel, ink, dim, border, alert) = if palette::is_light() {
+        ("#e7e2d6", "#f4f0e5", "#1a221c", "#46534a", "#b1bab0", "#922e25")
+    } else {
+        ("#141914", "#1d231f", "#f1ebde", "#bfc6b9", "#3c443d", "#d97a6e")
+    };
     format!(
-        "<html><head><title>{t}</title><style>body{{background:#f6f6f8;color:#222;font-family:sans-serif}} .box{{max-width:560px;margin:60px auto;padding:24px;background:#fff;border:1px solid #d8d8de}} h1{{font-size:22px;margin-top:0}} p{{color:#555}}</style></head><body><div class=box><h1>{t}</h1><p>{d}</p><p>{h}</p></div></body></html>",
+        "<html><head><title>{t}</title><style>body{{background:{bg};color:{ink};font-family:sans-serif}} .box{{max-width:560px;margin:60px auto;padding:24px;background:{panel};border:1px solid {border}}} h1{{font-size:22px;margin-top:0;color:{alert}}} p{{color:{dim}}}</style></head><body><div class=box><h1>{t}</h1><p>{d}</p><p>{h}</p></div></body></html>",
         t = escape(title),
         d = escape(detail),
         h = escape(hint)
@@ -1468,13 +1472,22 @@ fn home_page(bookmarks: &[(String, String)], visited: &[(String, String)]) -> St
     if recent.is_empty() {
         recent.push_str("<li class=u>Nothing visited yet.</li>");
     }
+    let (bg, panel, ink, dim, border, accent) = if palette::is_light() {
+        ("#e7e2d6", "#f4f0e5", "#1a221c", "#46534a", "#b1bab0", "#3f6f5d")
+    } else {
+        ("#141914", "#1d231f", "#f1ebde", "#bfc6b9", "#3c443d", "#6f9a82")
+    };
     format!(
-        "<html><head><title>StoatBrowser</title><style>body{{background:#f6f6f8;color:#222;font-family:sans-serif}} .wrap{{max-width:640px;margin:40px auto;padding:0 16px}} h1{{font-size:34px;margin-bottom:4px}} .u{{color:#777;font-size:12px}} .cols{{display:flex;gap:24px}} .cols div{{flex:1;background:#fff;border:1px solid #d8d8de;padding:12px}} h2{{font-size:16px;margin-top:0}} ul{{padding-left:18px}}</style></head><body><div class=wrap><h1>StoatBrowser</h1><p class=u>Type an address in the bar above. Enter an HTTP or HTTPS address.</p><div class=cols><div><h2>Bookmarks</h2><ul>{marks}</ul></div><div><h2>Recently visited</h2><ul>{recent}</ul></div></div><p class=u>Shortcuts: Ctrl+T new tab, Ctrl+W close tab, Ctrl+L address bar, Ctrl+D bookmark, Alt+Left/Right back and forward, F5 reload.</p></div></body></html>"
+        "<html><head><title>StoatBrowser</title><style>body{{background:{bg};color:{ink};font-family:sans-serif}} .wrap{{max-width:640px;margin:40px auto;padding:0 16px}} h1{{font-size:34px;margin-bottom:4px}} a{{color:{accent}}} .u{{color:{dim};font-size:12px}} .cols{{display:flex;gap:24px}} .cols div{{flex:1;background:{panel};border:1px solid {border};padding:12px}} h2{{font-size:16px;margin-top:0}} ul{{padding-left:18px}}</style></head><body><div class=wrap><h1>StoatBrowser</h1><p class=u>Type an address in the bar above. Enter an HTTP or HTTPS address.</p><div class=cols><div><h2>Bookmarks</h2><ul>{marks}</ul></div><div><h2>Recently visited</h2><ul>{recent}</ul></div></div><p class=u>Shortcuts: Ctrl+T new tab, Ctrl+W close tab, Ctrl+L address bar, Ctrl+D bookmark, Alt+Left/Right back and forward, F5 reload.</p></div></body></html>"
     )
 }
 
 fn plain_text_page(text: &str) -> String {
-    format!("<html><head><title>text</title></head><body><pre>{}</pre></body></html>", escape(text))
+    let (bg, ink) = if palette::is_light() { ("#f4f0e5", "#1a221c") } else { ("#1d231f", "#f1ebde") };
+    format!(
+        "<html><head><title>text</title><style>body{{background:{bg};color:{ink};margin:16px;font-family:monospace}} pre{{white-space:pre-wrap}}</style></head><body><pre>{}</pre></body></html>",
+        escape(text)
+    )
 }
 
 // ------------------------------------------------------------------- the app
@@ -1921,18 +1934,12 @@ impl Browser {
         let mut queued_media: Vec<QueuedMedia> = Vec::new();
         let mut seen_media: Vec<String> = Vec::new();
         for i in 0..doc.nodes.len() {
-            let kind = match doc.tag(i) {
-                Some("audio") => media::Kind::Audio,
-                Some("video") => media::Kind::Video,
-                _ => continue,
-            };
+            if !matches!(doc.tag(i), Some("audio" | "video")) {
+                continue;
+            }
             let src = doc.attr(i, "src").map(String::from).or_else(|| {
                 (0..doc.nodes.len()).find_map(|j| {
-                    if doc.tag(j) == Some("source") && doc.nodes[j].parent == Some(i) {
-                        doc.attr(j, "src").map(String::from)
-                    } else {
-                        None
-                    }
+                    if doc.tag(j) == Some("source") && doc.nodes[j].parent == Some(i) { doc.attr(j, "src").map(String::from) } else { None }
                 })
             });
             let Some(src) = src.and_then(|src| url.join(&src)) else { continue };
@@ -1954,7 +1961,6 @@ impl Browser {
                 }
             }
             let element = media::Element::new(
-                kind,
                 key.clone(),
                 poster.unwrap_or_default(),
                 doc.attr(i, "autoplay").is_some(),
@@ -2247,13 +2253,8 @@ impl Browser {
         if self.tabs[at].websockets.iter().any(|socket| socket.id == id) {
             return Ok(());
         }
-        let requested: Vec<String> = protocols
-            .split(',')
-            .map(str::trim)
-            .filter(|value| !value.is_empty() && value.len() <= 64)
-            .take(8)
-            .map(String::from)
-            .collect();
+        let requested: Vec<String> =
+            protocols.split(',').map(str::trim).filter(|value| !value.is_empty() && value.len() <= 64).take(8).map(String::from).collect();
         let now = clock_ms();
         let origin = self.tabs[at].origin.clone();
         self.tabs[at].websockets.push(JsWebSocket::new(String::from(id), url, secure, origin, requested, now));
@@ -2338,8 +2339,17 @@ impl Browser {
                 let mut reads = 0;
                 while reads < 16 {
                     reads += 1;
-                    match socket.conn.as_mut().map_or(Ok(Recv::Pending), |conn| conn.recv(&mut buffer)) {
-                        Ok(Recv::Data(n)) => {
+                    match socket.conn.as_mut().map_or(Ok(None), |conn| conn.recv(&mut buffer)) {
+                        Ok(Some(0)) => {
+                            if !socket.open {
+                                error = Some(String::from("the WebSocket server closed before the handshake finished"));
+                            } else if !socket.close_sent {
+                                events.push(format!("W|{}|close|1006|\n", socket.id));
+                                socket.done = true;
+                            }
+                            break;
+                        }
+                        Ok(Some(n)) => {
                             socket.raw.extend_from_slice(&buffer[..n]);
                             if socket.raw.len() > ws::MAX_BUFFER {
                                 error = Some(String::from("a WebSocket peer sent more than the receive buffer holds"));
@@ -2349,16 +2359,7 @@ impl Browser {
                                 break;
                             }
                         }
-                        Ok(Recv::Pending) => break,
-                        Ok(Recv::Closed) => {
-                            if !socket.open {
-                                error = Some(String::from("the WebSocket server closed before the handshake finished"));
-                            } else if !socket.close_sent {
-                                events.push(format!("W|{}|close|1006|\n", socket.id));
-                                socket.done = true;
-                            }
-                            break;
-                        }
+                        Ok(None) => break,
                         Err(failure) => {
                             error = Some(failure);
                             break;
@@ -3827,7 +3828,11 @@ impl Browser {
             while reads < 16 && *budget > 0 {
                 reads += 1;
                 match conn.recv(&mut buffer) {
-                    Ok(Recv::Data(n)) => {
+                    Ok(Some(0)) => {
+                        closed = true;
+                        break;
+                    }
+                    Ok(Some(n)) => {
                         *budget = budget.saturating_sub(n);
                         if fetch.first_byte_ms == 0 {
                             fetch.first_byte_ms = now_ms.max(1);
@@ -3837,11 +3842,7 @@ impl Browser {
                             return Poll::Failed(String::from("The response is larger than the browser accepts"));
                         }
                     }
-                    Ok(Recv::Pending) => break,
-                    Ok(Recv::Closed) => {
-                        closed = true;
-                        break;
-                    }
+                    Ok(None) => break,
                     Err(error) => return Poll::Failed(error),
                 }
             }
@@ -4036,7 +4037,11 @@ impl Browser {
             while reads < 16 && *budget > 0 {
                 reads += 1;
                 match conn.recv(&mut buffer) {
-                    Ok(Recv::Data(n)) => {
+                    Ok(Some(0)) => {
+                        closed = true;
+                        break;
+                    }
+                    Ok(Some(n)) => {
                         *budget = budget.saturating_sub(n);
                         if fetch.first_byte_ms == 0 {
                             fetch.first_byte_ms = now_ms.max(1);
@@ -4047,11 +4052,7 @@ impl Browser {
                             return JsPoll::Done;
                         }
                     }
-                    Ok(Recv::Pending) => break,
-                    Ok(Recv::Closed) => {
-                        closed = true;
-                        break;
-                    }
+                    Ok(None) => break,
                     Err(error) => {
                         fetch.error(&error);
                         return JsPoll::Done;
@@ -4698,7 +4699,7 @@ impl Browser {
 
     fn tab_rect(&self, index: usize) -> Rect {
         let count = self.tabs.len() as i32;
-        let each = ((self.size.w - 44) / count.max(1)).clamp(80, 190);
+        let each = ((self.size.w - 74) / count.max(1)).clamp(56, 190);
         Rect::new(4 + index as i32 * each, 4, each - 4, TAB_BAR - 4)
     }
 
@@ -5394,7 +5395,7 @@ impl Browser {
             let hover = self.chrome_hover == Some(100 + index);
             canvas.fill_rounded_rect(
                 rect,
-                6,
+                metrics::CONTROL_RADIUS,
                 if active {
                     palette::surface_raised()
                 } else if hover {
@@ -5436,37 +5437,32 @@ impl Browser {
                 1 => can_forward,
                 _ => true,
             };
-            widgets::icon_button(canvas, *rect, Glyph::Refresh, widgets::Interaction::new(hover, false), theme);
-            // Overpaint the button face for the arrows (the chevrons are drawn by hand).
-            if i < 2 {
-                canvas.fill_rounded_rect(
-                    rect.inset(1),
-                    metrics::RADIUS_SM,
-                    if hover { palette::surface_hover() } else { palette::surface_raised() },
-                );
+            if i == 2 {
+                widgets::icon_button(canvas, *rect, Glyph::Refresh, widgets::Interaction::new(hover, false), theme);
+            } else {
+                if hover && enabled {
+                    canvas.fill_rounded_rect(*rect, metrics::RADIUS_SM, palette::surface_hover());
+                }
                 let color = if enabled { palette::text() } else { palette::text_faint() };
                 let (cx, cy) = (rect.x + rect.w / 2, rect.y + rect.h / 2);
                 let d = if i == 0 { -1 } else { 1 };
                 canvas.line(Point::new(cx - 3 * d, cy - 6), Point::new(cx + 3 * d, cy), color);
                 canvas.line(Point::new(cx + 3 * d, cy), Point::new(cx - 3 * d, cy + 6), color);
-                canvas.hline(cx - 5, cy, 10, color);
             }
         }
         let address = self.address_rect();
         let shown = if self.address_focus { self.address.clone() } else { tab.url.as_ref().map(Url::to_text).unwrap_or_default() };
+        let selection = (self.address_focus && self.address_selected).then_some((0, shown.len()));
         widgets::text_input(
             canvas,
             address,
             &shown,
             "Search or enter an address",
             self.address_focus.then_some(self.caret),
+            selection,
             self.address_focus,
             theme,
         );
-        if self.address_focus && self.address_selected {
-            let width = Fonts::BODY.text_width(&shown);
-            canvas.fill_rect(Rect::new(address.x + 10, address.y + 5, width, address.h - 10), theme.accent.with_alpha(110));
-        }
         if tab.secure {
             // A padlock at the right end of the address bar: body, then shackle.
             let lock = Rect::new(address.right() - 24, address.y + 8, 12, 9);
@@ -5618,7 +5614,7 @@ impl App for Browser {
 
     fn title(&self) -> String {
         let tab = &self.tabs[self.active.min(self.tabs.len() - 1)];
-        if tab.title.is_empty() { String::from("Browser") } else { format!("{} - Browser", tab.title) }
+        if tab.title.is_empty() { String::from("Browser") } else { format!("{} — Browser", tab.title) }
     }
 
     fn on_event(&mut self, event: &AppEvent, ctx: &mut AppCtx) {
@@ -6058,6 +6054,7 @@ fn paint_item_bounds(item: &Item) -> Rect {
 const UNCAPPED_CLIP: Rect = Rect { x: -(1 << 28), y: -(1 << 28), w: 1 << 29, h: 1 << 29 };
 const MAX_CLIP_DEPTH: usize = 32;
 
+#[cfg(test)]
 fn paint_items(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &Theme, ox: i32, oy: i32, page_top: i32) {
     paint_items_clipped(canvas, items, tab, theme, ox, oy, page_top, UNCAPPED_CLIP, PaintMode::All);
 }
@@ -6269,7 +6266,13 @@ fn paint_items_clipped(
                     }
                     if let Some(error) = element.and_then(|element| element.error.as_deref()) {
                         let text = if r.w > 140 { String::from("This video is not supported") } else { String::from(error) };
-                        view.draw_text_in(Fonts::SMALL, Rect::new(r.x + 8, r.bottom() - 24, r.w - 16, 20), Align::Left, &text, Color::hex(0xd0d0d0));
+                        view.draw_text_in(
+                            Fonts::SMALL,
+                            Rect::new(r.x + 8, r.bottom() - 24, r.w - 16, 20),
+                            Align::Left,
+                            &text,
+                            Color::hex(0xd0d0d0),
+                        );
                     }
                 } else {
                     view.fill_rounded_rect(r, 6, Color::hex(0x202124));
@@ -6296,16 +6299,16 @@ fn paint_items_clipped(
                         );
                     }
                     let label = format!("{} / {}", clock_text(time), clock_text(duration));
-                    view.draw_text_in(
-                        Fonts::SMALL,
-                        Rect::new(bar_x + bar_w + 6, r.y, 90, r.h),
-                        Align::Left,
-                        &label,
-                        Color::hex(0x9aa0a6),
-                    );
+                    view.draw_text_in(Fonts::SMALL, Rect::new(bar_x + bar_w + 6, r.y, 90, r.h), Align::Left, &label, Color::hex(0x9aa0a6));
                     if let Some(error) = element.and_then(|element| element.error.as_deref()) {
                         if r.h > 44 {
-                            view.draw_text_in(Fonts::SMALL, Rect::new(bar_x, r.bottom() - 18, r.w - 40, 16), Align::Left, error, Color::hex(0xd0d0d0));
+                            view.draw_text_in(
+                                Fonts::SMALL,
+                                Rect::new(bar_x, r.bottom() - 18, r.w - 40, 16),
+                                Align::Left,
+                                error,
+                                Color::hex(0xd0d0d0),
+                            );
                         }
                     }
                 }
@@ -6900,7 +6903,6 @@ header p{margin:0;color:#5f6368}
             origin: (0.0, 0.0),
             opacity: 1.0,
             fixed: false,
-            z: 0,
             node,
             animated: true,
             has_animated: true,
@@ -6937,7 +6939,7 @@ header p{margin:0;color:#5f6368}
 
     #[test]
     fn a_resized_animated_layer_does_not_reuse_the_old_surface() {
-        let mut tab = Tab::new();
+        let tab = Tab::new();
         let red = Color::hex(0xff0000);
         let green = Color::hex(0x00aa00);
         let small = Rect::new(10, 10, 40, 20);
@@ -6958,7 +6960,7 @@ header p{margin:0;color:#5f6368}
 
     #[test]
     fn a_nested_animated_child_repaints_on_the_next_frame() {
-        let mut tab = Tab::new();
+        let tab = Tab::new();
         let green = Color::hex(0x00e676);
         let inner = |dx: f32| {
             let bounds = Rect::new(10, 10, 20, 10);
@@ -7199,7 +7201,6 @@ header p{margin:0;color:#5f6368}
             origin: (20.0, 35.0),
             opacity: 1.0,
             fixed: false,
-            z: 0,
             node: 0,
             animated: true,
             has_animated: true,
@@ -7229,7 +7230,6 @@ header p{margin:0;color:#5f6368}
             origin: (220.0, 35.0),
             opacity: 1.0,
             fixed: false,
-            z: 0,
             node: 0,
             animated: true,
             has_animated: true,
@@ -7257,7 +7257,6 @@ header p{margin:0;color:#5f6368}
             origin: (125.0, 35.0),
             opacity: 1.0,
             fixed: false,
-            z: 0,
             node: 0,
             animated: true,
             has_animated: true,
@@ -7287,7 +7286,6 @@ header p{margin:0;color:#5f6368}
             origin: (0.0, 0.0),
             opacity: 1.0,
             fixed: false,
-            z: 0,
             node: 0,
             animated: false,
             has_animated: true,
@@ -7301,7 +7299,6 @@ header p{margin:0;color:#5f6368}
                     origin: (75.0, 20.0),
                     opacity: 1.0,
                     fixed: false,
-                    z: 0,
                     node: 1,
                     animated: true,
                     has_animated: true,

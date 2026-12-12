@@ -88,13 +88,7 @@ impl GlassLab {
     /// The union of the moving tile's old and new positions, plus the glass
     /// reach needed to repaint the frosted group over it exactly.
     pub fn motion_extent(&self, screen: Rect) -> Rect {
-        Rect::new(
-            screen.x + screen.w * 350 / 1280,
-            screen.y + screen.h * 175 / 800,
-            screen.w * 128 / 1280,
-            screen.h * 118 / 800,
-        )
-        .outset(36)
+        Rect::new(screen.x + screen.w * 350 / 1280, screen.y + screen.h * 175 / 800, screen.w * 128 / 1280, screen.h * 118 / 800).outset(36)
     }
 
     /// A ping-pong offset in [-18, 18] x [-10, 10].
@@ -114,11 +108,8 @@ impl GlassLab {
         let h = screen.h;
         let ink = if self.light { Color::hex(0x111827) } else { Color::hex(0xF5F7FB) };
         let dim = if self.light { Color::hex(0x4A5568) } else { Color::hex(0xC1C9D8) };
-        let (top, bottom) = if self.light {
-            (Color::hex(0xF7F3EC), Color::hex(0xDCE7F2))
-        } else {
-            (Color::hex(0x070B16), Color::hex(0x10192C))
-        };
+        let (top, bottom) =
+            if self.light { (Color::hex(0xF7F3EC), Color::hex(0xDCE7F2)) } else { (Color::hex(0x070B16), Color::hex(0x10192C)) };
         canvas.fill_rect_paint(screen, Paint::Vertical(top, bottom));
 
         // Broad colour wells, deliberately saturated: the body blur turns them
@@ -161,7 +152,13 @@ impl GlassLab {
         for i in 0..7 {
             canvas.fill_circle(mx + 6 + i, my + 6 + i, 1, search_ink);
         }
-        canvas.draw_text_in(Fonts::BODY, Rect::new(search.x + 64, search.y, search.w - 96, search.h), Align::Left, "Search apps, files and actions", Color::WHITE.with_alpha(186));
+        canvas.draw_text_in(
+            Fonts::BODY,
+            Rect::new(search.x + 64, search.y, search.w - 96, search.h),
+            Align::Left,
+            "Search apps, files and actions",
+            Color::WHITE.with_alpha(186),
+        );
         glass::light(
             canvas,
             search,
@@ -177,7 +174,7 @@ impl GlassLab {
         let card_y = 216;
         let left = Rect::new(margin, card_y, card_w, card_h);
         let right = Rect::new(left.right() + gap, card_y, card_w, card_h);
-        self.group(canvas, left, "Productivity", "glass.frosted", Material::Frosted, &LEFT_GROUP, theme);
+        self.group(canvas, left, "Productivity", "glass.dense", Material::Dense, &LEFT_GROUP, theme);
         self.group(canvas, right, "Utilities", "glass.regular", Material::Regular, &RIGHT_GROUP, theme);
 
         // A restrained footer note makes the scene self-describing without
@@ -186,7 +183,13 @@ impl GlassLab {
         let note = Rect::new(w / 2 - 220, card_y + card_h + 34, 440, 42);
         glass::shadow(canvas, note, 21, Material::Smoked, 190);
         glass::frost(canvas, note, 21, Material::Smoked);
-        canvas.draw_text_in(Fonts::SMALL, note, Align::Center, "Drag a window across the glass to see it refract", Color::WHITE.with_alpha(190));
+        canvas.draw_text_in(
+            Fonts::SMALL,
+            note,
+            Align::Center,
+            "Drag a window across the glass to see it refract",
+            Color::WHITE.with_alpha(190),
+        );
         glass::light(canvas, note, 21, Material::Smoked, Touch::default());
 
         // A faint wash keeps the reference's dark field from looking flat while
@@ -216,13 +219,7 @@ impl GlassLab {
         glass::frost(canvas, rect, 30, material);
         let header = Rect::new(rect.x + 28, rect.y + 18, rect.w - 56, 36);
         canvas.draw_text_in(Fonts::HEADING, header, Align::Left, title, ink);
-        canvas.draw_text_in(
-            Fonts::CAPTION,
-            Rect::new(header.x + 2, header.y + 28, header.w, 20),
-            Align::Left,
-            material_name,
-            dim,
-        );
+        canvas.draw_text_in(Fonts::CAPTION, Rect::new(header.x + 2, header.y + 28, header.w, 20), Align::Left, material_name, dim);
         let columns = 3;
         let cell_w = (rect.w - 56) / columns;
         let start_y = rect.y + 84;

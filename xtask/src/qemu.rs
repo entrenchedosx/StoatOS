@@ -385,10 +385,8 @@ impl Qmp {
 
     /// Presses and releases keys together (a chord such as `["ctrl", "a"]`).
     pub fn send_key(&mut self, qcodes: &[&str], hold_ms: u32) -> Result<()> {
-        let keys: Vec<String> = qcodes
-            .iter()
-            .map(|k| Ok(format!(r#"{{"type":"qcode","data":{}}}"#, json_string(k)?)))
-            .collect::<Result<_>>()?;
+        let keys: Vec<String> =
+            qcodes.iter().map(|k| Ok(format!(r#"{{"type":"qcode","data":{}}}"#, json_string(k)?))).collect::<Result<_>>()?;
         self.execute(&format!(r#"{{"execute":"send-key","arguments":{{"keys":[{}],"hold-time":{hold_ms}}}}}"#, keys.join(",")))?;
         // QMP acknowledges before the timed key releases occur. Waiting for
         // those releases prevents the following chord inheriting Ctrl/Shift
@@ -563,6 +561,19 @@ impl Qmp {
         Ok(())
     }
 
+    /// Pauses the virtual CPUs. A screendump on a paused VM cannot race a
+    /// composition halfway through updating the framebuffer.
+    pub fn stop(&mut self) -> Result<()> {
+        self.execute(r#"{"execute":"stop"}"#)?;
+        Ok(())
+    }
+
+    /// Resumes a VM paused by [`stop`](Self::stop).
+    pub fn cont(&mut self) -> Result<()> {
+        self.execute(r#"{"execute":"cont"}"#)?;
+        Ok(())
+    }
+
     /// Writes a screenshot of the guest display (`format`: `ppm` or `png`).
     pub fn screendump(&mut self, path: &Path, format: &str) -> Result<()> {
         let text = path.to_str().ok_or_else(|| format!("screenshot path is not valid UTF-8: {}", path.display()))?;
@@ -586,9 +597,7 @@ pub fn qmp_for_gate(child: &mut Child) -> Result<Qmp> {
         Ok(qmp) => Ok(qmp),
         Err(error) => match terminate(child, Duration::from_secs(10)) {
             Ok(()) => Err(error),
-            Err(cleanup) => err(format!(
-                "QMP initialization failed: {error}; QEMU cleanup also failed: {cleanup}"
-            )),
+            Err(cleanup) => err(format!("QMP initialization failed: {error}; QEMU cleanup also failed: {cleanup}")),
         },
     }
 }
@@ -633,9 +642,7 @@ pub fn terminate(child: &mut Child, timeout: Duration) -> Result<()> {
             return Ok(());
         }
         if started.elapsed() >= timeout {
-            let detail = kill_error
-                .map(|error| format!("; kill failed: {error}"))
-                .unwrap_or_default();
+            let detail = kill_error.map(|error| format!("; kill failed: {error}")).unwrap_or_default();
             return err(format!("QEMU did not exit after termination{detail}"));
         }
         std::thread::sleep(Duration::from_millis(25));

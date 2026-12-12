@@ -26,19 +26,19 @@ use stoat_vfs::tar::inflate_zlib;
 use super::jpeg::decode_jpeg;
 use crate::ui::theme::Fonts;
 
-/// `f32::round`/`abs` are std-only on the freestanding target. The renderer
-/// keeps the familiar names with small portable implementations so host tests
-/// and the guest execute the same arithmetic.
+/// Portable rounding for the freestanding target, where the `f32` methods are
+/// unavailable. Distinct names keep the host and guest on the same arithmetic
+/// instead of silently using std's implementation during tests.
 trait FloatExt {
-    fn round(self) -> Self;
-    fn fract(self) -> Self;
+    fn round_pdf(self) -> Self;
+    fn fract_pdf(self) -> Self;
 }
 
 impl FloatExt for f32 {
-    fn round(self) -> Self {
+    fn round_pdf(self) -> Self {
         if self >= 0.0 { (self + 0.5) as i64 as f32 } else { (self - 0.5) as i64 as f32 }
     }
-    fn fract(self) -> Self {
+    fn fract_pdf(self) -> Self {
         self - ((self as i64) as f32)
     }
 }
@@ -146,8 +146,8 @@ impl PdfDocument {
             return Err(String::from("PDF page has an invalid MediaBox"));
         }
         let scale = scale.clamp(0.05, 8.0);
-        let width = (page_w * scale).round().max(1.0) as u32;
-        let height = (page_h * scale).round().max(1.0) as u32;
+        let width = (page_w * scale).round_pdf().max(1.0) as u32;
+        let height = (page_h * scale).round_pdf().max(1.0) as u32;
         if width > 4096 || height > 4096 || width.saturating_mul(height) > MAX_PDF_PAGE_PIXELS {
             return Err(String::from("page at this zoom is too large to render"));
         }
@@ -189,12 +189,7 @@ impl PdfDocument {
             }
         }
         renderer.run(&content)?;
-        Ok(RenderedPage {
-            surface: renderer.surface,
-            width,
-            height,
-            warnings: renderer.warnings,
-        })
+        Ok(RenderedPage { surface: renderer.surface, width, height, warnings: renderer.warnings })
     }
 
     fn resolve(&self, object: &Obj) -> Obj {
@@ -224,10 +219,7 @@ impl PdfDocument {
 
     fn encrypted(&self) -> bool {
         self.objects.values().any(|object| {
-            object
-                .get("Encrypt")
-                .is_some()
-                || object.get("Type").is_some_and(|kind| matches!(kind, Obj::Name(name) if name == "Encrypt"))
+            object.get("Encrypt").is_some() || object.get("Type").is_some_and(|kind| matches!(kind, Obj::Name(name) if name == "Encrypt"))
         })
     }
 
@@ -237,19 +229,13 @@ impl PdfDocument {
         }
         let node = self.resolve(&node);
         let Some(dict) = node.dict() else { return Ok(()) };
-        let media = dict
-            .iter()
-            .find(|(key, _)| key == "MediaBox")
-            .and_then(|(_, value)| self.number_array(value))
-            .or(inherited_media);
-        let resources = dict.iter().find(|(key, _)| key == "Resources").map(|(_, value)| self.resolve(value)).unwrap_or(inherited_resources);
-        let kind = dict
-            .iter()
-            .find(|(key, _)| key == "Type")
-            .and_then(|(_, value)| match self.resolve(value) {
-                Obj::Name(name) => Some(name),
-                _ => None,
-            });
+        let media = dict.iter().find(|(key, _)| key == "MediaBox").and_then(|(_, value)| self.number_array(value)).or(inherited_media);
+        let resources =
+            dict.iter().find(|(key, _)| key == "Resources").map(|(_, value)| self.resolve(value)).unwrap_or(inherited_resources);
+        let kind = dict.iter().find(|(key, _)| key == "Type").and_then(|(_, value)| match self.resolve(value) {
+            Obj::Name(name) => Some(name),
+            _ => None,
+        });
         if kind.as_deref() == Some("Pages") {
             if let Some(kids) = dict.iter().find(|(key, _)| key == "Kids").map(|(_, value)| self.resolve(value)) {
                 if let Obj::Array(kids) = kids {
@@ -284,10 +270,7 @@ impl PdfDocument {
         ids.sort_unstable();
         for id in ids {
             let object = self.objects.get(&id).cloned().unwrap_or(Obj::Null);
-            if object
-                .get("Type")
-                .is_some_and(|kind| matches!(kind, Obj::Name(name) if name == "Page"))
-            {
+            if object.get("Type").is_some_and(|kind| matches!(kind, Obj::Name(name) if name == "Page")) {
                 let resources = object.get("Resources").cloned().unwrap_or(Obj::Null);
                 let media = object.get("MediaBox").and_then(|value| self.number_array(value)).unwrap_or([0.0, 0.0, 612.0, 792.0]);
                 let contents = match object.get("Contents").map(|value| self.resolve(value)) {
@@ -308,7 +291,11 @@ impl PdfDocument {
         if self.pages.is_empty() {
             return Err(String::from("PDF has no pages"));
         }
-        let document = Self { objects: core::mem::take(&mut self.objects), pages: core::mem::take(&mut self.pages), warnings: core::mem::take(&mut self.warnings) };
+        let document = Self {
+            objects: core::mem::take(&mut self.objects),
+            pages: core::mem::take(&mut self.pages),
+            warnings: core::mem::take(&mut self.warnings),
+        };
         Ok(document)
     }
 
@@ -329,11 +316,7 @@ impl PdfDocument {
     }
 
     fn decode_stream(&self, stream: &Stream, max: usize) -> Result<Vec<u8>, String> {
-        let filter = stream
-            .dict
-            .iter()
-            .find(|(key, _)| key == "Filter")
-            .map(|(_, value)| self.resolve(value));
+        let filter = stream.dict.iter().find(|(key, _)| key == "Filter").map(|(_, value)| self.resolve(value));
         let filters: Vec<String> = match filter {
             Some(Obj::Name(name)) => vec![name],
             Some(Obj::Array(items)) => items
@@ -437,10 +420,7 @@ impl PdfDocument {
             .objects
             .iter()
             .filter_map(|(id, object)| {
-                object
-                    .get("Type")
-                    .is_some_and(|kind| matches!(kind, Obj::Name(name) if name == "ObjStm"))
-                    .then_some(*id)
+                object.get("Type").is_some_and(|kind| matches!(kind, Obj::Name(name) if name == "ObjStm")).then_some(*id)
             })
             .collect();
         for id in ids {
@@ -550,13 +530,10 @@ fn scan_objects(data: &[u8]) -> Result<BTreeMap<u32, Obj>, String> {
                     if data_start < data.len() && data[data_start] == b'\n' {
                         data_start += 1;
                     }
-                    let length = dict
-                        .iter()
-                        .find(|(key, _)| key == "Length")
-                        .and_then(|(_, value)| match value {
-                            Obj::Num(value) if *value >= 0.0 => Some(*value as usize),
-                            _ => None,
-                        });
+                    let length = dict.iter().find(|(key, _)| key == "Length").and_then(|(_, value)| match value {
+                        Obj::Num(value) if *value >= 0.0 => Some(*value as usize),
+                        _ => None,
+                    });
                     let (body, next) = if let Some(length) = length.filter(|length| data_start + *length <= data.len()) {
                         (data[data_start..data_start + length].to_vec(), data_start + length)
                     } else if let Some(rel) = find(&data[data_start..], b"endstream") {
@@ -732,7 +709,7 @@ impl<'a> Lexer<'a> {
     }
 
     fn reference(&mut self, number: f32) -> Option<Obj> {
-        if number < 0.0 || number.fract() != 0.0 {
+        if number < 0.0 || number.fract_pdf() != 0.0 {
             return None;
         }
         let save = self.at;
@@ -917,14 +894,7 @@ impl Mat {
         Self { e: x, f: y, ..Self::IDENTITY }
     }
     fn page(media: &[f32; 4], scale: f32) -> Self {
-        Mat {
-            a: scale,
-            b: 0.0,
-            c: 0.0,
-            d: -scale,
-            e: -media[0] * scale,
-            f: media[3] * scale,
-        }
+        Mat { a: scale, b: 0.0, c: 0.0, d: -scale, e: -media[0] * scale, f: media[3] * scale }
     }
 }
 
@@ -1015,7 +985,15 @@ impl Renderer<'_> {
                 break;
             }
             let byte = content[lexer.at];
-            if byte == b'/' || byte == b'(' || byte == b'[' || byte == b'<' || byte == b'.' || byte == b'+' || byte == b'-' || byte.is_ascii_digit() {
+            if byte == b'/'
+                || byte == b'('
+                || byte == b'['
+                || byte == b'<'
+                || byte == b'.'
+                || byte == b'+'
+                || byte == b'-'
+                || byte.is_ascii_digit()
+            {
                 if let Some(value) = lexer.value(0) {
                     operands.push(value);
                     continue;
@@ -1104,7 +1082,9 @@ impl Renderer<'_> {
                     }
                 }
                 "v" | "y" => {
-                    if let (Some(x2), Some(y2), Some(x3), Some(y3)) = (self.num(&operands, 0), self.num(&operands, 1), self.num(&operands, 2), self.num(&operands, 3)) {
+                    if let (Some(x2), Some(y2), Some(x3), Some(y3)) =
+                        (self.num(&operands, 0), self.num(&operands, 1), self.num(&operands, 2), self.num(&operands, 3))
+                    {
                         let p0 = current.last().copied().unwrap_or((x2, y2));
                         for step in 1..=8 {
                             let t = step as f32 / 8.0;
@@ -1116,7 +1096,9 @@ impl Renderer<'_> {
                     }
                 }
                 "re" => {
-                    if let (Some(x), Some(y), Some(w), Some(h)) = (self.num(&operands, 0), self.num(&operands, 1), self.num(&operands, 2), self.num(&operands, 3)) {
+                    if let (Some(x), Some(y), Some(w), Some(h)) =
+                        (self.num(&operands, 0), self.num(&operands, 1), self.num(&operands, 2), self.num(&operands, 3))
+                    {
                         self.finish_subpath(&mut subpaths, &mut current, &mut closed, false);
                         current = vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)];
                         closed.push(true);
@@ -1276,7 +1258,7 @@ impl Renderer<'_> {
     }
 
     fn stroke_paths(&mut self, paths: &[Vec<(f32, f32)>]) {
-        let width = (self.line_width * self.ctm.a.abs().max(self.ctm.d.abs())).round().max(1.0) as i32;
+        let width = (self.line_width * self.ctm.a.abs().max(self.ctm.d.abs())).round_pdf().max(1.0) as i32;
         for path in paths {
             if path.len() < 2 {
                 continue;
@@ -1285,7 +1267,12 @@ impl Renderer<'_> {
             for pair in path.windows(2) {
                 let (x0, y0) = self.ctm.apply(pair[0].0, pair[0].1);
                 let (x1, y1) = self.ctm.apply(pair[1].0, pair[1].1);
-                canvas.stroke_line(stoat_gfx::geom::Point::new(x0.round() as i32, y0.round() as i32), stoat_gfx::geom::Point::new(x1.round() as i32, y1.round() as i32), width, self.stroke);
+                canvas.stroke_line(
+                    stoat_gfx::geom::Point::new(x0.round_pdf() as i32, y0.round_pdf() as i32),
+                    stoat_gfx::geom::Point::new(x1.round_pdf() as i32, y1.round_pdf() as i32),
+                    width,
+                    self.stroke,
+                );
             }
         }
     }
@@ -1382,8 +1369,9 @@ impl Renderer<'_> {
             let mut buffer = [0u8; 4];
             let text = ch.encode_utf8(&mut buffer);
             let mut canvas = self.surface.canvas();
-            canvas.draw_text_baseline(face, x.round() as i32, y.round() as i32 - 1, text, color);
-            self.text_x += (font.width(code) * self.font_size + self.char_spacing + if byte == b' ' { self.word_spacing } else { 0.0 }) * self.hscale;
+            canvas.draw_text_baseline(face, x.round_pdf() as i32, y.round_pdf() as i32 - 1, text, color);
+            self.text_x +=
+                (font.width(code) * self.font_size + self.char_spacing + if byte == b' ' { self.word_spacing } else { 0.0 }) * self.hscale;
         }
     }
 
@@ -1419,23 +1407,19 @@ impl Renderer<'_> {
                 if let Some(resources) = stream.dict.iter().find(|(key, _)| key == "Resources").map(|(_, value)| value.clone()) {
                     self.resources = resources;
                 }
-                let matrix = stream
-                    .dict
-                    .iter()
-                    .find(|(key, _)| key == "Matrix")
-                    .and_then(|(_, value)| match self.doc.resolve(value) {
-                        Obj::Array(items) => {
-                            let values: Vec<f32> = items
-                                .iter()
-                                .filter_map(|item| match self.doc.resolve(item) {
-                                    Obj::Num(value) => Some(value),
-                                    _ => None,
-                                })
-                                .collect();
-                            (values.len() >= 6).then(|| Mat::new(&values))
-                        }
-                        _ => None,
-                    });
+                let matrix = stream.dict.iter().find(|(key, _)| key == "Matrix").and_then(|(_, value)| match self.doc.resolve(value) {
+                    Obj::Array(items) => {
+                        let values: Vec<f32> = items
+                            .iter()
+                            .filter_map(|item| match self.doc.resolve(item) {
+                                Obj::Num(value) => Some(value),
+                                _ => None,
+                            })
+                            .collect();
+                        (values.len() >= 6).then(|| Mat::new(&values))
+                    }
+                    _ => None,
+                });
                 let old_ctm = self.ctm;
                 if let Some(matrix) = matrix {
                     self.ctm = matrix.mul(self.ctm);
@@ -1517,7 +1501,8 @@ impl Renderer<'_> {
             if raw.len() < needed {
                 return Err(String::from("truncated PDF image samples"));
             }
-            let mut surface = Surface::try_new(width as i32, height as i32).map_err(|_| String::from("out of memory decoding PDF image"))?;
+            let mut surface =
+                Surface::try_new(width as i32, height as i32).map_err(|_| String::from("out of memory decoding PDF image"))?;
             let pixels = surface.pixels_mut();
             for i in 0..width as usize * height as usize {
                 let value = match channels {
@@ -1550,7 +1535,7 @@ impl Renderer<'_> {
             max_x = max_x.max(px);
             max_y = max_y.max(py);
         }
-        let rect = Rect::from_ltrb(min_x.round() as i32, min_y.round() as i32, max_x.round() as i32, max_y.round() as i32);
+        let rect = Rect::from_ltrb(min_x.round_pdf() as i32, min_y.round_pdf() as i32, max_x.round_pdf() as i32, max_y.round_pdf() as i32);
         let mut canvas = self.surface.canvas();
         canvas.blit_image_scaled(&image.surface, rect);
         Ok(())
@@ -1560,17 +1545,17 @@ impl Renderer<'_> {
 fn face_for(size: f32) -> Option<&'static stoat_gfx::FontFace> {
     // The UI ships hand-rasterised bitmap faces. Pick the nearest so PDF text
     // is crisp at every zoom instead of stretching one bitmap.
-    let size = size.round().clamp(8.0, 56.0) as i32;
+    let size = size.round_pdf().clamp(8.0, 56.0) as i32;
     let candidates: [(i32, &'static stoat_gfx::FontFace); 9] = [
         (11, Fonts::CAPTION),
         (12, Fonts::SMALL),
         (13, Fonts::BODY),
         (13, Fonts::BODY_MEDIUM),
         (14, Fonts::MONO_SMALL),
-        (16, Fonts::LARGE),
+        (16, &stoat_gfx::fonts::INTER_REGULAR_14),
         (20, Fonts::HEADING),
-        (28, Fonts::DISPLAY),
-        (40, Fonts::DISPLAY),
+        (28, &stoat_gfx::fonts::INTER_REGULAR_28),
+        (40, &stoat_gfx::fonts::INTER_SEMIBOLD_40),
     ];
     candidates.into_iter().min_by_key(|(px, _)| (px - size).abs()).map(|(_, face)| face)
 }
@@ -1587,14 +1572,38 @@ fn cmyk(c: Option<f32>, m: Option<f32>, y: Option<f32>, k: Option<f32>) -> Color
     Color::rgb(f(c), f(m), f(y))
 }
 fn unit(value: Option<f32>) -> u8 {
-    ((value.unwrap_or(0.0).clamp(0.0, 1.0)) * 255.0).round() as u8
+    ((value.unwrap_or(0.0).clamp(0.0, 1.0)) * 255.0).round_pdf() as u8
 }
 fn win_ansi(byte: u8) -> char {
     match byte {
-        0x80 => '€', 0x82 => '‚', 0x83 => 'ƒ', 0x84 => '„', 0x85 => '…', 0x86 => '†', 0x87 => '‡', 0x88 => 'ˆ',
-        0x89 => '‰', 0x8A => 'Š', 0x8B => '‹', 0x8C => 'Œ', 0x8E => 'Ž', 0x91 => '‘', 0x92 => '’', 0x93 => '“',
-        0x94 => '”', 0x95 => '•', 0x96 => '–', 0x97 => '—', 0x98 => '˜', 0x99 => '™', 0x9A => 'š', 0x9B => '›',
-        0x9C => 'œ', 0x9E => 'ž', 0x9F => 'Ÿ', _ => byte as char,
+        0x80 => '€',
+        0x82 => '‚',
+        0x83 => 'ƒ',
+        0x84 => '„',
+        0x85 => '…',
+        0x86 => '†',
+        0x87 => '‡',
+        0x88 => 'ˆ',
+        0x89 => '‰',
+        0x8A => 'Š',
+        0x8B => '‹',
+        0x8C => 'Œ',
+        0x8E => 'Ž',
+        0x91 => '‘',
+        0x92 => '’',
+        0x93 => '“',
+        0x94 => '”',
+        0x95 => '•',
+        0x96 => '–',
+        0x97 => '—',
+        0x98 => '˜',
+        0x99 => '™',
+        0x9A => 'š',
+        0x9B => '›',
+        0x9C => 'œ',
+        0x9E => 'ž',
+        0x9F => 'Ÿ',
+        _ => byte as char,
     }
 }
 

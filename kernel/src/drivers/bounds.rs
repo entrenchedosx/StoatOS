@@ -17,11 +17,7 @@ use core::ops::Range;
 /// always request at least one register.
 pub fn checked_window(start: u64, len: u64, limit: u64) -> Option<Range<u64>> {
     let end = start.checked_add(len)?;
-    if end <= limit {
-        Some(start..end)
-    } else {
-        None
-    }
+    if end <= limit { Some(start..end) } else { None }
 }
 
 /// NVMe doorbell offset for queue `qid`.
@@ -62,14 +58,7 @@ fn overlaps(a: &Range<u64>, b: &Range<u64>) -> bool {
 /// and the doorbell window covers slot 0 plus every slot the controller
 /// advertises. All windows must be dword-aligned, start after the capability
 /// window, lie inside `bar_bytes`, and not overlap one another.
-pub fn xhci_layout_ok(
-    caplength: u64,
-    max_slots: u8,
-    max_ports: u8,
-    rtsoff: u64,
-    dboff: u64,
-    bar_bytes: u64,
-) -> bool {
+pub fn xhci_layout_ok(caplength: u64, max_slots: u8, max_ports: u8, rtsoff: u64, dboff: u64, bar_bytes: u64) -> bool {
     if caplength < 0x40 || caplength % 4 != 0 || max_slots == 0 || rtsoff % 4 != 0 || dboff % 4 != 0 {
         return false;
     }
@@ -141,4 +130,3 @@ mod tests {
         assert!(selftest());
     }
 }
-

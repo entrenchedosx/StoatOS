@@ -140,6 +140,7 @@ impl Document {
     }
 
     /// The first element whose `id` is `id`.
+    #[cfg(test)]
     pub fn element_by_id(&self, id: &str) -> Option<usize> {
         (0..self.nodes.len()).find(|&i| self.attr(i, "id") == Some(id))
     }

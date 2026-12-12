@@ -44,9 +44,6 @@ pub enum Material {
     /// `glass.smoked`: dark, glossy, high-contrast glass. Menus, popovers and
     /// the search capsule.
     Smoked,
-    /// `glass.frosted`: stronger scattering for large surfaces. The launcher,
-    /// dialogs and large panels.
-    Frosted,
     /// The glass of a window that is not in front.
     Inactive,
     /// Text-heavy surfaces: terminal and editor content, the top bar.
@@ -55,7 +52,7 @@ pub enum Material {
 
 #[cfg(test)]
 impl Material {
-    pub const ALL: [Material; 6] = [Self::Clear, Self::Regular, Self::Smoked, Self::Frosted, Self::Inactive, Self::Dense];
+    pub const ALL: [Material; 5] = [Self::Clear, Self::Regular, Self::Smoked, Self::Inactive, Self::Dense];
 }
 
 /// A material, or a smooth mix of two (the glass of a window that is gaining
@@ -306,33 +303,6 @@ const fn spec(material: Material) -> Spec {
             shadow_dy: 16,
             contact_alpha: 104,
         },
-        Material::Frosted => Spec {
-            tint: Color::rgba(24, 39, 31, 184),
-            adapt: 80,
-            max_tint: 208,
-            saturation: 308,
-            contrast: 248,
-            blur: 3,
-            bezel: 20,
-            depth: 10,
-            dispersion: 38,
-            clarity: 138,
-            lift_top: 22,
-            lift_bottom: -8,
-            rim: 206,
-            counter: 56,
-            sheen: 78,
-            fresnel: 42,
-            dark: 158,
-            rim_width: 4,
-            sheen_width: 13,
-            inner_shade: 64,
-            inner_width: 26,
-            shadow_blur: 56,
-            shadow_alpha: 150,
-            shadow_dy: 20,
-            contact_alpha: 102,
-        },
         Material::Inactive => Spec {
             tint: Color::rgba(28, 40, 33, 184),
             adapt: 58,
@@ -403,7 +373,7 @@ fn spec_of(blend: Blend) -> Spec {
             let color = match material {
                 Material::Dense | Material::Smoked => 0xf1eee5,
                 Material::Clear | Material::Inactive => 0xe4e9df,
-                Material::Regular | Material::Frosted => 0xf8f5eb,
+                Material::Regular => 0xf8f5eb,
             };
             spec.tint = Color::hex(color).with_alpha(spec.tint.a().max(208));
             spec.max_tint = 246;
@@ -690,18 +660,16 @@ mod tests {
     }
 
     #[test]
-    fn the_four_reusable_profiles_are_present_and_distinct() {
+    fn the_reusable_profiles_are_present_and_distinct() {
         let clear = spec(Material::Clear);
         let regular = spec(Material::Regular);
         let smoked = spec(Material::Smoked);
-        let frosted = spec(Material::Frosted);
-        // Clear is the most open, smoked the most tinted, frosted the most
-        // scattered. These are the properties the four public materials name.
+        // Clear is the most open and smoked the most tinted. These are the
+        // properties the public window materials name.
         assert!(clear.tint.a() < regular.tint.a());
         assert!(regular.tint.a() < smoked.tint.a());
         assert!(clear.dispersion > regular.dispersion);
-        assert!(frosted.blur >= regular.blur && frosted.shadow_blur > regular.shadow_blur);
-        for (name, s) in [("clear", clear), ("regular", regular), ("smoked", smoked), ("frosted", frosted)] {
+        for (name, s) in [("clear", clear), ("regular", regular), ("smoked", smoked)] {
             assert!(s.fresnel > 0, "{name} needs a Fresnel rim");
             assert!(s.inner_shade > 0 && s.inner_width > 0, "{name} needs a thickness contour");
             assert!(s.depth * 2 <= s.bezel, "{name} lens would fold");

@@ -1410,13 +1410,12 @@ impl App for Terminal {
             };
             let y = start_y + i as i32 * line_h;
             let row_end = info.start + info.len;
-            for &(line, from, to) in hits.iter().filter(|h| h.0 == info.line) {
+            for &(_, from, to) in hits.iter().filter(|h| h.0 == info.line) {
                 let (from, to) = (from.max(info.start), to.min(row_end));
                 if from < to {
                     let rect = Rect::new(PADDING + (from - info.start) as i32 * cell, y, (to - from) as i32 * cell, line_h);
                     view.fill_rect(rect, match_color().with_alpha(110));
                 }
-                let _ = line;
             }
             if let Some((from, to)) = selection.and_then(|s| s.columns(info.line, info.line_len)) {
                 // The newline column only shows on the last row of its line.
@@ -1484,9 +1483,13 @@ impl App for Terminal {
             } else {
                 alloc::format!("{} of {}", find.current.map_or(0, |i| i + 1), find.hits.len())
             };
-            let text = alloc::format!("Find: {}_   {status}   Enter next, Shift+Enter previous, Esc close", find.query);
+            let hint = alloc::format!("{status}   Enter next · Esc close");
+            let hint_width = face.text_width(&hint);
+            let query_width = (bar.w - 24 - hint_width).max(24);
+            let text = face.ellipsize(&alloc::format!("Find: {}", find.query), query_width);
             let baseline = bar.y + 4 + (line_h + face.cap_height()) / 2;
             canvas.draw_text_grid(face, bar.x + 8, baseline, &text, palette::text());
+            canvas.draw_text_grid(face, bar.right() - 8 - hint_width, baseline, &hint, palette::text_dim());
         }
         self.menu.paint(canvas, ctx.theme);
         self.visual = visual;

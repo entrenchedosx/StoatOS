@@ -784,10 +784,7 @@ fn scale_coefficient(value: i32, al: u8) -> i32 {
 /// order, so it is applied while the coefficient moves to its natural index.
 fn reconstruct_progressive(frame: &mut Frame, quant: &[Option<[u16; 64]>; 4]) -> Result<(), String> {
     for component in &mut frame.components {
-        let table = quant
-            .get(component.quant)
-            .and_then(Option::as_ref)
-            .ok_or("JPEG uses a missing quantization table")?;
+        let table = quant.get(component.quant).and_then(Option::as_ref).ok_or("JPEG uses a missing quantization table")?;
         let width = component.width as usize;
         let height = component.height as usize;
         let plane_length = width.checked_mul(height).ok_or("JPEG component size overflows")?;
@@ -1016,8 +1013,8 @@ fn idct_1d(s: [i32; 8]) -> (i64, i64, i64, i64, i64, i64, i64, i64) {
     let p2 = s2;
     let p3 = s6;
     let p1 = (p2 + p3) * F0541;
-    let mut t2 = p1 + p3 * FN1848;
-    let mut t3 = p1 + p2 * F0765;
+    let t2 = p1 + p3 * FN1848;
+    let t3 = p1 + p2 * F0765;
     let p2 = s0;
     let p3 = s4;
     let t0 = (p2 + p3) << 12;
@@ -1098,11 +1095,7 @@ fn ycbcr_to_rgb(y: u8, cb: u8, cr: u8) -> (u8, u8, u8) {
     let r = y + ((91_881 * cr + 32_768) >> 16);
     let g = y - ((22_555 * cb + 46_803 * cr + 32_768) >> 16);
     let b = y + ((116_130 * cb + 32_768) >> 16);
-    (
-        r.clamp(0, 255) as u8,
-        g.clamp(0, 255) as u8,
-        b.clamp(0, 255) as u8,
-    )
+    (r.clamp(0, 255) as u8, g.clamp(0, 255) as u8, b.clamp(0, 255) as u8)
 }
 
 #[cfg(test)]

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::qemu::Qmp;
 use crate::scenario::{Driver, find_window, note_fingerprint, parse_layout, verify_userspace};
-use crate::scenario02::{app_identity, focus, latest_window, task_point};
+use crate::scenario02::{app_identity, dock_entry, dock_pin_point, dock_point, dock_window_present, focus, latest_window};
 use crate::smoke::{Guest, Report, Screenshot};
 use crate::util::{self, Result};
 
@@ -1318,6 +1318,81 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     run_in_terminal(&mut d, terminal, &format!("open files {HOME}"), "H10 a clean Files window opens", "files: listed /home/stoat")?;
     std::thread::sleep(Duration::from_millis(500));
 
+    // ======================= D. merged dock contract ==================
+    // One row per application. Files is pinned, Notes is running unpinned, and
+    // both rows carry real geometry, focus and running state.
+    let dock_files = latest_window(&d.guest.log(), "Files").ok_or("Files window missing for the dock checks")?;
+    let dock_notes = latest_window(&d.guest.log(), "Notes").ok_or("Notes window missing for the dock checks")?;
+    let files_entry = dock_entry(&d, dock_files)?;
+    let notes_entry = dock_entry(&d, dock_notes)?;
+    d.report.check(
+        "D1 the pinned and unpinned applications have distinct dock rows with real geometry",
+        files_entry.pinned
+            && !notes_entry.pinned
+            && files_entry.key != notes_entry.key
+            && files_entry.rect.2 > 0
+            && files_entry.rect.3 > 0
+            && notes_entry.rect.2 > 0
+            && notes_entry.rect.3 > 0,
+        format!(
+            "Files {} pinned={} rect={:?}; Notes {} pinned={} rect={:?}",
+            files_entry.key, files_entry.pinned, files_entry.rect, notes_entry.key, notes_entry.pinned, notes_entry.rect
+        ),
+    );
+    d.report.check(
+        "D1 the dock rows report running state",
+        files_entry.running
+            && files_entry.windows.contains(&dock_files)
+            && notes_entry.running
+            && notes_entry.windows.contains(&dock_notes),
+        format!("Files windows={:?}, Notes windows={:?}", files_entry.windows, notes_entry.windows),
+    );
+    // A pinned row focuses an open window; it does not launch another process.
+    focus(&mut d, dock_notes)?;
+    let mark = d.mark();
+    d.click_at(dock_point(&d, dock_files)?)?;
+    d.expect("D2 the Files pin focuses its open window", mark, &format!("wm: focus window {dock_files}"));
+    d.report.check(
+        "D2 the pinned row did not launch a duplicate application",
+        d.guest.log().get(mark..).is_some_and(|tail| !tail.contains("gui: launch Files")),
+        "",
+    );
+    // An unpinned running application keeps one row and its own action label.
+    focus(&mut d, dock_notes)?;
+    let mark = d.mark();
+    d.goto((640, 300))?;
+    std::thread::sleep(Duration::from_millis(80));
+    d.goto(dock_point(&d, dock_notes)?)?;
+    d.expect("D2 hovering the unpinned dock row logs its window target", mark, "desktop: taskbar hover Some(Window(");
+    d.expect("D2 the unpinned row offers Minimize", mark, "desktop: tooltip shown: Minimize Untitled — Notes");
+
+    // Closing an unpinned application's last window removes its row. The dock
+    // logs a fresh layout after the close; the old rows in the serial log do not
+    // count as evidence that the window is still there.
+    run_in_terminal(&mut d, terminal, "open calculator", "D3 a temporary unpinned application opens", "gui: attached")?;
+    std::thread::sleep(Duration::from_millis(400));
+    let calculator = latest_window(&d.guest.log(), "Calculator").ok_or("Calculator window missing for the dock checks")?;
+    let calculator_entry = dock_entry(&d, calculator)?;
+    d.report.check(
+        "D3 a running unpinned application has one dock row",
+        !calculator_entry.pinned && calculator_entry.running && calculator_entry.windows == [calculator],
+        format!("{} pinned={} windows={:?}", calculator_entry.key, calculator_entry.pinned, calculator_entry.windows),
+    );
+    focus(&mut d, calculator)?;
+    let mark = d.mark();
+    d.qmp.send_key(&["alt", "f4"], 60)?;
+    d.expect("D3 the temporary application closes", mark, &format!("wm: close window {calculator}"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut row_gone = false;
+    while Instant::now() < deadline {
+        if d.guest.log().get(mark..).is_some_and(|tail| tail.contains("desktop: dock entry=") && !dock_window_present(tail, calculator)) {
+            row_gone = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    d.report.check("D3 closing the last window removes the unpinned dock row", row_gone, "");
+
     // ======================= T. Files tabs and mounts ==================
     // The sidebar is built from /sys/mounts, not from a fixture list. Every
     // row is clicked through the real pointer path and its listing is read back
@@ -1586,6 +1661,10 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
         mark,
         &format!("wm: pulled window {notes_now} out of its snapped or maximised state"),
     );
+    // The pull is logged when it starts; the drag's final position follows.
+    // Aim the next drag only once that frame is in the log, or it starts from
+    // the old snapped rectangle and misses the window completely.
+    d.expect("C10 the drag ends at its final position", mark, &format!("wm: moved window {notes_now} to ("));
     let from = d.title_point(notes_now)?;
     let mark = d.mark();
     d.drag(from, (0, -from.1 - 30))?;
@@ -1620,6 +1699,19 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
         heir != files_now && (heir == notes_now || heir == terminal),
         format!("focused {heir}"),
     );
+    // With no Files window left, the pinned row is a launcher. The new window
+    // is closed again so the following workflows keep the same window set.
+    let mark = d.mark();
+    d.click_at(dock_pin_point(&d, "Files")?)?;
+    d.expect("D3 the Files pin launches when no Files window exists", mark, "gui: launch Files");
+    d.expect("D3 the launched Files window attaches", mark, "gui: attached");
+    std::thread::sleep(Duration::from_millis(500));
+    let relaunched = latest_window(&d.guest.log(), "Files").ok_or("relaunched Files window missing")?;
+    d.report.check("D3 the pin started a new Files window", relaunched != files_now, format!("old={files_now} new={relaunched}"));
+    focus(&mut d, relaunched)?;
+    let mark = d.mark();
+    d.qmp.send_key(&["alt", "f4"], 60)?;
+    d.expect("D3 the relaunched Files window closes again", mark, &format!("wm: close window {relaunched}"));
     d.shot("04-09-after-multitasking")?;
 
     // The image viewer is also a launcher entry, not only a Files target.
@@ -1701,7 +1793,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let title_line = title_log.lines().rev().find(|line| line.contains("wm: open window") && line.contains("alpha.png")).unwrap_or("");
     d.report.check(
         "V1 the viewer chrome carries the filename and real dimensions",
-        title_line.contains("alpha.png - 8x8"),
+        title_line.contains("alpha.png — 8×8"),
         title_line.to_string(),
     );
     focus_window(&mut d, alpha_window)?;
@@ -1779,7 +1871,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect(
         "V4 the window chrome follows the neighbouring file's name and dimensions",
         mark,
-        &format!("wm: title window {alpha_window} \"beta.bmp - 4x4\""),
+        &format!("wm: title window {alpha_window} \"beta.bmp — 4×4\""),
     );
     let shot = d.shot("04-12-image-beta-bmp")?;
     let (x, y) = pixel_in_viewer(&d, alpha_window, &beta, 50, 50)?;
@@ -1796,7 +1888,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect(
         "V5 the window survives with an error title",
         mark,
-        &format!("wm: title window {alpha_window} \"broken.png - can't display\""),
+        &format!("wm: title window {alpha_window} \"broken.png — can't display\""),
     );
     let mark = d.mark();
     tap_key(&mut d, "left")?;
@@ -1825,7 +1917,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let title_line = title_log.lines().rev().find(|line| line.contains("wm: open window") && line.contains("photo.jpg")).unwrap_or("");
     d.report.check(
         "V6 the JPEG window title carries its true dimensions",
-        title_line.contains("photo.jpg - 32x24"),
+        title_line.contains("photo.jpg — 32×24"),
         title_line.to_string(),
     );
     focus_window(&mut d, jpg_window)?;
@@ -1980,7 +2072,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let title_line = title_log.lines().rev().find(|line| line.contains("wm: open window") && line.contains("stoat.pdf")).unwrap_or("");
     d.report.check(
         "P2 the PDF window title carries the document and page count",
-        title_line.contains("stoat.pdf - 1/2 - PDF Reader"),
+        title_line.contains("stoat.pdf — 1/2 — PDF Reader"),
         title_line.to_string(),
     );
     focus_window(&mut d, pdf_window)?;
@@ -2021,7 +2113,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let mark = d.mark();
     tap_key(&mut d, "right")?;
     d.expect("P3 Right re-renders the second page", mark, &format!("pdf: rendered path={PDFS}/stoat.pdf page=2 scale="));
-    d.expect("P3 the title follows the page change", mark, &format!("wm: title window {pdf_window} \"stoat.pdf - 2/2 - PDF Reader\""));
+    d.expect("P3 the title follows the page change", mark, &format!("wm: title window {pdf_window} \"stoat.pdf — 2/2 — PDF Reader\""));
     let page_two = latest_pdf_state(&d.guest.log()).ok_or("PDF page 2 state missing")?;
     d.report.check(
         "P3 navigation reports page 2 of 2",
@@ -2088,10 +2180,10 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
 
     let mark = d.mark();
     tap_key(&mut d, "home")?;
-    d.expect("P6 Home returns to the first page", mark, &format!("wm: title window {pdf_window} \"stoat.pdf - 1/2 - PDF Reader\""));
+    d.expect("P6 Home returns to the first page", mark, &format!("wm: title window {pdf_window} \"stoat.pdf — 1/2 — PDF Reader\""));
     let mark = d.mark();
     tap_key(&mut d, "end")?;
-    d.expect("P6 End selects the last page", mark, &format!("wm: title window {pdf_window} \"stoat.pdf - 2/2 - PDF Reader\""));
+    d.expect("P6 End selects the last page", mark, &format!("wm: title window {pdf_window} \"stoat.pdf — 2/2 — PDF Reader\""));
 
     focus(&mut d, pdf_window)?;
     let mark = d.mark();
@@ -2176,7 +2268,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect("W1 StoatSheet starts with a real 200x26 cell grid", mark, "sheet: new rows=200 cols=26");
     d.expect("W1 StoatSheet runs as the unprivileged Notes executable in Sheet mode", mark, "gui: launched stoat-notes as isolated");
     std::thread::sleep(Duration::from_millis(700));
-    let sheet_window = latest_window(&d.guest.log(), "Untitled - StoatSheet").ok_or("StoatSheet window missing")?;
+    let sheet_window = latest_window(&d.guest.log(), "Untitled — StoatSheet").ok_or("StoatSheet window missing")?;
     app_identity(&mut d, sheet_window, "StoatSheet")?;
     focus_window(&mut d, sheet_window)?;
     let (sheet_x, sheet_y, _, _) = d.frame(sheet_window)?;
@@ -2316,7 +2408,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect("W8 the reopened CSV restores the circular-reference error text", mark, "sheet: loaded cell=G4 value=\"#CIRC!\"");
     d.expect("W8 the reopened CSV restores the malformed-formula error text", mark, "sheet: loaded cell=I4 value=\"#ERROR!\"");
     std::thread::sleep(Duration::from_millis(700));
-    let reopened = latest_window(&d.guest.log(), "sheet-budget.csv - StoatSheet").ok_or("reopened StoatSheet window missing")?;
+    let reopened = latest_window(&d.guest.log(), "sheet-budget.csv — StoatSheet").ok_or("reopened StoatSheet window missing")?;
     app_identity(&mut d, reopened, "StoatSheet")?;
     focus_window(&mut d, reopened)?;
     // A Files-launched window cascades a little to the right. Put it back at
@@ -2645,7 +2737,6 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     if !exited {
         d.qmp.quit();
     }
-    let _ = task_point;
     Ok(())
 }
 

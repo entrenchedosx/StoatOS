@@ -65,10 +65,11 @@ impl FileSystem for UserFs {
 }
 
 const PAD: i32 = 16;
-const HEADER_H: i32 = 58;
-const ROW_H: i32 = 27;
+const HEADER_H: i32 = 56;
+const ROW_H: i32 = 28;
 const FOOTER_H: i32 = 116;
-const DEST_H: i32 = 32;
+const STATUS_H: i32 = 24;
+const DEST_H: i32 = 28;
 const BUTTON_W: i32 = 104;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,7 +177,7 @@ impl Archive {
     }
 
     fn list_rect(&self) -> Rect {
-        Rect::new(PAD, HEADER_H, self.size.w - 2 * PAD, (self.size.h - HEADER_H - FOOTER_H).max(40))
+        Rect::new(PAD, HEADER_H, self.size.w - 2 * PAD, (self.size.h - HEADER_H - FOOTER_H - STATUS_H).max(40))
     }
 
     fn destination_rect(&self) -> Rect {
@@ -536,9 +537,8 @@ impl App for Archive {
         let theme = ctx.theme;
         canvas.clear(palette::surface());
 
-        // Header.
-        canvas.fill_rect(Rect::new(0, 0, self.size.w, HEADER_H - 8), palette::surface_raised());
-        canvas.hline(0, HEADER_H - 9, self.size.w, palette::border());
+        canvas.fill_rect(Rect::new(0, 0, self.size.w, HEADER_H - 1), palette::surface_raised());
+        canvas.hline(0, HEADER_H - 1, self.size.w, palette::border());
         canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(PAD, 12), &self.name, palette::text());
         let subtitle = if let Some(error) = &self.error {
             error.clone()
@@ -558,7 +558,7 @@ impl App for Archive {
         };
         canvas.draw_text_in(
             Fonts::SMALL,
-            Rect::new(PAD, 34, self.size.w - 2 * PAD, 18),
+            Rect::new(PAD, 32, self.size.w - 2 * PAD, 18),
             Align::Left,
             &subtitle,
             if self.error.is_some() { palette::danger() } else { palette::text_dim() },
@@ -568,13 +568,12 @@ impl App for Archive {
         canvas.fill_rect(list, palette::surface_sunken());
         canvas.stroke_rect(list, 1, palette::border());
         if self.zip.is_none() {
-            canvas.draw_text_in(
-                Fonts::BODY,
-                Rect::new(list.x + 20, list.y + 24, list.w - 40, 22),
-                Align::Left,
-                if self.error.is_some() { "This archive can't be opened." } else { "No archive is open." },
-                palette::text_dim(),
-            );
+            let (title, body) = if self.error.is_some() {
+                ("This archive cannot be opened", "The file is damaged or is not a ZIP archive.")
+            } else {
+                ("No archive is open", "Open a ZIP file from Files to list and extract its contents.")
+            };
+            widgets::empty_state(canvas, list, title, body, theme);
         } else if let Some(zip) = &self.zip {
             let mut view = canvas.clipped(list.inset_xy(1, 1));
             for (index, entry) in zip.entries().iter().enumerate() {
@@ -616,30 +615,27 @@ impl App for Archive {
             }
         }
 
-        // Destination and action.
         canvas.fill_rect(Rect::new(0, self.size.h - FOOTER_H, self.size.w, FOOTER_H), palette::surface_raised());
         canvas.hline(0, self.size.h - FOOTER_H, self.size.w, palette::border());
-        canvas.draw_text(Fonts::CAPTION, Point::new(PAD, self.size.h - FOOTER_H + 12), "EXTRACT TO", palette::text_faint());
+        canvas.draw_text(Fonts::CAPTION, Point::new(PAD, self.size.h - FOOTER_H + 12), "Extract to", palette::text_faint());
         if self.zip.is_some() {
             let destination = self.destination.text();
             let caret = destination.char_indices().nth(self.destination.cursor()).map_or(destination.len(), |(index, _)| index);
+            let field_focused = ctx.focused && self.focus == Focus::Destination;
             widgets::text_input(
                 canvas,
                 self.destination_rect(),
                 &destination,
                 "Folder in Home or Temporary files",
                 Some(caret),
-                ctx.focused && self.focus == Focus::Destination && self.blink,
+                (field_focused && self.destination_selected).then_some((0, destination.len())),
+                field_focused && self.blink,
                 theme,
             );
-            if self.focus == Focus::Destination && self.destination_selected {
-                let inner = self.destination_rect().inset_xy(8, 5);
-                canvas.fill_rounded_rect(inner, metrics::RADIUS_XS, theme.accent.with_alpha(65));
-            }
             let st = Interaction::new(self.hover == Some(Target::Extract), self.pressed == Some(Target::Extract));
             widgets::button(canvas, self.button_rect(), "Extract", ButtonKind::Primary, st, theme);
         } else {
-            widgets::sunken(canvas, self.destination_rect(), 6);
+            widgets::sunken(canvas, self.destination_rect(), metrics::CONTROL_RADIUS);
             canvas.draw_text_in(
                 Fonts::SMALL,
                 self.destination_rect().inset_xy(10, 0),
@@ -649,7 +645,6 @@ impl App for Archive {
             );
         }
 
-        // Status line.
         let (text, color) = if self.status.is_empty() {
             (String::from("Enter extracts · Ctrl+L edits the folder · Right-click for the menu"), palette::text_dim())
         } else {
@@ -664,7 +659,7 @@ impl App for Archive {
         };
         canvas.draw_text_in(
             Fonts::SMALL,
-            Rect::new(PAD, self.size.h - FOOTER_H - 27, self.size.w - 2 * PAD, 20),
+            Rect::new(PAD, self.size.h - FOOTER_H - STATUS_H + 2, self.size.w - 2 * PAD, 20),
             Align::Left,
             &text,
             color,

@@ -218,15 +218,10 @@ impl App for Calculator {
         for (r, row) in KEYS.iter().enumerate() {
             for (c, label) in row.iter().enumerate() {
                 let rect = self.key_rect(r, c);
-                let kind = match *label {
-                    "=" => ButtonKind::Primary,
-                    "C" | "<" | "(" | ")" | "/" | "*" | "-" | "+" => ButtonKind::Ghost,
-                    _ => ButtonKind::Normal,
-                };
+                let kind = if *label == "=" { ButtonKind::Primary } else { ButtonKind::Normal };
                 let state = Interaction::new(self.hover == Some((r, c)), self.pressed == Some((r, c)) && self.hover == Some((r, c)));
                 let text = match *label {
                     "<" => "Del",
-                    "/" => "\u{f7}",
                     "*" => "\u{d7}",
                     other => other,
                 };

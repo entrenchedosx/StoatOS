@@ -195,6 +195,7 @@ pub fn uptime_ms() -> u64 {
 }
 
 /// CPU microseconds consumed by the calling process group.
+#[cfg(feature = "legacy-desktop")]
 pub fn cpu_us() -> u64 {
     crate::process::cpu_time_us()
 }

@@ -283,13 +283,12 @@ pub fn paint_landscape(canvas: &mut Canvas, bounds: Rect, style: WallpaperStyle,
         paint_aurora(canvas, bounds, theme);
     }
 
-    // The sun (or moon) sits behind the haze, so ridges cut its lower edge.
+    // The sun (or moon) sits behind the haze, so ridges cut its lower edge. A
+    // disc with a soft alpha, not a stack of hard halo rings: the rings read as
+    // poster-art banding at desktop size and add nothing the haze does not.
     let (sx, sy, sr) = scene.sun_at;
     let sun = at(sx, sy);
     let radius = (bounds.w.max(bounds.h) * sr / 1000).max(2);
-    for (scale, alpha) in [(240, 6), (170, 8), (118, 12), (76, 20)] {
-        canvas.fill_circle(sun.0 / 256, sun.1 / 256, (radius * scale / 100).max(1), Color::hex(scene.sun).with_alpha(alpha));
-    }
     canvas.fill_circle(sun.0 / 256, sun.1 / 256, radius, Color::hex(scene.sun).with_alpha(if scene.stars { 235 } else { 190 }));
 
     // Warm/cool horizon air, then a thinner mist bank above the middle ridge.
@@ -310,10 +309,9 @@ pub fn paint_landscape(canvas: &mut Canvas, bounds: Rect, style: WallpaperStyle,
         }
         edge[65] = point(1000, 1000);
         edge[66] = point(0, 1000);
+        // Every ridge is opaque. A translucent distant ridge let the sun disc
+        // show through as a second, bubble-shaped edge below the silhouette.
         let fill = Color::hex(color);
-        // Distant ridges carry a little air; near ridges stay solid and anchor
-        // the desktop icons against the brightest part of the scene.
-        let fill = if layer < 2 { fill.with_alpha(214) } else { fill };
         canvas.fill_polygon(&edge, fill);
     }
 }

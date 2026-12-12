@@ -19,12 +19,14 @@ limits listed below. [STATUS.md](docs/STATUS.md) is the authoritative capability
 record; [DESKTOP_READINESS.md](docs/DESKTOP_READINESS.md) tracks the consumer
 desktop work and its acceptance evidence.
 
-**Verified state at the committed tree (`164dc24b`, 6 December 2026):** host
-tests **815 passed / 0 failed**; desktop UX **399 checks / 0 failed** including a
-second boot; package apps **68 checks / 0 failed**; `build` and `image` **PASS**.
-The boot ELF is **3,129,160 bytes** and the initramfs is **1,516 KiB** against
-the unchanged **2,856 KiB** `MODULE_BUDGET_KIB` (1,340 KiB headroom). All runs
-are QEMU/OVMF with software emulation (TCG); physical hardware is not verified.
+**Verified at this tree (12 December 2026):** host tests **875 passed / 0 failed**
+in 29 suites; desktop UX **414 checks / 0 failed** including a second boot; glass
+cache **240 comparisons / 0 mismatches**; package apps **68 checks / 0 failed**;
+legacy smoke **101 checks / 0 failed**; screenshot tour **44 checks / 0 failed**;
+`build` and `image` **PASS**. The boot ELF is **3,137,400 bytes** and the initramfs
+is **1,548 KiB** against the unchanged **2,856 KiB** `MODULE_BUDGET_KIB`
+(1,308 KiB headroom). All runs are QEMU/OVMF with software emulation (TCG);
+physical hardware is not verified.
 
 ## Requirements
 
@@ -69,8 +71,8 @@ the publisher's key, and use the matching public trust configuration. See
 - **Everyday apps:** Terminal, Notes, Calculator, Help, Code (installable
   package, with the StoatDev compiler package), System Information, Processes,
   Settings, Files, Apps, Browser, StoatSheet, Image Viewer and PDF Reader. PDF
-  and JPEG support is real parsing and decoding, not a placeholder. StoatSheet
-  evaluates formulas and saves CSV.
+  parsing, JPEG decoding and spreadsheet formulas are real implementations, not
+  placeholders.
 - **Wallpaper:** ten choices — Forest, Winter, Midnight and Dunes (procedural),
   Coast, Alpine, Rainforest, Meadow and Lagoon (photographic), plus **Your
   picture** when a baseline JPEG is set from the Image Viewer. The picker pages
@@ -95,10 +97,10 @@ the publisher's key, and use the matching public trust configuration. See
 
 ## Screenshots
 
-All shell and app captures below are from the 6 December 2026 QEMU/OVMF run at
-1280 x 800 on the committed tree. `code-editor.png` and `installer.png` are from
-the last run of those surfaces. They are emulator captures, not hardware
-photographs; the full set is in [docs/images/stoatos](docs/images/stoatos).
+All captures below are from the 12 December 2026 QEMU/OVMF run at 1280 x 800 on
+this tree, except `installer.png`, which is from the installer acceptance run of
+the same day. They are emulator captures, not hardware photographs; the full set
+is in [docs/images/stoatos](docs/images/stoatos).
 
 | | |
 | --- | --- |
@@ -147,15 +149,17 @@ and accelerated runs are not verified.
   disposable QEMU disks. Recovery, custom partitioning and physical-hardware
   installation are not supported.
 - PDF support is a bounded reader: no encryption, forms, JavaScript, patterns,
-  transparency groups, page rotation or arbitrary embedded fonts. JPEG is
-  baseline sequential only.
-- The browser has no WebSocket, IndexedDB, service workers, media playback,
-  WebGL or CORS enforcement.
+  transparency groups, page rotation or arbitrary embedded fonts. Its JPEG
+  images must be baseline sequential; the Image Viewer also reads progressive
+  JPEG.
+- The browser has no IndexedDB, service workers, video codecs, MSE, Web Audio
+  or full WebGL. It does have WebSocket, CORS-checked fetch/XHR, WAVE audio
+  playback and a software WebGL 1 subset.
 - StoatWin does not provide a CRT, general Win32 API, process creation or
   arbitrary Windows application support.
 - Files has no modification-time column or removable-media mount/unmount and
   hot-plug. Music/video playback, a screenshot utility and full accessibility
-  settings are still missing. No placeholder UI is shipped for them.
+  settings are still missing.
 
 ## Layout
 

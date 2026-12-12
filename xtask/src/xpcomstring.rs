@@ -59,24 +59,12 @@ fn stage_dir() -> PathBuf {
 
 fn ensure_headers(gecko: &Path, include: &Path, python: &Path, stage: &Path) -> Result<()> {
     xpcom_build::generate_error_list(gecko, include, python, stage)?;
-    let idls: Vec<PathBuf> = [
-        "xpcom/base/nsISupports.idl",
-        "xpcom/base/nsrootidl.idl",
-        "xpcom/io/nsIInputStream.idl",
-        "xpcom/io/nsIOutputStream.idl",
-    ]
-    .iter()
-    .map(|path| gecko.join(path))
-    .collect();
-    xpcom_build::generate_idl_headers(
-        gecko,
-        include,
-        python,
-        stage,
-        &idls,
-        &[gecko.join("xpcom/base"), gecko.join("xpcom/io")],
-        "xpidl",
-    )?;
+    let idls: Vec<PathBuf> =
+        ["xpcom/base/nsISupports.idl", "xpcom/base/nsrootidl.idl", "xpcom/io/nsIInputStream.idl", "xpcom/io/nsIOutputStream.idl"]
+            .iter()
+            .map(|path| gecko.join(path))
+            .collect();
+    xpcom_build::generate_idl_headers(gecko, include, python, stage, &idls, &[gecko.join("xpcom/base"), gecko.join("xpcom/io")], "xpidl")?;
 
     // Mozilla's export step maps these headers into `dist/include/mozilla`;
     // the JS configure does not produce them, so copy the pinned files. A few
@@ -177,14 +165,8 @@ pub fn run(opts: &Options) -> Result<()> {
     built.push(oom_object);
 
     println!("gate 4/5: build the Rust nsstring bridge and link");
-    let rust_archive = xpcom_build::build_rust_nsstring(
-        &gecko,
-        &stage,
-        &root.join(NATIVE_TARGET),
-        &cxx_wrapper,
-        &cc_wrapper,
-        toolchain.ar(),
-    )?;
+    let rust_archive =
+        xpcom_build::build_rust_nsstring(&gecko, &stage, &root.join(NATIVE_TARGET), &cxx_wrapper, &cc_wrapper, toolchain.ar())?;
     println!("Rust nsstring archive: {} ({} bytes)", rust_archive.display(), std::fs::metadata(&rust_archive)?.len());
     let elf = stage.join("xpcom-string-test.elf");
     let mut link = Command::new(toolchain.lld());
@@ -238,12 +220,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let log = std::fs::read(&serial).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
     let report = gatelog::parse(
         &log,
-        &gatelog::Expectation {
-            prefix: "XPCOM",
-            app: "xpcom-string-test",
-            names: EXPECTED_CHECKS,
-            require_mem: false,
-        },
+        &gatelog::Expectation { prefix: "XPCOM", app: "xpcom-string-test", names: EXPECTED_CHECKS, require_mem: false },
     );
 
     for line in log.lines() {

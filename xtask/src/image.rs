@@ -190,11 +190,8 @@ pub fn create_preupgrade_data_volume(path: &Path) -> Result<()> {
     // provisioning pass. A current boot must not mistake it for a fresh volume
     // and merge the current seed or rerun that pass; it has to notice the one
     // missing package instead.
-    seed.write_file(
-        "/.stoatos/desktop-provisioned",
-        b"# StoatOS desktop applications provisioning\ninstalled=3 failed=0\n",
-    )
-    .map_err(|error| format!("seeding the pre-upgrade marker: {error}"))?;
+    seed.write_file("/.stoatos/desktop-provisioned", b"# StoatOS desktop applications provisioning\ninstalled=3 failed=0\n")
+        .map_err(|error| format!("seeding the pre-upgrade marker: {error}"))?;
 
     let repository = crate::desktoppkgs::repository(crate::desktoppkgs::profile_release())?;
     seed_dir(&mut seed, "/.stoatos/repository")?;
@@ -226,8 +223,7 @@ pub fn create_preupgrade_data_volume(path: &Path) -> Result<()> {
     let file = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
     let disk = stoat_vfs::cowfs::mount(FileDisk { file }, seed).map_err(|error| format!("preparing {}: {error}", path.display()))?;
     let mut vfs = stoat_vfs::Vfs::new();
-    vfs.mount("/", Box::new(stoat_vfs::ramfs::RamFs::new()))
-        .map_err(|error| format!("mounting the fixture root: {error}"))?;
+    vfs.mount("/", Box::new(stoat_vfs::ramfs::RamFs::new())).map_err(|error| format!("mounting the fixture root: {error}"))?;
     vfs.create_dir_all("/home").map_err(|error| format!("creating the fixture mount point: {error}"))?;
     vfs.mount("/home", disk).map_err(|error| format!("mounting {}: {error}", path.display()))?;
     let trust = stoat_pkg::TrustedPublishers::parse(&String::from_utf8_lossy(&crate::desktoppkgs::trust_resource()?.1))

@@ -4,7 +4,7 @@
 //! 96-unit design grid, so icons are crisp at every size and cost no image
 //! assets.
 
-use stoat_gfx::canvas::{Canvas, Paint};
+use stoat_gfx::canvas::Canvas;
 use stoat_gfx::color::Color;
 use stoat_gfx::geom::Rect;
 use stoat_gfx::shape::POLY_ONE;
@@ -44,7 +44,7 @@ pub enum AppIcon {
     Help,
     Code,
     /// Only the Security edition has an app that uses it.
-    #[allow(dead_code)]
+    #[cfg(feature = "security-edition")]
     Security,
     Game,
     /// The Image Viewer: a mountain and sun in a frame.
@@ -185,8 +185,8 @@ pub fn draw_glyph(c: &mut Canvas, glyph: Glyph, rect: Rect, color: Color, _theme
             g.polygon(c, &[(70, 12), (84, 40), (54, 38)], color);
         }
         Glyph::Folder => {
-            g.polygon(c, &[(10, 26), (36, 26), (44, 36), (86, 36), (86, 78), (10, 78)], Color::hex(0x3979AB));
-            c.fill_rounded_rect(g.rect(10, 42, 76, 36), (g.size / 14).max(1), Paint::Vertical(Color::hex(0x83C5F1), Color::hex(0x4A96D1)));
+            g.polygon(c, &[(10, 26), (36, 26), (44, 36), (86, 36), (86, 78), (10, 78)], color.with_alpha(170));
+            c.fill_rounded_rect(g.rect(10, 42, 76, 36), (g.size / 14).max(1), color);
         }
         Glyph::File => {
             g.polygon(c, &[(22, 10), (56, 10), (74, 28), (74, 86), (22, 86)], palette::text_dim());
@@ -204,28 +204,33 @@ fn tile_colors(icon: AppIcon) -> (Color, Color) {
         AppIcon::Files | AppIcon::Browser | AppIcon::Image => (0x8fb8bd, 0x2a464b),
         AppIcon::Notes | AppIcon::Sheet | AppIcon::Game => (0xcbba90, 0x524632),
         AppIcon::Settings | AppIcon::About | AppIcon::Help => (0xaeb4c3, 0x39444c),
-        AppIcon::Package | AppIcon::Calculator | AppIcon::Pdf | AppIcon::Security => (0xd5a895, 0x593c36),
+        AppIcon::Package | AppIcon::Calculator | AppIcon::Pdf => (0xd5a895, 0x593c36),
+        #[cfg(feature = "security-edition")]
+        AppIcon::Security => (0xd5a895, 0x593c36),
     };
     (Color::hex(edge), Color::hex(field))
 }
 
-fn app_tile(c: &mut Canvas, rect: Rect, edge: Color, field: Color) {
-    let r = (rect.w.min(rect.h) * 20 / 100).max(2);
-    c.fill_rounded_rect(rect.translate(0, 1), r, Color::BLACK.with_alpha(95));
-    c.fill_rounded_rect(rect, r, Paint::Vertical(field.lighten(15), field));
-    c.stroke_rounded_rect(rect, r, 1, edge.with_alpha(170));
+fn app_tile(c: &mut Canvas, rect: Rect, edge: Color, _field: Color) {
+    let r = (rect.w.min(rect.h) / 12).clamp(2, 4);
+    // One ink ground for every application, with the category carried by the
+    // edge and a short index bar. A row of differently coloured squares reads
+    // as decoration; a row of stamped keys reads as a system.
+    c.fill_rounded_rect(rect, r, Color::hex(0x20261f));
+    c.stroke_rounded_rect(rect, r, 1, edge.with_alpha(90));
+    let bar = (rect.h / 18).clamp(1, 2);
+    c.fill_rounded_rect(Rect::new(rect.x + r, rect.bottom() - bar - 1, rect.w - 2 * r, bar), 1, edge.with_alpha(170));
 }
 
-/// Draws an application icon (glass tile plus glyph) filling `rect`.
+/// Draws an application icon (flat tile plus glyph) filling `rect`.
 pub fn draw_app_icon(c: &mut Canvas, icon: AppIcon, rect: Rect, _theme: &Theme) {
     let (edge, field) = tile_colors(icon);
     app_tile(c, rect, edge, field);
     let g = Grid::new(rect);
     let ink = Color::hex(0xf3eee0);
     let soft = edge;
-    let shade = field.darken(38).with_alpha(120);
-    // Every glyph is drawn twice: a dark offset copy for depth, then the glyph.
-    for (dx, dy, main, back) in [(1, 2, shade, shade), (0, 0, ink, soft)] {
+    {
+        let (dx, dy, main, back) = (0, 0, ink, soft);
         let o = |x: i32, y: i32| (x + dx, y + dy);
         match icon {
             AppIcon::Terminal => {
@@ -289,6 +294,7 @@ pub fn draw_app_icon(c: &mut Canvas, icon: AppIcon, rect: Rect, _theme: &Theme) 
                 g.poly_line(c, &[o(58, 28), o(76, 48), o(58, 68)], 8, main);
                 g.line(c, o(53, 24), o(43, 72), 5, back);
             }
+            #[cfg(feature = "security-edition")]
             AppIcon::Security => {
                 // A shield with a check mark.
                 g.polygon(c, &[o(48, 14), o(76, 24), o(76, 50), o(48, 82), o(20, 50), o(20, 24)], main);
@@ -344,10 +350,10 @@ pub fn draw_app_icon(c: &mut Canvas, icon: AppIcon, rect: Rect, _theme: &Theme) 
 
 /// Draws the system symbol from the authoritative vector artwork.
 pub fn draw_logo(c: &mut Canvas, rect: Rect, _theme: &Theme) {
-    let r = (rect.w.min(rect.h) * 22 / 100).max(2);
+    let r = (rect.w.min(rect.h) / 12).clamp(2, 4);
     let forest = Color::hex(0x17352b);
     c.fill_rounded_rect(rect, r, forest);
-    c.stroke_rounded_rect(rect, r, 1, Color::hex(0x9ab7a3).with_alpha(110));
+    c.stroke_rounded_rect(rect, r, 1, Color::hex(0x9ab7a3).with_alpha(80));
     let g = Grid::new(rect);
     g.polygon(c, stoat_gfx::brand::BODY, Color::hex(0xf3eee0));
     g.polygon(c, stoat_gfx::brand::TAIL, Color::hex(0x9ab7a3));

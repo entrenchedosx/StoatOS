@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::qemu::Qmp;
 use crate::scenario::{Driver, find_window, parse_layout, verify_userspace};
-use crate::scenario02::{app_identity, focus, latest_window, task_point};
+use crate::scenario02::{app_identity, dock_point, focus, latest_window};
 use crate::smoke::{Guest, Report, tail_from};
 use crate::util::{self, Result};
 
@@ -481,18 +481,18 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     d.expect("hovering a title-bar button logs the hover target", mark, &format!("wm: hover window {files} button"));
     d.expect("window-control tooltip appears after the hover delay", mark, "desktop: tooltip shown: Close");
     let mark = d.mark();
-    d.goto(task_point(&d, files)?)?;
+    d.goto(dock_point(&d, files)?)?;
     d.expect("moving away hides the window-control tooltip", mark, "desktop: tooltip hidden");
-    d.expect("hovering a taskbar button logs the taskbar target", mark, "desktop: taskbar hover Some(Window(");
-    d.expect("taskbar tooltip appears with the window action", mark, "desktop: tooltip shown: Minimize");
+    d.expect("hovering the pinned dock entry logs the pin target", mark, "desktop: taskbar hover Some(Pin(");
+    d.expect("pinned dock tooltip names the switch action", mark, "desktop: tooltip shown: Switch to Files");
     let mark = d.mark();
     d.goto((60, 60))?;
     d.expect("taskbar tooltip disappears when the pointer leaves it", mark, "desktop: tooltip hidden");
     d.expect("desktop-icon tooltip appears after the hover delay", mark, "desktop: tooltip shown: Terminal");
     d.shot("03-04a-desktop-tooltip")?;
     let mark = d.mark();
-    d.click_at(task_point(&d, terminal)?)?;
-    d.expect("taskbar click focuses the Terminal", mark, &format!("wm: focus window {terminal}"));
+    d.click_at(dock_point(&d, terminal)?)?;
+    d.expect("dock click focuses the Terminal", mark, &format!("wm: focus window {terminal}"));
     focus(&mut d, files)?;
     d.report.check("focus returns to Files", d.guest.log().contains(&format!("wm: focus window {files}")), "");
 

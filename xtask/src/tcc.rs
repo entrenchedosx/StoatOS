@@ -55,20 +55,14 @@ pub fn ensure_source() -> Result<PathBuf> {
     let digest = util::sha256_hex(&std::fs::read(&tarball)?);
     if digest != TCC_SHA256 {
         let _ = std::fs::remove_file(&tarball);
-        return err(format!(
-            "TinyCC {TCC_VERSION}: SHA-256 is {digest}, expected {TCC_SHA256}; the download was removed"
-        ));
+        return err(format!("TinyCC {TCC_VERSION}: SHA-256 is {digest}, expected {TCC_SHA256}; the download was removed"));
     }
     // Extract with the archive named relative to the destination. A
     // drive-letter path would make GNU tar treat it as a remote host, while
     // bsdtar (Windows) does not accept GNU's `--force-local`; a relative path
     // is accepted by both.
     let relative = format!("../tinycc-{TCC_VERSION}.tar.gz");
-    util::run(
-        Command::new("tar")
-            .current_dir(&root)
-            .args(["-xzf", &relative, "--strip-components=1"]),
-    )?;
+    util::run(Command::new("tar").current_dir(&root).args(["-xzf", &relative, "--strip-components=1"]))?;
 
     // The patch is the complete list of upstream modifications. `git apply`
     // works outside a repository and fails loudly if the tree is not the
@@ -156,10 +150,8 @@ fn build_libtcc1(toolchain: &Toolchain, source: &Path, out: &Path) -> Result<Pat
     let mut objects = Vec::new();
     for name in sources {
         let source_path = source.join(name);
-        let object = objects_dir.join(format!(
-            "{}.o",
-            source_path.file_stem().and_then(|stem| stem.to_str()).ok_or("non-UTF-8 libtcc1 source")?
-        ));
+        let object =
+            objects_dir.join(format!("{}.o", source_path.file_stem().and_then(|stem| stem.to_str()).ok_or("non-UTF-8 libtcc1 source")?));
         cbuild::compile_guest(
             toolchain,
             &Compile { source: &source_path, object: &object, include_dirs: &[], defines: &[], strict: false },
@@ -183,10 +175,7 @@ fn build_empty_object(toolchain: &Toolchain, out: &Path, name: &str) -> Result<P
         std::fs::write(&source, "/* StoatOS SDK: intentionally empty startup object. */\n")?;
     }
     let object = out.join(format!("{name}.o"));
-    cbuild::compile_guest(
-        toolchain,
-        &Compile { source: &source, object: &object, include_dirs: &[], defines: &[], strict: false },
-    )?;
+    cbuild::compile_guest(toolchain, &Compile { source: &source, object: &object, include_dirs: &[], defines: &[], strict: false })?;
     Ok(object)
 }
 
@@ -235,10 +224,7 @@ impl Sdk {
             ("/usr/lib/crt1.o".to_string(), std::fs::read(&self.crt1)?),
             ("/usr/lib/crti.o".to_string(), std::fs::read(&self.crti)?),
             ("/usr/lib/crtn.o".to_string(), std::fs::read(&self.crtn)?),
-            (
-                "/usr/share/doc/stoatos-sdk/README.md".to_string(),
-                std::fs::read(port_dir().join("README.md"))?,
-            ),
+            ("/usr/share/doc/stoatos-sdk/README.md".to_string(), std::fs::read(port_dir().join("README.md"))?),
         ];
         collect(&util::repo_root().join("userland/libc/include"), "/usr/include", &mut out)?;
         collect(&source_dir().join("include"), "/usr/lib/tcc/include", &mut out)?;

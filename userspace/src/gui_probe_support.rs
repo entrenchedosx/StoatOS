@@ -1,10 +1,8 @@
-//! Shared helpers for the test-only graphical fault probes.
+//! Shared window-server state helpers for the test-only graphical fault probes.
 //!
 //! The probes synchronise on guest state the kernel publishes for them: the
 //! window-server counters in `/sys/gui` and the events their own windows
 //! receive. They never guess how long the desktop needs to service a window.
-
-#![allow(dead_code)]
 
 use stoat_rt as rt;
 
@@ -99,34 +97,4 @@ pub fn wait_until(what: &str, timeout_ms: usize, mut done: impl FnMut() -> bool)
     rt::print(what);
     rt::print("\n");
     rt::exit(1)
-}
-
-fn append(buffer: &mut [u8], length: &mut usize, bytes: &[u8]) {
-    let end = *length + bytes.len();
-    buffer[*length..end].copy_from_slice(bytes);
-    *length = end;
-}
-
-/// Writes `prefix`, a decimal number and `suffix` with a single write syscall,
-/// so the whole message is one kernel log record. Two writes would split the
-/// number into a separate log line and make host-side parsing ambiguous.
-pub fn print_number(prefix: &str, mut value: u64, suffix: &str) {
-    let mut buffer = [0u8; 160];
-    let mut length = 0;
-    append(&mut buffer, &mut length, prefix.as_bytes());
-    let mut digits = [0u8; 20];
-    let mut count = 0;
-    loop {
-        digits[count] = b'0' + (value % 10) as u8;
-        count += 1;
-        value /= 10;
-        if value == 0 {
-            break;
-        }
-    }
-    for digit in digits[..count].iter().rev() {
-        append(&mut buffer, &mut length, &[*digit]);
-    }
-    append(&mut buffer, &mut length, suffix.as_bytes());
-    let _ = rt::write(&buffer[..length]);
 }

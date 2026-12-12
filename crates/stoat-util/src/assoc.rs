@@ -29,14 +29,14 @@ pub enum Handler {
 
 /// Extensions (lowercase, no dot) of plain-text formats.
 const TEXT: &[&str] = &[
-    "txt", "md", "markdown", "log", "conf", "cfg", "ini", "toml", "json", "yaml", "yml", "tsv", "rs", "c", "h", "py", "sh", "js",
-    "html", "css", "xml", "rst", "tex", "diff", "patch",
+    "txt", "md", "markdown", "log", "conf", "cfg", "ini", "toml", "json", "yaml", "yml", "tsv", "rs", "c", "h", "py", "sh", "js", "html",
+    "css", "xml", "rst", "tex", "diff", "patch",
 ];
 
 /// Extensions of formats that are not text and have no viewer yet.
 const BINARY: &[&str] = &[
-    "gif", "ico", "webp", "gz", "tar", "xz", "7z", "bin", "img", "iso", "o", "a", "so", "dll", "ttf", "otf", "wav",
-    "mp3", "mp4", "ogg", "ppm",
+    "gif", "ico", "webp", "gz", "tar", "xz", "7z", "bin", "img", "iso", "o", "a", "so", "dll", "ttf", "otf", "wav", "mp3", "mp4", "ogg",
+    "ppm",
 ];
 
 /// Whether the name has an extension the Image Viewer decodes. The viewer and
@@ -67,7 +67,11 @@ pub fn by_name(name: &str) -> Option<Handler> {
         Some(Handler::WindowsProgram)
     } else if extension.eq_ignore_ascii_case("zip") {
         Some(Handler::Archive)
-    } else if extension.eq_ignore_ascii_case("png") || extension.eq_ignore_ascii_case("bmp") || extension.eq_ignore_ascii_case("jpg") || extension.eq_ignore_ascii_case("jpeg") {
+    } else if extension.eq_ignore_ascii_case("png")
+        || extension.eq_ignore_ascii_case("bmp")
+        || extension.eq_ignore_ascii_case("jpg")
+        || extension.eq_ignore_ascii_case("jpeg")
+    {
         Some(Handler::ImageViewer)
     } else if extension.eq_ignore_ascii_case("pdf") {
         Some(Handler::PdfViewer)

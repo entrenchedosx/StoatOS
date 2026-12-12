@@ -162,7 +162,7 @@ pub struct AhciDisk {
     dead: bool,
     /// Only the installer live image opts in; the installed and product kernels
     /// keep the SATA path read-only.
-    #[allow(dead_code)]
+    #[cfg(feature = "installer-target")]
     writable: bool,
     _device_claim: PciClaim,
     _bar_claim: PciClaim,
@@ -572,7 +572,8 @@ fn probe_port(base: u64, index: u8, device_claim: PciClaim, bar_claim: PciClaim)
         logical_sector: 512,
         physical_sector: 512,
         dead: false,
-        writable: cfg!(feature = "installer-target"),
+        #[cfg(feature = "installer-target")]
+        writable: true,
         _device_claim: device_claim,
         _bar_claim: bar_claim,
     };

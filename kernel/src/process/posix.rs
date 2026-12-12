@@ -871,7 +871,8 @@ pub(super) fn sandbox_spawn(s: &mut Scheduler, i: usize, leader: usize, a: [u64;
     let SpawnRequest { path, name, argv, env, fds, .. } = request;
     let frame_limit = super::sandbox::default_frame_limit(crate::memory::frames::stats().total_frames);
     let policy = super::sandbox::Policy::restricted(&root, frame_limit);
-    let mut options = SpawnOptions { argv, env, cwd: root.clone(), interp: None, fds, console_defaults: false, unpinned: false, trace: false };
+    let mut options =
+        SpawnOptions { argv, env, cwd: root.clone(), interp: None, fds, console_defaults: false, unpinned: false, trace: false };
     s.defer_fs(
         i,
         Box::new(move || {
