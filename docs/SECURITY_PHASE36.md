@@ -23,9 +23,8 @@ Security Tools window. The Desktop product does not compile that feature, so its
 payload stays inside the measured 128 MiB budget; the Security image is a larger
 application configuration and its acceptance boot uses 1024 MiB.
 
-Both images are built by `cargo xtask security-edition` (which also builds the live
-installer medium). The live medium carries both as Limine modules; the installer writes
-the selected one byte-for-byte and verifies every sector it wrote. This is one operating
+The live installer medium carries both as Limine modules; the installer writes the
+selected one byte-for-byte and verifies every sector it wrote. This is one operating
 system with two provisioned package profiles, not two kernels or two distributions.
 
 ### First-boot provisioning
